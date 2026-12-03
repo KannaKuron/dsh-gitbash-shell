@@ -3,6 +3,19 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.57.1 — 2026-12-03
+
+**类型**: fix(dsh 0.2.3-alpha.3 持久终端 patch 目标已删除，issue #49)
+
+- **根因**: alpha.3 的 experimental-terminal-bundle 把持久终端收进 `optional-persistent-terminals` 组，只挂 `optional-terminal-registry`/`optional-terminal-panel`/`optional-tool-terminal`；`optional-terminal-bash` 与 `optional-terminal-pwsh` 已不存在。插件仍按旧代际回写这两行，每次启动报 `user-patch: optional-terminal-bash — patch target not found`（pwsh 同）；即使手动删掉，下一轮 adopt 读不到旧行又 `document.add()` 写回。
+- **面板代际**: 新增 `detectTerminalPanelState()` 与 `planTerminalPanelAdopt()`：`optional-terminal-panel` 存在时只补 `config.preferredShells: ['bash']`；已有非 bash 首位、空数组或非字面量一律 `kept-user-choice`，不重排用户优先级。旧的 per-backend 路径只在面板行不存在时保留。
+- **清理旧行**: `legacyRowsToLift()` 只认领本插件签名——bash 行 `disabled:false` 且 `shellPath` 等于已验证 Git Bash，pwsh 行 `disabled:true` 且无 `shellPath`；带任何额外字段（如 `timeoutMs`/`shellArgs`）或非字面量一律不动。清理与写入同一次原子读改写完成，保留注释。
+- **只读门控**: `autoTerminalShell` 关闭或面板被禁用时连旧行清理也不做（`skip-disabled`/`panel-disabled`，patch 字节不变）。`terminalDialect.gitBash` 改由结果的 `panelBash === true` 置真，避免 cleanup-only 误报终端已走 bash。
+- **测试**: `node --test tests/terminal-bundle.mjs` 49/49；完整 `npm test` 433 项 / 432 pass / 0 fail / 1 platform skip；`node --check` 通过。
+- **验证限制**: 本机 macOS 无法运行 Windows 的 terminal-panel；报告人已在 Windows 11 + alpha.3 实测其方案（启动无告警、`preferredShells` 保持、二次运行幂等），本仓库仍需 Windows 真机复验后再关闭 issue。
+- **发布边界**: 仍只提交 `alpha适配`，不合并 `main`、不发布 npm；等 dsh 0.2.3 rc 后按流程合并发版并关闭 #49。
+- **链接**: [issue #49](https://github.com/KannaKuron/dsh-gitbash-shell/issues/49)
+
 ## v0.57.0 — 2026-11-29
 
 **类型**:chore / breaking(适配 dsh 0.2.3-alpha.3)+ fix(globalPtcSdk 设置卡写入被拒)

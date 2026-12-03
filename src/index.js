@@ -38,7 +38,7 @@ import { PRESET_META, minimalPluginsFor, pluginsFor } from './compositions.js'
 import { loadSchemastery } from './schemastery.js'
 import { mountInlineTools } from './inline-tools.js'
 import { debugLog, problemLog } from './log.js'
-import { adoptTerminalBundlePatch, detectTerminalBundle, terminalBundleReport, terminalDialect } from './terminal-bundle.js'
+import { adoptTerminalBundlePatch, detectTerminalBundle, detectTerminalPanelState, terminalBundleReport, terminalDialect } from './terminal-bundle.js'
 import { adoptGlobalPtcPatch, globalPtcReport } from './global-ptc.js'
 import { resolveHostModule } from './bash-tool.js'
 import { mountFastctx } from './fastctx-bridge.js'
@@ -1782,8 +1782,10 @@ export async function apply(ctx, config = {}) {
             return
           }
           let mounted = false
+          let panel = 'absent'
           try {
             mounted = await detectTerminalBundle(ctx)
+            panel = await detectTerminalPanelState(ctx)
           } catch (error) {
             problemLog(`${TAG} persistent terminal: bundle detection failed: ${error?.message ?? error}`)
             return
@@ -1803,12 +1805,15 @@ export async function apply(ctx, config = {}) {
               platform: process.platform,
               enabled: liveSettings.autoTerminalShell(),
               mounted,
+              panel,
               resolved: resolution.ok ? resolution.path : '',
               patchPath,
             },
           )
           const result = await atomic.withFileLock(join(dirname(patchPath), 'package.json'), update)
-          if (result.status === 'adopted' || result.status === 'updated' || result.status === 'unchanged') {
+          // panelBash is the writer's proof that the terminal will try a bash
+          // executable first; a cleanup-only run does not imply it.
+          if (result.panelBash === true) {
             terminalDialect.gitBash = true
           }
           debugLog(`${TAG} ${terminalBundleReport(result)}`)

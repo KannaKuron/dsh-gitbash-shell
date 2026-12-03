@@ -454,8 +454,14 @@ MIT © KannaKuron. Inspired by
 - Program-literal rewriting and the JavaScript TEMP prelude run only for the
   invoking session's actual TypeScript runtime. Python and unknown runtime source
   stays unchanged; ordinary tool path parameters are translated independently.
-- Persistent-terminal shellPath adoption preserves other options and comments,
-  using the same profile lock as Core's configuration editor.
+- Persistent-terminal shell adoption is generation-aware: dsh 0.2.3-alpha.3+
+  gets `config.preferredShells: ['bash']` on the official
+  `optional-terminal-panel` row (an existing non-bash first entry, an empty
+  array, or a non-literal value is kept as the user's choice), while a profile
+  without the panel row keeps the legacy `shellPath` path. Both preserve the
+  row's other options and comments and use the same profile lock as Core's
+  configuration editor; `autoTerminalShell: false` or a disabled panel makes
+  it read-only.
 - dsh-ops adoption atomically records original values in the profile-local
   `.gitbash-ops-ownership.json` before editing. Restoration survives a restart,
   changes only owned fields, and preserves pre-existing false and later user

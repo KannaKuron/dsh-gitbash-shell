@@ -545,6 +545,6 @@ MIT © KannaKuron。参考与致敬:[dsh-ptc-cordis-preset](https://github.com/K
 ### 运行时兼容性与配置保留
 
 - `run_code` 的程序字面量转换和 JavaScript TEMP 前置代码只适用于当前会话实际使用的 TypeScript 运行时；Python 或未知运行时的源码保持原样，普通工具路径参数仍独立转换。
-- 自动补全持久终端的 `shellPath` 保留已有 `shellArgs`、超时、回滚行数等设置及注释，并与宿主配置编辑器使用同一个 profile 锁。
+- 持久终端的 shell 接管按宿主代际分两条：dsh 0.2.3-alpha.3+ 只给官方 `optional-terminal-panel` 的 `config.preferredShells` 补 `['bash']`（已有非 bash 首位、空数组或非字面量一律视为用户选择）；面板行不存在时保留旧的 per-backend `shellPath` 路径。两种写法都保留该行其它设置与注释，并与宿主配置编辑器使用同一个 profile 锁；关闭 `autoTerminalShell` 或官方面板被禁用时只读。
 - 同名工具的全局、祖先和当前 agent 所有权均被检查；隐藏的外部工具也不会被插件重新注册覆盖。
 - Bash 路由提示通过插件自有工具定义进入普通模式及 PTC SDK；PTC 程序指引通过独立提示段提供，不再修改宿主返回的 schema 副本。

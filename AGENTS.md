@@ -677,7 +677,7 @@
 
 - 宿主预览使用真实 Native/Ptc executor，`tools.execute({calls,...})` 返回 `results`；不得用旧单调用签名或给 registry 打兼容补丁。
 - 路由文案由自有 Bash definition 与 PTC prompt section 提供；`system-prompt/assemble` 不拥有工具声明，修改 `getAll()` 返回对象的副本不会进入模型请求。
-- 持久终端补全只改 `config.shellPath`，保留其它配置/注释；整个读改写使用与 configEditor 相同的 profile 锁。`disabled`/`shellPath` 是非字面量（如 `!!js`）时视为用户条件，`kept-user-choice` 不写入。
+- 持久终端补全按宿主代际分两条：alpha.3+ 只给 `optional-terminal-panel` 的 `config.preferredShells` 补 `['bash']`（已有非 bash 首位/空数组/非字面量一律 `kept-user-choice`）；旧代际仍写 `shellPath`。旧 `optional-terminal-bash`/`optional-terminal-pwsh` 行只按本插件签名清理（bash disabled:false 且 shellPath 等于已验证 Git Bash、pwsh disabled:true 无 shellPath），任何额外字段都不动。整个读改写使用与 configEditor 相同的 profile 锁；`autoTerminalShell` 关闭或面板被禁用时一律只读。
 - dsh-ops 只恢复 `.gitbash-ops-ownership.json` 记录的实际修改字段；原有 false、不明来源的历史 false 和后续用户选择不得认领。恢复的是**原形状**：原本没有 override 的模式删除该字段，不写成显式 `bash: true`。重试计时器、正在进行的接管与恢复都由注入 scope 管理。
 
 ## 上游追踪纪律:dsh 终端面与 dsh-ops(2026-10-19 用户要求)
@@ -687,11 +687,12 @@
 
 ### 1. dsh 宿主 — 终端/持久终端面
 
-- **experimental-terminal-bundle(持久终端)**:核对 bundle 的 `cordis.patch.yml` 四子行
-  (`optional-terminal-registry`/`optional-terminal-bash`/`optional-terminal-pwsh`/`optional-tool-terminal`)
-  的 id 与 config 键形状是否仍被 `adoptTerminalBundlePatch` 的行锚命中;`dsh-terminal-bash` 的
-  `shellPath`/`shellArgs` config 键与默认值(`DEFAULT_BASH_SHELL`/`DEFAULT_BASH_ARGS`)是否漂移;
-  `dsh-tool-terminal` 六工具(open/close/read/send/signal/list)签名是否变化(terminalDialect 常量)。
+- **experimental-terminal-bundle(持久终端)**:核对 `cordis.patch.yml` 的子行形状。alpha.3 起是
+  `optional-persistent-terminals` 组下的 `optional-terminal-registry`/`optional-terminal-panel`/
+  `optional-tool-terminal`;shell 选择走 `optional-terminal-panel` 的 `preferredShells`(executable 名，
+  `findShell` 忽略大小写与 `.exe`)。旧的 `optional-terminal-bash`/`optional-terminal-pwsh` 已不再挂载，
+  只按本插件签名清理。仍要核对 `dsh-tool-terminal` 六工具(open/close/read/send/signal/list)签名与
+  terminalDialect 常量。
 - **terminal-controller(侧栏终端)**:官方行的 `config.shell` 形状(path/name/args)与
   `LEGACY_TERMINAL_SHELL_NAME` 改写许可是否仍成立(terminal-shell.js 的接管假设)。
 - **工具 face 形状**:route B 补位判定(`inlineNeeds`:has pwsh && !has bash)依赖的官方 preset
