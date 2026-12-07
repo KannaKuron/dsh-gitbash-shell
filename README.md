@@ -92,10 +92,10 @@ dsh-ptc-cordis-preset 的 `PTC 创造模式` 用户 preset 均不受影响、自
 
 ### 宿主要求与 preset 对齐
 
-自 v0.57.0 起宿主下限为 **dsh >= 0.2.3-alpha.3**:门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`;只服务这一代宿主。四个变体的行集是 `src/compositions.js`
-里已提交的 JS 数据,镜像官方 0.2.3-alpha.3 的 standard/minimal/ptc/cordis 行切分并叠加
+自 v0.58.0 起宿主下限为 **dsh >= 0.2.3-alpha.4**:门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`;只服务这一代宿主。四个变体的行集是 `src/compositions.js`
+里已提交的 JS 数据,镜像官方 0.2.3-alpha.4 的 standard/minimal/ptc/cordis 行切分并叠加
 Git Bash 增量;跟随 dsh 升级的对齐由冒烟测试
-`compositions: alpha.3 executor shape and profile-context gates` 锁住。
+`compositions: current registry shape and profile-context gates` 锁住。
 **preset id 保持 `code-gitbash` 不变**——会话钉在 id 上,dsh 0.1.2 把内置 `code`
 改名 `ptc` 时本插件的变体 id 就没有跟随(改名会让已固定的会话报 preset not found)。
 
@@ -106,7 +106,7 @@ preset 另有插件市场(`tool-plugin-market`)与原生文档工具(`tool-docum
 挂载时按 `ctx.baseUrl` 探测这些包,可用才纳入对应变体;剥掉某个包的 profile 只降级
 该行,不会拒绝整棵 preset 挂载。
 
-**0.2.3-alpha.3 基线**:官方全工具 preset 的 `tool-fs` 行不再带
+**0.2.3-alpha.4 基线**:0.2.3-alpha.4 的四份 preset 文本与 alpha.3 完全相同(sha256 未变),下列行切分沿自 alpha.3 不变。官方全工具 preset 的 `tool-fs` 行不再带
 `config: { applyPatch: false }`——`apply_patch` 跟随 `edit` 默认开启,本插件的
 standard/cordis/ptc 变体同步;极简变体的 image-only `tool-fs` 仍关闭 `edit`,因此
 `apply_patch` 也保持关闭。PTC 根行改为 `tool-registry-ptc`
@@ -117,7 +117,7 @@ skills)并携带 `tool-skill`;cordis 的 `tool-skill` 带
 `tool-cordis`(ptc 不提供);三套全工具 preset 的 `tool-subagent-control` 都带
 `config: { interrupt: false }`,manager 行全部跟 `profileContext`,market 行三套都
 存在、仅 cordis 跟 `profileContext`(standard/ptc 恒关)。`dsh.compatibility.dshReleases`
-只登记 0.2.3-alpha.3。
+只登记 0.2.3-alpha.4。
 
 ## 安装(公开 npm 插件,推荐)
 

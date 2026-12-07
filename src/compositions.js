@@ -1,9 +1,9 @@
 /**
- * dsh-gitbash-shell — declarative composition rows (dsh >= 0.2.3-alpha.3).
+ * dsh-gitbash-shell — declarative composition rows (dsh >= 0.2.3-alpha.4).
  *
  * A preset is a definition registered through agentPresets.register(). This
  * module is the committed, reviewable composition DATA for the four Git Bash
- * variants and mirrors the official 0.2.3-alpha.3 presets (packages/bundle/
+ * variants and mirrors the official 0.2.3-alpha.4 presets (packages/bundle/
  * web-app/presets/{standard,minimal,ptc,cordis}.patch.yml) with the Git Bash
  * routing: full variants keep the official platform-gated shell rows, and the
  * inline patch adds OUR bash over a private executor on Windows. The minimal
@@ -20,7 +20,8 @@ function off(value) {
   return value === true ? { disabled: true } : {}
 }
 
-// Plan-mode section, byte-exact from the official 0.2.3-alpha.3 patch.yml.
+// Plan-mode section, byte-exact from the official 0.2.3-alpha.4 patch.yml
+// (unchanged from alpha.3).
 const PLAN_SECTION_TAIL = `Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
 
 Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
@@ -44,7 +45,7 @@ const PLAN_SECTION = `You are in plan mode. Stay in plan mode until the user app
  *   disabled on ptc).
  * @param {string|undefined} input.skillsDir - Authoring skills directory
  *   (standard/ptc/cordis variants; resolved beside the agent-preset package).
- *   The official alpha.3 presets all carry it on
+ *   The official alpha.4 presets all carry it on
  *   skill-filesystem.customSkillDirs.
  * @returns {object[]} the declarative plugins list.
  */
@@ -56,7 +57,7 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   const bashDisabled = win
   const pwshDisabled = !win
   const workflowOn = kind !== 'ptc'
-  // The 0.2.3-alpha.3 preset row set: explicit tool-registry-native/-ptc rows,
+  // The 0.2.3-alpha.4 preset row set: explicit tool-registry-native/-ptc rows,
   // subagent `modelSelection` + `modelDiscovery`, list_agents folded into the
   // tool-subagent-control row, and manager/market rows gated on the live
   // profile context. Optional rows that some profiles strip (time-context,

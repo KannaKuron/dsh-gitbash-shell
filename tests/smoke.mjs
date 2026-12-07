@@ -1013,7 +1013,7 @@ test('the success echo rides tools/execute, so no decision can collide (v0.23.0,
 
 // ── dsh >=0.2.2-rc.1 declarative era ────────────────────────────────────────
 
-test('compositions: full variants mirror the alpha.3 host row split', async () => {
+test('compositions: full variants mirror the current host row split', async () => {
   const { pluginsFor, minimalPluginsFor, PRESET_META } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   for (const kind of ['standard', 'cordis']) {
@@ -1107,7 +1107,7 @@ test('compositions: optional host rows ride the probe, never the default', async
   assert.equal(group.config.some((r) => r.id === 'tool-result-pruner'), false, 'the minimal group carries NO pruner')
   assert.equal(base.some((r) => r.id === 'tool-schedule' || r.id === 'time-context'), false)
 })
-test('compositions: alpha.3 document, skills, and subagent rows match the official patches', async () => {
+test('compositions: current document, skills, and subagent rows match the official patches', async () => {
   const { pluginsFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   const ids = (rows) => rows.map((r) => r.id)
@@ -1137,7 +1137,7 @@ test('compositions: alpha.3 document, skills, and subagent rows match the offici
   assert.equal(ids(legacy).includes('tool-document'), false)
 })
 
-test('compositions: alpha.3 registry shape and profile-context gates', async () => {
+test('compositions: current registry shape and profile-context gates', async () => {
   const { pluginsFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   const ids = (rows) => rows.map((r) => r.id)
@@ -3183,6 +3183,111 @@ test('bash tool: the defineTool path is taken when the host tools module resolve
   assert.equal(seen[0].parameters.description.required, true)
   // The output union rides the same spec shape defineTool expects.
   assert.equal(seen[0].output.schema.oneOf.length, 3)
+})
+
+test('bash tool: environment-bound calls dispatch to the environments runner, never the Windows executor (alpha.4)', async () => {
+  const { createBashToolModule } = await import('../src/bash-tool.js')
+  const registered = []
+  const appends = []
+  const runs = []
+  let approval
+  let definitionOptions
+  let jobSpec
+  const environments = {
+    define: (fn, options) => {
+      definitionOptions = options
+      return async (handle, request, options2) => {
+        runs.push({ handle, request, options2 })
+        return {
+          kind: 'exited', cwd: '/remote', exitCode: 0, signal: null,
+          stdout: { text: 'remote out\n', truncated: false }, stderr: { text: '', truncated: false },
+          sandbox: { mode: options2.sandbox?.mode ?? 'workspace-write', denied: false, enforcement: 'full' },
+        }
+      }
+    },
+    handle: (id) => ({ id }),
+    capabilities: async () => ({ cwd: '/remote' }),
+    get: () => ({ displayName: 'Remote Box' }),
+  }
+  const jobs = {
+    start: (spec) => { jobSpec = spec; return { id: 'job-1' } },
+    wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {},
+  }
+  const sandbox = {
+    approveEscalation: async (request, options) => { approval = { request, options }; return request.requestedMode },
+    validateEscalationArgs: () => {},
+    sandboxPermissionsDescription: () => 'desc',
+    remoteSandboxPolicy: async (policy, directory, fallback) => policy === undefined
+      ? undefined
+      : { mode: policy.mode, root: directory ?? await fallback() },
+  }
+  const toolsModule = {
+    defineTool: (options) => options,
+    EnvironmentUnavailableError: class extends Error {},
+    ToolArgsError: class extends Error {},
+  }
+  const HarnessError = class extends Error { constructor(message, code) { super(message); this.code = code } }
+  let localCalls = 0
+  const executor = {
+    sandboxMode: 'workspace-write',
+    resolve: (request) => request,
+    execute: async () => { localCalls++; throw new Error('local executor must not run a remote call') },
+  }
+  const ctx = {
+    tools: { register: (def) => { registered.push(def); return () => {} } },
+    systemPrompt: { section: () => {}, getSectionOrder: () => 100 },
+    shellEnv: { collect: () => ({}) },
+    get: (key) => key === 'shell'
+      ? { resolve: (request) => ({ timeoutMs: request.timeoutMs ?? 20000, stdoutMaxBytes: 1234 }) }
+      : key === 'sandboxPolicy'
+        ? { resolve: () => ({ mode: 'workspace-write', roots: ['/remote'] }) }
+        : key === 'jobs' ? jobs : key === 'approval' ? { ask: async () => true } : undefined,
+    inject: (names, fn) => {
+      if (names.includes('environments')) fn({ environments, effect: () => () => {} })
+      else if (names.includes('jobs')) fn({ jobs, effect: () => () => {} })
+    },
+    logger: {},
+  }
+  const mod = createBashToolModule({ executor, toolsModule, sandboxModule: sandbox, llmModule: { HarnessError }, log: () => {} })
+  mod.apply(ctx, {})
+  const def = registered.at(-1)
+  assert.equal(def.environment, 'bound', 'the tool advertises environment-bound execution')
+  assert.equal(def.output.schema.oneOf[0].properties.sandbox.properties.remote.type, 'boolean')
+  assert.equal(def.output.schema.oneOf[2].properties.sandbox.properties.remote.type, 'boolean')
+  assert.equal(typeof definitionOptions.result.safeParse, 'function', 'a hand-written result validator avoids a zod dependency')
+
+  const signal = new AbortController().signal
+  const exec = { signal, callId: 'call-1', rootCallId: 'root-1' }
+  const target = { id: 'env-1', cwd: '/remote' }
+  const foreground = await def.execute({ command: 'echo hi', description: 'echo' }, { ...exec, environment: target })
+  assert.equal(localCalls, 0, 'the Windows executor is bypassed entirely')
+  assert.equal(foreground.kind, 'foreground')
+  assert.equal(foreground.sandbox.mode, 'workspace-write')
+  assert.equal(foreground.sandbox.remote, true)
+  assert.equal(foreground.sandbox.enforcement, 'full')
+  assert.deepEqual(runs[0].handle, { id: 'env-1' })
+  assert.equal(runs[0].request.cwd, '/remote')
+  assert.equal(runs[0].request.maxBytes, 1234, 'the official shell service supplies the output cap')
+  assert.equal(runs[0].options2.sandbox.root, '/remote', 'the policy root is the target directory')
+
+  const escalated = await def.execute({
+    command: 'echo hi', description: 'echo', sandbox_permissions: 'danger-full-access', justification: 'needs it',
+  }, { ...exec, environment: target })
+  assert.equal(escalated.sandbox.mode, 'danger-full-access')
+  assert.deepEqual(approval.request.environment, { name: 'Remote Box', directory: '/remote' }, 'the escalation prompt names the remote environment')
+  assert.equal(runs[1].options2.sandbox.mode, 'danger-full-access')
+
+  const background = await def.execute({ command: 'sleep 1', description: 'sleep', run_in_background: true }, { ...exec, environment: target })
+  assert.deepEqual(background, { kind: 'background', jobId: 'job-1', cwd: '/remote' })
+  assert.equal(jobSpec.toolCall.callId, 'call-1')
+  assert.equal(jobSpec.toolCall.rootCallId, 'root-1')
+  const hooks = jobSpec.run({ append: (text, options) => appends.push({ text, options }) })
+  const outcome = await hooks.done
+  assert.deepEqual(outcome, { status: 'completed', detail: 'exit code: 0' })
+  assert.deepEqual(appends, [
+    { text: 'remote out\n', options: { channel: 'stdout' } },
+    { text: '', options: { channel: 'stderr' } },
+  ])
 })
 
 test('bash render: the official marker contract survives verbatim', async () => {

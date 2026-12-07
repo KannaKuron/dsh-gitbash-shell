@@ -3,6 +3,20 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.58.0 — 2026-12-07
+
+**类型**: feat / breaking(适配 dsh 0.2.3-alpha.4;bash 工具支持远端执行环境)
+
+- **兼容下限 alpha.4**:`engines.dsh`、`dsh.compatibility.dsh`、peer `@deepseek-ai/dsh` 统一 `>=0.2.3-alpha.4`(peer 保持 optional);`dsh.compatibility.dshReleases` 只保留 `0.2.3-alpha.4`;`dsh.plugin.json`、`package-lock.json`、README / README_EN、两个 locale 描述、AGENTS 与源码里描述当前契约的注释同步;测试名去掉代际后缀。
+- **bash 工具声明 `environment: 'bound'`**:dsh 0.2.3-alpha.4 新增工具环境声明。本插件的 bash 工具现在声明自己可绑定到调用的执行环境;本地调用路径完全不变,仍走私有 Git Bash 执行器(不注册为 `ctx.shell`)。未声明时宿主会对远端目标直接报 `ENVIRONMENT_UNSUPPORTED`。
+- **远端执行(`src/environment-bash.js`)**:官方 bash 工具的实现没有从 `@deepseek-ai/dsh-tool-bash` 入口导出,本模块按官方 `environment.ts` 逐函数移植——经 `ctx.environments` 定义 `bash` 运行器、`handle/run/start` 两态(前台 + 后台 job)、超时与输出上限沿用宿主 `shell.resolve`,输出按 UTF-8 尾部截断并标记 `truncated`;后台任务走官方 `jobs` 服务,停止/未知结果映射为 `killed`/`failed`;结果 `sandbox` 增加 `remote: true`。服务缺失时工具照常挂载,远端调用 fail closed 为 `ENVIRONMENT_UNAVAILABLE`。
+- **审批环境**:`sandbox_permissions` 升级审批把目标环境放进 `approveEscalation` 的 **request**(不是 ingredients),审批 UI 能显示远端机器名与目录;本地审批形状不变。
+- **组合对齐 alpha.4**:四份官方 preset 文本与 alpha.3 完全相同(sha256 未变),因此 `src/compositions.js` 的行集不需要改,只把文件头/注释与 `tests/align-official.mjs` 的 pin 换到 `dsh-v0.2.3-alpha.4`;审计仍为 standard 33 / cordis 32 / ptc 33 / minimal 11 行,`alignment OK`。`src/compositions.js`、`src/index.js` 中描述当前基线的 alpha.3 字样一并纠正。
+- **测试**:完整 `npm test` **434 项 / 433 pass / 0 fail / 1 platform skip**;新增 `environment-bound` 用例覆盖前台、后台、目标环境升级提示与「本地 executor 不被调用」;三个组合测试改名去掉 alpha.3。`node --check`(bash-tool / environment-bash / smoke / align-official)与 `git diff --check` 通过。
+- **真机验证(dsh 0.2.3-alpha.4 隔离实例)**:插件页「Git Bash Shell」v0.58.0,插件描述已是「要求 dsh >= 0.2.3-alpha.4」;插件与组件开关均为 `aria-checked="true"`,组件状态「运行中」;详情页 README 渲染新门槛与 alpha.4 基线说明;设置卡 6 个 fold(模式 / 行内工具 / 路径方言 / 执行器 / 终端 / 终端工具)全部存在;全程 0 pageerror,仅有 macOS 非 win32 的预期 404 `/dsh-gitbash-shell/api/status`。
+- **验证限制(如实说明)**:本机 macOS 无法真正连到远端 Windows Environment,远端分支以官方源码逐函数移植 + 伪造 environments/jobs 的单元测试覆盖;真正的 SSH/远端执行需在 Windows 或配置了 Environment 的宿主复验。
+- **发布边界**:本轮只提交 `alpha适配` 分支,不合并 `main`、不发布 npm 包;等 dsh 0.2.3 rc 后再按流程合并与发版。
+
 ## v0.57.1 — 2026-12-03
 
 **类型**: fix(dsh 0.2.3-alpha.3 持久终端 patch 目标已删除，issue #49)

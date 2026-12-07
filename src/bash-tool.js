@@ -1,4 +1,5 @@
 import { applyToolRouting, PTC_ROUTING } from './tool-routing.js'
+import { createEnvironmentBashRunners, withEscalationHint } from './environment-bash.js'
 /**
  * dsh-gitbash-shell/bash-tool — the plugin's OWN bash tool (v0.39.0, route B).
  *
@@ -198,6 +199,7 @@ const BACKGROUND_OUTPUT_PROPERTIES = {
       mode: { type: 'string', required: true },
       denied: { type: 'boolean', required: true },
       enforcement: { type: 'string' },
+      remote: { type: 'boolean' },
     },
   },
 }
@@ -257,6 +259,7 @@ function outputSchemaSpec() {
               denied: { type: 'boolean', required: true },
               enforcement: { type: 'string' },
               runnerFailed: { type: 'boolean' },
+              remote: { type: 'boolean' },
             },
           },
         },
@@ -360,16 +363,26 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         return policy ? policy.resolve(exec?.agent === undefined ? {} : { session: exec.agent.session }) : undefined
       }
 
-      const approveBashEscalation = async (mode, justification, exec, standingPolicy) => {
+      const approveBashEscalation = async (mode, justification, exec, standingPolicy, environment) => {
         if (!escalationReady) {
           throw new Error('sandbox_permissions is not available in this composition (no sandboxing executor to escalate)')
         }
         const effectiveMode = standingPolicy.mode
         return approveEscalation(
-          { requestedMode: mode, justification, effectiveMode, subject: 'command' },
+          {
+            requestedMode: mode, justification, effectiveMode, subject: 'command',
+            ...(environment !== undefined ? { environment } : {}),
+          },
           { approver: ctx.get('approval'), agent: exec.agent, callId: exec.callId, toolName: 'bash', signal: exec.signal },
         )
       }
+
+      // The remote runner rides the official environments service. It is
+      // created even when the service is absent: apply stays robust and a
+      // remote call then fails closed with ENVIRONMENT_UNAVAILABLE.
+      const environmentRunners = createEnvironmentBashRunners({
+        ctx, toolsModule, sandboxModule, llmModule, escalationModes, warn,
+      })
 
       // Cross-call guidance belongs in the prompt rather than one-call schema prose.
       try {
@@ -503,8 +516,79 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           } : {}),
         })
 
+        /**
+         * The environment-bound body (dsh 0.2.3-alpha.4). The official bash
+         * tool ships this path in `environment.ts`; the host package does not
+         * export it, so `environment-bash.js` ports it. Timeout/output limits
+         * still come from the official shell service when it is present.
+         */
+        const executeEnvironment = async (args, exec, target) => {
+          const standingPolicy = resolveSandboxPolicy(exec)
+          validateBashArgs(args, standingPolicy?.mode, validateEscalationArgs)
+          const requestedEscalation = args.sandbox_permissions !== undefined && args.justification !== undefined
+          const environment = requestedEscalation
+            ? await environmentRunners.escalationEnvironment(target, exec.signal)
+            : undefined
+          const approvedMode = requestedEscalation
+            ? await approveBashEscalation(args.sandbox_permissions, args.justification, exec, standingPolicy, environment)
+            : undefined
+          const policy = approvedMode === undefined
+            ? standingPolicy
+            : { ...standingPolicy, mode: approvedMode }
+          const resolveShell = (request) => {
+            try {
+              return ctx.get('shell')?.resolve?.(request)
+            } catch {
+              return undefined
+            }
+          }
+          if (args.run_in_background === true) {
+            if (!backgroundEnabled) {
+              throw new Error('run_in_background is disabled for this deployment (enableRunInBackground: false)')
+            }
+            if (jobs === undefined) {
+              throw new Error('background jobs unavailable: load @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs')
+            }
+            if (exec.signal.aborted) throw toolAborted(llmModule?.HarnessError)
+            const limits = resolveShell({ command: args.command, onExpiry: 'none' })
+            const started = await environmentRunners.start(target, {
+              command: args.command,
+              ...(args.workdir !== undefined ? { workdir: args.workdir } : {}),
+              maxBytes: limits?.stdoutMaxBytes ?? 1024 * 1024,
+              ...(policy !== undefined ? { sandboxPolicy: policy } : {}),
+            })
+            const job = jobs.start({
+              kind: 'bash',
+              label: args.command,
+              ...(exec.callId !== undefined ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } } : {}),
+              ...(exec.agent ? { owner: exec.agent.id } : {}),
+              run: started.run,
+            })
+            return { kind: 'background', jobId: job.id, cwd: started.cwd }
+          }
+          const limits = resolveShell({
+            command: args.command,
+            ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
+          })
+          try {
+            return await environmentRunners.run(target, exec.signal, {
+              command: args.command,
+              ...(args.workdir !== undefined ? { workdir: args.workdir } : {}),
+              timeoutMs: limits?.timeoutMs ?? args.timeoutMs ?? 120_000,
+              maxBytes: limits?.stdoutMaxBytes ?? 1024 * 1024,
+              ...(policy !== undefined ? { sandboxPolicy: policy } : {}),
+            })
+          } catch (error) {
+            if (exec.signal.aborted) throw toolAborted(llmModule?.HarnessError)
+            throw withEscalationHint(error, escalationModes, llmModule)
+          }
+        }
+
         /** The execute body, identical across both definition shapes (index.ts:477). */
         const executeBody = async (args, exec) => {
+          // A call bound to a remote Environment runs there, not on this
+          // Windows host: executor/private Git Bash is deliberately bypassed.
+          if (exec.environment !== undefined) return executeEnvironment(args, exec, exec.environment)
           const standingPolicy = resolveSandboxPolicy(exec)
           validateBashArgs(args, standingPolicy?.mode, validateEscalationArgs)
           const approvedMode = args.sandbox_permissions !== undefined && args.justification !== undefined
@@ -570,6 +654,9 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         }
         const definition = defineTool({
           name: 'bash',
+          // The tool can run in the execution environment bound to the call
+          // (dsh 0.2.3-alpha.4); the local Git Bash path remains the default.
+          environment: 'bound',
           description: bashDescription(),
           parameters: parametersSpec(),
           output: {

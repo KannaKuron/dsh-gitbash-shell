@@ -776,7 +776,7 @@ function cleanupLegacyTrees(presetIds) {
  * `prepareProfileEntries` mounts preset rows from, so the probe can never
  * disagree with the mounter. Probed once per boot; the profile's package set
  * does not change under a running host. A missing core row is not masked here:
- * the 0.2.3-alpha.3 base rows (tool-registry-*, agent-preset, …) are emitted
+ * the 0.2.3-alpha.4 base rows (tool-registry-*, agent-preset, …) are emitted
  * unconditionally, so an inconsistent host fails the mount loudly.
  * @param {object} ctx - cordis context (any fiber of the running host).
  * @param {Function} [resolve] - predicate override for tests; receives a

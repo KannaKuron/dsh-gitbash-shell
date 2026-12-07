@@ -21,8 +21,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { minimalPluginsFor, pluginsFor } from '../src/compositions.js'
 
-/** dsh-v0.2.3-alpha.3, packages/bundle/web-app/presets/*.patch.yml.
- * Baseline: the single-generation row set of 0.2.3-alpha.3. tool-fs has no
+/** dsh-v0.2.3-alpha.4, packages/bundle/web-app/presets/*.patch.yml.
+ * Baseline: the single-generation row set of 0.2.3-alpha.4 (preset text is
+ * identical to 0.2.3-alpha.3, so the pins below are unchanged). tool-fs has no
  * config (apply_patch follows edit and is on by default), the PTC root row is
  * tool-registry-ptc, Office is tool-document, manager/market gates ride the
  * live profile context, subagent uses modelSelection/modelDiscovery, and
@@ -128,7 +129,7 @@ export function flatten(rows, depth = 0) {
 }
 
 /** Our rows for one variant id, with the Git Bash delta applied.
- * The optional-row probe is ON: the alignment target is the 0.2.3-alpha.3 text
+ * The optional-row probe is ON: the alignment target is the 0.2.3-alpha.4 text
  * including time-context, tool-schedule, plugin-market, compaction and document. */
 function oursOf(variant, platform) {
   const kind = KINDS[variant]
@@ -198,7 +199,7 @@ for (const [name, pinned] of Object.entries(PRESET_SHA256)) {
   const pinMatches = digest.startsWith(pinned)
   console.log(`${pinMatches ? 'OK  ' : 'DRIFT'} ${name}.patch.yml sha256=${digest.slice(0, 16)} pinned=${pinned}`)
   if (!pinMatches) {
-    console.error('  the official preset text CHANGED since dsh-v0.2.3-alpha.3: re-diff every variant by hand, then update PRESET_SHA256')
+    console.error('  the official preset text CHANGED since dsh-v0.2.3-alpha.4: re-diff every variant by hand, then update PRESET_SHA256')
     failed = true
   }
   const rows = rowsOf(text)
