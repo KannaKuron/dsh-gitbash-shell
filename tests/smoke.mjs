@@ -856,7 +856,10 @@ test('the run_code literal rewrite has its own switch (codePaths)', async () => 
   // The event does not carry tools — read the step's admitted toolSet back
   // from the tools service, so conditional tools are judged exactly as
   // execution judges them.
-  assert.match(text, /registry\.getAll\(scope\)/, 'the offered tools come from the public alpha.3 root view')
+  assert.match(text, /listedToolNames\(registry, scope\)/, 'the offered tools come from the shared dual-generation observer')
+  const faceSource = readFileSync(new URL('../src/tool-face.js', import.meta.url), 'utf8')
+  assert.match(faceSource, /getAll/, '0.3.0-rc.1 answers through getAll')
+  assert.match(faceSource, /definitions/, '0.2.2-rc.5 answers through definitions')
 })
 
 test('the run_code sentence is injected only where the tool exists (v0.20.1)', async () => {
@@ -1166,13 +1169,66 @@ test('compositions: current registry shape and profile-context gates', async () 
     assert.equal(row(without, 'tool-plugin-market').disabled, true, kind)
   }
 })
+test('compositions: the 0.2.2-rc.5 row dialect follows the probed host generation', async () => {
+  const { pluginsFor } = await import('../src/compositions.js')
+  const row = (rows, id) => rows.find((r) => r.id === id)
+  const ids = (rows) => rows.map((r) => r.id)
+  // 0.2.2-rc.5 ships tool-executor-ptc + tool-office, keeps tool-cordis off
+  // standard, and hard-disables the manager on PTC.
+  const legacy = { toolExecutorPtc: true, toolOffice: true, profileContext: true, pluginMarket: true }
+  const standard = pluginsFor({ kind: 'standard', skillsDir: '/s', hostExtras: legacy })
+  assert.equal(ids(standard).includes('tool-cordis'), false, 'the older standard preset has no tool-cordis row')
+  assert.deepEqual(row(standard, 'tool-office'), { id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' })
+  assert.equal(ids(standard).includes('tool-document'), false)
+  assert.equal(row(standard, 'tool-plugin-manager').disabled, undefined, 'standard follows the live profile context')
+  const ptc = pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: legacy })
+  assert.deepEqual(row(ptc, 'tool-executor-ptc'), { id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc' })
+  assert.equal(ids(ptc).includes('tool-registry-ptc'), false)
+  assert.equal(row(ptc, 'tool-plugin-manager').disabled, true, 'the older PTC preset hard-disables the manager')
+  assert.deepEqual(row(ptc, 'tool-office'), { id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' })
+  const cordis = pluginsFor({ kind: 'cordis', skillsDir: '/s', hostExtras: legacy })
+  assert.equal(row(cordis, 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis', 'cordis keeps tool-cordis on both generations')
+  assert.equal(ids(cordis).includes('tool-office'), false)
+  // The rc.1 generation keeps the newer dialect byte for byte.
+  const modern = { toolRegistryPtc: true, office: true, profileContext: true }
+  assert.equal(row(pluginsFor({ kind: 'standard', skillsDir: '/s', hostExtras: modern }), 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis')
+  assert.deepEqual(row(pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: modern }), 'tool-registry-ptc'), { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
+  assert.deepEqual(row(pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: modern }), 'tool-document'), { id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
+})
+
+test('tool-face: one observation spans both host generations', async () => {
+  const { listedTools, listedToolNames } = await import('../src/tool-face.js')
+  const modern = { getAll: (scope) => [{ name: 'bash' }, { name: 'run_code', scope }] }
+  assert.deepEqual(listedToolNames(modern), ['bash', 'run_code'])
+  assert.deepEqual(listedToolNames(modern, 'scope-1'), ['bash', 'run_code'])
+  // 0.2.2-rc.5: no getAll, definitions(scope) answers instead.
+  const legacy = { definitions: () => [{ name: 'read' }, { name: 'bash' }] }
+  assert.deepEqual(listedToolNames(legacy), ['read', 'bash'])
+  assert.deepEqual(listedTools(legacy).map((tool) => tool.name), ['read', 'bash'])
+  // schemas() is the last generation's fallback.
+  assert.deepEqual(listedToolNames({ schemas: () => [{ name: 'grep' }] }), ['grep'])
+  // getAll wins when a host carries both.
+  assert.deepEqual(listedToolNames({ getAll: () => [{ name: 'a' }], definitions: () => [{ name: 'b' }] }), ['a'])
+  // A throwing view degrades to the next API; nothing inspectable is undefined,
+  // never an empty face (callers must distinguish "no tools" from "no API").
+  assert.deepEqual(listedToolNames({ getAll: () => { throw new Error('boom') }, definitions: () => [{ name: 'x' }] }), ['x'])
+  assert.equal(listedToolNames({}), undefined)
+  assert.equal(listedToolNames(undefined), undefined)
+  assert.equal(listedTools(null), undefined)
+  assert.deepEqual(listedToolNames({ getAll: () => [{}, { name: 'ok' }] }), ['ok'], 'nameless entries are skipped')
+})
+
 test('probeHostExtras resolves from the host base and degrades to false', async () => {
   const { probeHostExtras } = await import('../src/index.js')
-  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, profileContext: false }
-  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, profileContext: false }
+  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, toolOffice: true, toolRegistryPtc: true, toolExecutorPtc: true, profileContext: false }
+  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, toolOffice: false, toolRegistryPtc: false, toolExecutorPtc: false, profileContext: false }
   assert.deepEqual(await probeHostExtras(undefined, () => true), all)
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-schedule'), { ...none, toolSchedule: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-document'), { ...none, office: true })
+  // Generation dialects are separate package facts (0.3.0-rc.1 vs 0.2.2-rc.5).
+  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-office'), { ...none, toolOffice: true })
+  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-registry-ptc'), { ...none, toolRegistryPtc: true })
+  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-executor-ptc'), { ...none, toolExecutorPtc: true })
   // a throwing resolver reads as "absent" — never rejects the boot
   assert.deepEqual(await probeHostExtras(undefined, (spec) => { if (spec === '@deepseek-ai/dsh-time-context') throw new Error('boom'); return false }), none)
   // default resolver from this test file's base: official host packages absent → all false
@@ -3288,6 +3344,124 @@ test('bash tool: environment-bound calls dispatch to the environments runner, ne
     { text: 'remote out\n', options: { channel: 'stdout' } },
     { text: '', options: { channel: 'stderr' } },
   ])
+})
+
+test('bash tool: host-bound calls dispatch to the exec-host runner on 0.3.0-rc.1', async () => {
+  const { createBashToolModule } = await import('../src/bash-tool.js')
+  const registered = []
+  const appends = []
+  const runs = []
+  let approval
+  let jobSpec
+  const execHosts = {
+    define: (fn, options) => {
+      definition = { fn, options }
+      return async (handle, request, options2) => {
+        runs.push({ handle, request, options2 })
+      return {
+        kind: 'exited', cwd: '/remote', exitCode: 0, signal: null,
+        stdout: { text: 'host out\n', truncated: false }, stderr: { text: '', truncated: false },
+        sandbox: { mode: options2.sandbox?.mode ?? 'workspace-write', denied: false, enforcement: 'full' },
+        }
+      }
+    },
+    handle: (id) => ({ id }),
+    capabilities: async () => ({ cwd: '/remote' }),
+    get: () => ({ displayName: 'Remote Host' }),
+  }
+  let definition
+  const jobs = {
+    start: (spec) => { jobSpec = spec; return { id: 'job-1' } },
+    wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {},
+  }
+  const sandbox = {
+    approveEscalation: async (request, options) => { approval = { request, options }; return request.requestedMode },
+    validateEscalationArgs: () => {},
+    sandboxPermissionsDescription: () => 'desc',
+    remoteSandboxPolicy: async (policy, directory, fallback) => policy === undefined
+      ? undefined
+      : { mode: policy.mode, root: directory ?? await fallback() },
+  }
+  // rc.1's tools module publishes HostUnavailableError and NO
+  // EnvironmentUnavailableError: the definition must advertise `host` only.
+  const toolsModule = {
+    defineTool: (options) => options,
+    HostUnavailableError: class extends Error {},
+    ToolArgsError: class extends Error {},
+  }
+  const HarnessError = class extends Error { constructor(message, code) { super(message); this.code = code } }
+  let localCalls = 0
+  const executor = {
+    sandboxMode: 'workspace-write',
+    resolve: (request) => request,
+    execute: async () => { localCalls++; throw new Error('local executor must not run a remote call') },
+  }
+  const ctx = {
+    tools: { register: (def) => { registered.push(def); return () => {} } },
+    systemPrompt: { section: () => {}, getSectionOrder: () => 100 },
+    shellEnv: { collect: () => ({}) },
+    get: (key) => key === 'shell'
+      ? { resolve: (request) => ({ timeoutMs: request.timeoutMs ?? 20000, stdoutMaxBytes: 1234 }) }
+      : key === 'sandboxPolicy'
+        ? { resolve: () => ({ mode: 'workspace-write', roots: ['/remote'] }) }
+        : key === 'jobs' ? jobs : key === 'approval' ? { ask: async () => true } : undefined,
+    inject: (names, fn) => {
+      if (names.includes('execHosts')) fn({ execHosts, effect: () => () => {} })
+      else if (names.includes('jobs')) fn({ jobs, effect: () => () => {} })
+    },
+    logger: {},
+  }
+  const mod = createBashToolModule({ executor, toolsModule, sandboxModule: sandbox, llmModule: { HarnessError }, log: () => {} })
+  mod.apply(ctx, {})
+  const def = registered.at(-1)
+  assert.equal(def.host, 'bound', 'the tool advertises host-bound execution')
+  assert.equal(def.environment, undefined, 'the retired 0.2.3 vocabulary is not written to a 0.3.0 definition')
+  assert.equal(def.output.schema.oneOf[0].properties.sandbox.properties.remote.type, 'boolean')
+  assert.equal(typeof definition.options.result.safeParse, 'function')
+
+  const signal = new AbortController().signal
+  const exec = { signal, callId: 'call-1', rootCallId: 'root-1' }
+  const target = { id: 'host-1', cwd: '/remote' }
+  const foreground = await def.execute({ command: 'echo hi', description: 'echo' }, { ...exec, host: target })
+  assert.equal(localCalls, 0, 'the Windows executor is bypassed entirely')
+  assert.equal(foreground.kind, 'foreground')
+  assert.equal(foreground.sandbox.remote, true)
+  assert.deepEqual(runs[0].handle, { id: 'host-1' })
+  assert.equal(runs[0].request.cwd, '/remote')
+  assert.equal(runs[0].request.maxBytes, 1234, 'the official shell service supplies the output cap')
+  assert.equal(runs[0].options2.sandbox.root, '/remote', 'the policy root is the target directory')
+
+  const escalated = await def.execute({
+    command: 'echo hi', description: 'echo', sandbox_permissions: 'danger-full-access', justification: 'needs it',
+  }, { ...exec, host: target })
+  assert.equal(escalated.sandbox.mode, 'danger-full-access')
+  assert.deepEqual(approval.request.host, { name: 'Remote Host', directory: '/remote' }, 'the escalation prompt names the remote host')
+  assert.equal(approval.request.environment, undefined)
+
+  const background = await def.execute({ command: 'sleep 1', description: 'sleep', run_in_background: true }, { ...exec, host: target })
+  assert.deepEqual(background, { kind: 'background', jobId: 'job-1', cwd: '/remote' })
+  assert.equal(jobSpec.toolCall.callId, 'call-1')
+  const hooks = jobSpec.run({ append: (text, options) => appends.push({ text, options }) })
+  assert.deepEqual(await hooks.done, { status: 'completed', detail: 'exit code: 0' })
+  assert.deepEqual(appends, [
+    { text: 'host out\n', options: { channel: 'stdout' } },
+    { text: '', options: { channel: 'stderr' } },
+  ])
+})
+
+test('exec-host bash: the rc.1 host vocabulary is carried verbatim', async () => {
+  const { withEscalationHint } = await import('../src/exec-host-bash.js')
+  const llmModule = { HarnessError: class extends Error { constructor(message, code, options) { super(message); this.code = code; this.cause = options?.cause } } }
+  const unavailable = new llmModule.HarnessError('unconfined', 'SANDBOX_UNAVAILABLE')
+  unavailable.name = 'SandboxUnavailableError'
+  const hinted = withEscalationHint(unavailable, ['danger-full-access'], llmModule)
+  assert.match(hinted.message, /no confined mode can run commands on this host/)
+  assert.match(hinted.message, /sandbox_permissions: danger-full-access/)
+  assert.equal(hinted.code, 'SANDBOX_UNAVAILABLE')
+  assert.equal(hinted.name, 'SandboxUnavailableError', 'the host error identity survives the hint')
+  // No escalation target or a non-SANDBOX error: untouched, same object.
+  assert.equal(withEscalationHint(unavailable, [], llmModule), unavailable)
+  assert.equal(withEscalationHint(new llmModule.HarnessError('boom', 'OTHER'), ['danger-full-access'], llmModule).message, 'boom')
 })
 
 test('bash render: the official marker contract survives verbatim', async () => {

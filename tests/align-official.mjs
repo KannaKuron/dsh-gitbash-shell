@@ -10,10 +10,23 @@
  *   node tests/align-official.mjs [/path/to/deepseek-harness]
  *   DSH_HARNESS_SRC=/path/to/deepseek-harness node tests/align-official.mjs
  *
- * The pinned PRESET_SHA256 map records the host revision this plugin was
- * verified against. A mismatch is not automatically a bug — it means the host
- * preset text CHANGED and every variant must be re-diffed by hand before this
- * file's pins are updated (the drift this script exists to catch).
+ * Two host generations are supported from v0.59.0 (owner constraint), so the
+ * audit runs against BOTH preset texts and picks the row dialect by what the
+ * host actually ships:
+ *
+ *   dsh-v0.3.0-rc.1  (and 0.2.3-alpha.4): tool-registry-ptc, tool-document,
+ *                    tool-cordis on standard, plugin-manager gated on profile
+ *                    context everywhere.
+ *   dsh-v0.2.2-rc.5: tool-executor-ptc, tool-office, no tool-cordis on
+ *                    standard, PTC hard-disables plugin-manager.
+ *
+ * The rc.1 checkout is read from packages/bundle/web-app/presets/; an
+ * installed CLI's preset directory can be passed directly with
+ * DSH_PRESET_DIR=/…/node_modules/@deepseek-ai/dsh-web-app/presets. The pinned
+ * PRESET_SHA256 map records the host revisions this plugin was verified
+ * against. A mismatch is not automatically a bug — it means the host preset
+ * text CHANGED and every variant must be re-diffed by hand before this file's
+ * pins are updated (the drift this script exists to catch).
  */
 
 import { createHash } from 'node:crypto'
@@ -21,20 +34,35 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { minimalPluginsFor, pluginsFor } from '../src/compositions.js'
 
-/** dsh-v0.2.3-alpha.4, packages/bundle/web-app/presets/*.patch.yml.
- * Baseline: the single-generation row set of 0.2.3-alpha.4 (preset text is
- * identical to 0.2.3-alpha.3, so the pins below are unchanged). tool-fs has no
- * config (apply_patch follows edit and is on by default), the PTC root row is
- * tool-registry-ptc, Office is tool-document, manager/market gates ride the
- * live profile context, subagent uses modelSelection/modelDiscovery, and
- * list-agents lives in tool-subagent-control. Optional rows (time-context,
- * tool-schedule, plugin-market, compaction, document) are package-probed at
- * runtime, so oursOf passes the full-probe hostExtras set below. */
-const PRESET_SHA256 = {
-  standard: 'c218f397bd59dc25064388c06e0940d21d6bf303bb8e2575c23eda283fbb6a2a',
-  cordis: 'e746052974e7482f1c7f34bae3e3866cdd2c9e3bd7b5a9b7cc4ce0fed91c7ef4',
-  ptc: 'a87b09dd0b757a410afd149991a449e4c35c4f30c672d4e475fc87bf510a2c97',
-  minimal: 'a2a9ba1c9c392a45466708f18bc0aefbf300577f9b544dc06049f73a8a5b3267',
+/** Host preset texts this plugin is verified against, per generation.
+ * rc.1 vs alpha.4 kept every row identical; only the preset `order` front
+ * matter moved (chat takes order 2) and a chat.patch.yml was added, which is
+ * why the standard pin carries over. Optional rows (time-context,
+ * tool-schedule, plugin-market, compaction, office/document) are package-probed
+ * at runtime, so oursOf passes the full-probe hostExtras set below. */
+const GENERATIONS = {
+  'dsh-v0.3.0-rc.1': {
+    standard: 'c218f397bd59dc25064388c06e0940d21d6bf303bb8e2575c23eda283fbb6a2a',
+    cordis: '43cdb2f654f0cc19da79da62cd3940215114b3ca298321ca6b1ec33aedccd3ca',
+    ptc: '79beac32279a727eb87dff00d0711b0ab993bd2ce079a93c503144692b28f92a',
+    minimal: 'fe16a3f788cda556b6c03029e4310a01e666ba749a26eca657911a1e3a71afc2',
+  },
+  'dsh-v0.2.2-rc.5': {
+    standard: 'e40bb192ed3b835312c2acd2ccd64d3bc4b85f80a7bc95b132cb18fbee190b5d',
+    cordis: '6be896c3d4885f395bf1856753f454cf725709ffdddcc57f1e6b8d8c07181f34',
+    ptc: '838665e063dc8bcab4caf24e41ec848373c434df4262feb981306944e1cec7fd',
+    minimal: 'a2a9ba1c9c392a45466708f18bc0aefbf300577f9b544dc06049f73a8a5b3267',
+  },
+}
+
+/** Pick the host generation from the preset text itself (row identity, not a
+ * version string — the same audit must work against a bare checkout and an
+ * installed package tree). */
+function generationOf(standardText) {
+  const ids = rowsOf(standardText).map((row) => row.id)
+  if (ids.includes('tool-office')) return 'dsh-v0.2.2-rc.5'
+  if (ids.includes('tool-document')) return 'dsh-v0.3.0-rc.1'
+  throw new Error('cannot tell this preset generation (neither tool-office nor tool-document on standard)')
 }
 
 /** Only minimal's persistent terminal differs from the official shell rows.
@@ -129,23 +157,31 @@ export function flatten(rows, depth = 0) {
 }
 
 /** Our rows for one variant id, with the Git Bash delta applied.
- * The optional-row probe is ON: the alignment target is the 0.2.3-alpha.4 text
- * including time-context, tool-schedule, plugin-market, compaction and document. */
-function oursOf(variant, platform) {
+ * The optional-row probe is ON and mirrors the generation under audit: the full
+ * probe set including time-context, tool-schedule, plugin-market, compaction
+ * and the generation's own office tool / PTC registry row. */
+function oursOf(variant, platform, generation) {
   const kind = KINDS[variant]
   if (kind === 'minimal') return flatten(minimalPluginsFor({ hostExtras: { compaction: true } }))
   // Force the win32/unix platform branch independently of the machine running
   // this audit. This pure composition module has no imports or runtime effects.
   const source = readFileSync(new URL('../src/compositions.js', import.meta.url), 'utf8').replace(/^export /gm, '')
   const compose = new Function('process', source + '\nreturn pluginsFor')({ platform: platform === 'win32' ? 'win32' : 'linux' })
-  return flatten(compose({ kind, skillsDir: kind === 'cordis' || kind === 'standard' ? '<skillsDir>' : undefined, hostExtras: { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, profileContext: true } }))
+  const dialect = generation === 'dsh-v0.2.2-rc.5'
+    ? { toolOffice: true, toolExecutorPtc: true }
+    : { office: true, toolRegistryPtc: true }
+  return flatten(compose({
+    kind,
+    skillsDir: kind === 'cordis' || kind === 'standard' ? '<skillsDir>' : undefined,
+    hostExtras: { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, profileContext: true, ...dialect },
+  }))
 }
 
 const reported = []
 
 /** Compare one variant; pushes human-readable failure lines. */
-function compareVariant(variant, officialRows, platform) {
-  const ours = oursOf(variant, platform)
+function compareVariant(variant, officialRows, platform, generation) {
+  const ours = oursOf(variant, platform, generation)
   const label = variant + ' [official ' + platform + ' branch]'
   if (officialRows.length !== ours.length) {
     reported.push(`${label}: row count ${ours.length} != official ${officialRows.length}`)
@@ -183,10 +219,21 @@ function compareVariant(variant, officialRows, platform) {
 }
 
 const harness = process.argv[2] ?? process.env.DSH_HARNESS_SRC ?? '/Users/kanna/project/deepseek-harness'
-const dir = join(harness, 'packages/bundle/web-app/presets')
+const dir = process.env.DSH_PRESET_DIR ?? join(harness, 'packages/bundle/web-app/presets')
 let failed = false
 
-for (const [name, pinned] of Object.entries(PRESET_SHA256)) {
+let standardText
+try {
+  standardText = readFileSync(join(dir, 'standard.patch.yml'), 'utf8')
+} catch (error) {
+  console.error(`cannot read ${join(dir, 'standard.patch.yml')} (${error.message}); pass a dsh checkout or set DSH_PRESET_DIR to an installed dsh-web-app/presets directory`)
+  process.exit(1)
+}
+const generation = generationOf(standardText)
+const pinnedSet = GENERATIONS[generation]
+console.log(`host generation: ${generation} (${dir})`)
+
+for (const [name, pinned] of Object.entries(pinnedSet)) {
   let text
   try {
     text = readFileSync(join(dir, `${name}.patch.yml`), 'utf8')
@@ -199,15 +246,15 @@ for (const [name, pinned] of Object.entries(PRESET_SHA256)) {
   const pinMatches = digest.startsWith(pinned)
   console.log(`${pinMatches ? 'OK  ' : 'DRIFT'} ${name}.patch.yml sha256=${digest.slice(0, 16)} pinned=${pinned}`)
   if (!pinMatches) {
-    console.error('  the official preset text CHANGED since dsh-v0.2.3-alpha.4: re-diff every variant by hand, then update PRESET_SHA256')
+    console.error(`  the official preset text CHANGED since ${generation}: re-diff every variant by hand, then update GENERATIONS`)
     failed = true
   }
   const rows = rowsOf(text)
   for (const variant of Object.keys(KINDS)) {
     if (variant === 'minimal-gitbash' && name !== 'minimal') continue
     if (variant !== 'minimal-gitbash' && KINDS[variant] !== name) continue
-    compareVariant(variant, rows, 'unix')
-    compareVariant(variant, rows, 'win32')
+    compareVariant(variant, rows, 'unix', generation)
+    compareVariant(variant, rows, 'win32', generation)
   }
   console.log(`  ${rows.length} official rows`)
 }

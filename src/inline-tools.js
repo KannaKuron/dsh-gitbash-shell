@@ -1,3 +1,4 @@
+import { listedToolNames } from './tool-face.js'
 import { toolNameOccupied } from './tool-ownership.js'
 /**
  * dsh-gitbash-shell/inline-tools — runtime shell-tool patching for the OFFICIAL
@@ -121,9 +122,11 @@ export const OPS_SHELL_TOOLS = Object.freeze(['ops_bash', 'ops_run'])
  * into an unknown composition.
  */
 export function observeToolFace(ctx, registry, agent, { onUnavailable } = {}) {
-  let listed = []
-  try { listed = registry?.getAll?.(agent) ?? [] } catch { return [] }
-  const names = listed.map(tool => tool?.name).filter(name => typeof name === 'string')
+  let names
+  try { names = listedToolNames(registry, agent) } catch { return [] }
+  if (names === undefined) return []
+  // dsh 0.3.0-rc.1 answers getAll(agent); 0.2.2-rc.5 has no getAll and the
+  // shared observer falls back to its definitions(agent) view.
   if (names.length !== 1 || names[0] !== 'run_code') return names
 
   let compositions

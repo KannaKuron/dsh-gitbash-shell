@@ -1,10 +1,11 @@
 /**
- * dsh-gitbash-shell — declarative composition rows (dsh >= 0.2.3-alpha.4).
+ * dsh-gitbash-shell — declarative composition rows (dsh >= 0.2.2-rc.1,
+ * dual generation: 0.2.2-rc.5 and 0.3.0-rc.1).
  *
  * A preset is a definition registered through agentPresets.register(). This
  * module is the committed, reviewable composition DATA for the four Git Bash
- * variants and mirrors the official 0.2.3-alpha.4 presets (packages/bundle/
- * web-app/presets/{standard,minimal,ptc,cordis}.patch.yml) with the Git Bash
+ * variants and mirrors the official 0.3.0-rc.1 / 0.2.2-rc.5 presets
+ * (packages/bundle/web-app/presets/{standard,minimal,ptc,cordis}.patch.yml) with the Git Bash
  * routing: full variants keep the official platform-gated shell rows, and the
  * inline patch adds OUR bash over a private executor on Windows. The minimal
  * variant instead keeps its persistent Git Bash terminal rows. On non-Windows
@@ -20,8 +21,8 @@ function off(value) {
   return value === true ? { disabled: true } : {}
 }
 
-// Plan-mode section, byte-exact from the official 0.2.3-alpha.4 patch.yml
-// (unchanged from alpha.3).
+// Plan-mode section, byte-exact from the official patch.yml (identical in
+// 0.3.0-rc.1 and 0.2.2-rc.5).
 const PLAN_SECTION_TAIL = `Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
 
 Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
@@ -57,7 +58,7 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   const bashDisabled = win
   const pwshDisabled = !win
   const workflowOn = kind !== 'ptc'
-  // The 0.2.3-alpha.4 preset row set: explicit tool-registry-native/-ptc rows,
+  // The newer-generation preset row set: explicit tool-registry-native/-ptc rows,
   // subagent `modelSelection` + `modelDiscovery`, list_agents folded into the
   // tool-subagent-control row, and manager/market rows gated on the live
   // profile context. Optional rows that some profiles strip (time-context,
@@ -65,7 +66,20 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   // at boot (index.js probeHostExtras, resolved from ctx.baseUrl — the base
   // preset rows mount from) because a row whose package is absent rejects the
   // WHOLE mount.
-  const { timeContext = false, toolSchedule = false, pluginMarket = false, compaction = false, profileContext = false, office = false } = hostExtras
+  // Two host generations share this branch (owner constraint: 0.3.0-rc.1 and
+  // 0.2.2-rc.5 stay supported). The differences are row DIALECT, not intent,
+  // so each is host-probed by package identity, resolved from the same base the
+  // preset rows mount from:
+  //   tool-registry-ptc (0.2.3-alpha.4+/0.3.0-rc.1) vs tool-executor-ptc (0.2.2-rc.5);
+  //   tool-document (newer) vs tool-office (older);
+  //   the older generation keeps tool-cordis off the STANDARD preset and
+  //   hard-disables the plugin manager on PTC (its official rows do).
+  const {
+    timeContext = false, toolSchedule = false, pluginMarket = false,
+    compaction = false, profileContext = false, office = false,
+    toolOffice = false, toolRegistryPtc = false, toolExecutorPtc = false,
+  } = hostExtras
+  const legacyExecutors = toolExecutorPtc && !toolRegistryPtc
   const rows = [
     {
       id: 'persona',
@@ -181,11 +195,15 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   if (kind === 'ptc') {
     // The explicit PTC registry row: the base deployment keeps
     // tool-registry-native, and this scoped row overrides it for this agent.
-    rows.push({ id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
+    // 0.2.3-alpha.3 renamed the row tool-executor-ptc -> tool-registry-ptc
+    // (0.2.2-rc.5 still names the old one), so the dialect follows identity.
+    if (legacyExecutors) rows.push({ id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc' })
+    else rows.push({ id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
   }
-  if (kind !== 'ptc') {
-    // alpha.3 keeps tool-cordis on the standard preset as well; ptc does not
-    // carry it. The host composition registers its inspect providers once.
+  if (kind === 'cordis' || (kind === 'standard' && !legacyExecutors)) {
+    // 0.2.3-alpha.3 keeps tool-cordis on the standard preset as well; ptc does
+    // not carry it, and the older generation has it on cordis only. The host
+    // composition registers its inspect providers once.
     rows.push({ id: 'tool-cordis', name: '@deepseek-ai/dsh-tool-cordis' })
   }
   if (kind === 'cordis') {
@@ -193,17 +211,18 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
     rows.push({ id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill', config: { excludedSkills: ['official-plugins', 'personalized-pages'] } })
   }
   rows.push({ id: 'present', name: '@deepseek-ai/dsh-tool-present' })
-  if (office && (kind === 'standard' || kind === 'ptc')) {
-    // alpha.3 ships the document tool in the standard/ptc presets only;
-    // cordis does not carry it.
-    rows.push({ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
+  if ((office || toolOffice) && (kind === 'standard' || kind === 'ptc')) {
+    // Only the standard/ptc presets carry the office tool; cordis does not.
+    // 0.2.3-alpha.3 renamed it tool-office -> tool-document (same intent).
+    if (office) rows.push({ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
+    else rows.push({ id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' })
   }
   rows.push({
     id: 'tool-plugin-manager',
     name: '@deepseek-ai/dsh-plugin-manager/tools',
-    // alpha.3 official rows: every full-tool preset gates it on the live
-    // profile context.
-    ...off(!profileContext),
+    // Newer full-tool presets gate it on the live profile context; the older
+    // generation hard-disables it on the PTC preset (its official row does).
+    ...off(legacyExecutors && kind === 'ptc' ? true : !profileContext),
   })
   if (pluginMarket) {
     rows.push({

@@ -88,8 +88,13 @@ test('compatibility: actual prompt listener reads the live codePaths gate', () =
     on(name, fn) { assert.equal(name, 'system-prompt/assemble'); handler = fn },
     get(name) { if (name === 'ptcRuntime') return { language: 'typescript' }; assert.equal(name, 'tools'); return toolsService },
   }
-  new Function('ctx', 'liveSettings', 'dialectApplies', 'windowsToMsys', 'runCodeHintFor', 'applyToolRouting', 'terminalDialect', 'programLanguageFor', source.slice(start, end))(
-    ctx, { dialect: () => dialect, pwshTool: () => false }, dialectApplies, windowsToMsys, runCodeHintFor, applyToolRouting, terminalDialect, () => 'typescript')
+  // The listener reads the step's admitted tool set through the shared
+  // dual-generation observer (getAll on 0.3.0-rc.1, definitions on 0.2.2-rc.5).
+  const listedToolNames = (registry, scope) => (typeof registry?.getAll === 'function'
+    ? (registry.getAll(scope) ?? []).map(tool => tool?.name)
+    : undefined)
+  new Function('ctx', 'liveSettings', 'dialectApplies', 'windowsToMsys', 'runCodeHintFor', 'applyToolRouting', 'terminalDialect', 'programLanguageFor', 'listedToolNames', source.slice(start, end))(
+    ctx, { dialect: () => dialect, pwshTool: () => false }, dialectApplies, windowsToMsys, runCodeHintFor, applyToolRouting, terminalDialect, () => 'typescript', listedToolNames)
   const assemble = agent => {
     const assembly = { contexts: [{ name: 'gitbash-shell:posix-paths', text: 'BASE' }], sections: [] }
     handler(assembly, { agent, toolSet: {} }, () => {})

@@ -3,6 +3,22 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.59.0 — 2026-12-13
+
+**类型**: feat / breaking(适配 dsh 0.3.0-rc.1;同一份代码继续覆盖 0.2.2-rc.5)
+
+- **双代兼容下限(用户裁决)**:同一份代码同时服务 `0.2.2-rc.5` 与 `0.3.0-rc.1`,不单代化。`engines.dsh`、`dsh.compatibility.dsh`、peer `@deepseek-ai/dsh` 统一 `>=0.2.2-rc.1`(peer 保持 optional 并带 `peerDependenciesMeta.optional`);`dsh.compatibility.dshReleases` 登记 `0.2.2-rc.5` / `0.2.3-alpha.4` / `0.3.0-rc.1`;`engines.node` 保持 `>=24.9.0`。`dsh.plugin.json`、`package-lock.json`、README / README_EN、两个 locale 描述、AGENTS 与源码里描述当前契约的注释同步。两代差异一律**运行时探测**(服务/包/方法形状),不按版本号分支。
+- **exec-host API 迁移(rc.1 破坏面)**:rc.1 把工具执行环境改名 exec host——工具定义的 `environment: 'bound'` 改 `host: 'bound'`、`EnvironmentUnavailableError` 改 `HostUnavailableError`(code `HOST_UNAVAILABLE`)、`ctx.environments` 改 `ctx.execHosts`、官方 tool-bash 的 `environment.ts` 改 `exec-host.ts`(`environmentBash`→`execHostBash`、`environmentBashRunners`→`execHostBashRunners`、`escalationEnvironment`→`escalationHost`、`ENVIRONMENT_RUN_STOPPED`/`ENVIRONMENT_OUTCOME_UNKNOWN`→`EXEC_HOST_*`,不可围栏提示改为 "no confined mode can run commands on this host")。新增 `src/exec-host-bash.js` 按 rc.1 `exec-host.ts` 逐函数移植(经 `ctx.inject(['execHosts'])` 定义 `bash` 运行器,前台/后台两态 + `sandbox.remote`);`src/environment-bash.js` 保留为 0.2.2-rc.5 / alpha.4 的旧 surface 移植。`src/bash-tool.js` 用 `remoteBindingField` 按宿主错误类推导 `host`/`environment`(0.2.2-rc.5 无远端绑定则省略该字段),分别创建两套 runners,按 `exec.host`/`exec.environment` 分派,审批 request 里同一目标只放当前代字段。
+- **工具面观测双代(`src/tool-face.js`)**:rc.1 仍只有 `getAll(scope)`(alpha.3 起),0.2.2-rc.5 只有 `definitions(scope)`/`schemas(scope)`。新增唯一观测器 `listedTools`/`listedToolNames`,按 `getAll`→`definitions`→`schemas` 顺序探测,不可观测返回 `undefined`(与"没有工具"的 `[]` 区分);`src/inline-tools.js`、`src/tool-ownership.js`、`src/bash-tool.js`、`src/index.js` 的四处观测统一走它。
+- **组合行方言自动切换**:`src/compositions.js` 的 `hostExtras` 新增 `toolOffice`/`toolRegistryPtc`/`toolExecutorPtc` 三个按包身份探测的布尔(`src/index.js` 的 `probeHostExtras` 从 `ctx.baseUrl` 解析):旧代 PTC 变体产出 `tool-executor-ptc`、office 行用 `tool-office`、standard 不带 `tool-cordis`、PTC 硬关 plugin-manager(与 0.2.2-rc.5 官方行一致);新代维持 `tool-registry-ptc`/`tool-document`/standard 带 `tool-cordis`/manager 随 profileContext。四份官方 preset 文本本身未改,pins 双代:rc.1 standard 33 / cordis 32 / ptc 33 / minimal 11 行;rc.5 standard 32 / cordis 32 / ptc 33 / minimal 11 行。
+- **对齐夹具双代(`tests/align-official.mjs`)**:改为 `GENERATIONS` 双 pin——`dsh-v0.3.0-rc.1`(standard `c218f397…` 沿用,cordis `43cdb2f6…`、ptc `79beac32…`、minimal `fe16a3f7…` 因 order 前移与行方言更新)与 `dsh-v0.2.2-rc.5`(standard `e40bb192…`、cordis `6be896c3…`、ptc `838665e0…`、minimal `a2a9ba1c…`);按标准 preset 是否含 `tool-office`/`tool-document` 判代,不按版本号。两代实跑均 `alignment OK`。
+- **其余宿主面复核(本插件无破坏)**:rc.1 的 `ToolsService` 方法面、`ctx.agents`/`ctx.agentPresets`/`jobs`/`systemPrompt`/shell 抽象面/session 错误码/client 插槽均未破坏本插件;cordis 4.2.0、loader/include 1.2.0、schemastery 3.20.0 仅版本 bump;rc.1 仍无 `ptc-runtime-python`;官方四份 preset 只新增 `chat` 预设(order 2)与 order 位移。
+- **测试**:完整 `npm test` **438 项 / 437 pass / 0 fail / 1 platform skip**(基线 434 = 433 + 1 skip);新增 4 例:0.2.2-rc.5 行方言探测、`tool-face` 跨代观测、bash 工具 exec-host 分派(前台/后台/审批/不触本地执行器)、`exec-host bash` rc.1 词汇逐字保留。`node --check`(改动的 8 个源/测试文件)与 `git diff --check` 通过。
+- **真机验证(dsh 0.3.0-rc.1,隔离 DSH_HOME)**:插件页「Git Bash Shell」显示 v0.59.0,插件与组件开关均为 `aria-checked="true"`,描述为「要求 dsh >= 0.2.2-rc.1」,详情页 README 渲染新门槛;设置卡 6 个 fold(模式 / 行内工具 / 路径方言 / 执行器 / 终端 / 终端工具)全部存在且展开后正文正确(模式「已关闭」、行内工具「已启用」、路径方言「已启用」、执行器「Git 行尾已启用」、终端「已启用」);模式菜单为标准 / 极简 / PTC / 创造四个官方模式,`variantPresets` 默认关时无「· Git Bash」变体;全程 **0 pageerror**,console error 只有 4 条预期 404(macOS 非 win32 的 `/api/status` ×3 与 `/api/tools` ×1),宿主日志无 error/warn。
+- **真机验证(dsh 0.2.2-rc.5,隔离 DSH_HOME)**:同一份 tarball 在第二套隔离 profile 复验,结果与 rc.1 一致——v0.59.0、两开关 true、6 fold 名称与正文相同、四个官方模式无变体、**0 pageerror**,console error 5 条全部是预期 404(`/api/status` ×4、`/api/tools` ×1)。
+- **验证限制(如实说明)**:本机 macOS 无法验证 Windows 专属链路(私有 Git Bash 执行器、行内工具补位、pwsh 遮蔽、侧栏终端接管)与远端 exec-host 真实执行;远端分支以官方源码逐函数移植 + 伪造 `execHosts`/`jobs`/`environment` 的单元测试覆盖。桌面 Electron 半与登录 provider 后的会话内行为未覆盖;真机只验证了页面级加载、插件页/设置卡与开关状态。
+- **发布边界**:本轮只提交 `alpha适配` 分支,不合并 `main`、不发布 npm 包、不打 tag;等 dsh 0.3 正式版后再按流程合并与发版。
+
 ## v0.58.0 — 2026-12-07
 
 **类型**: feat / breaking(适配 dsh 0.2.3-alpha.4;bash 工具支持远端执行环境)

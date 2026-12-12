@@ -92,10 +92,17 @@ dsh-ptc-cordis-preset 的 `PTC 创造模式` 用户 preset 均不受影响、自
 
 ### 宿主要求与 preset 对齐
 
-自 v0.58.0 起宿主下限为 **dsh >= 0.2.3-alpha.4**:门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`;只服务这一代宿主。四个变体的行集是 `src/compositions.js`
-里已提交的 JS 数据,镜像官方 0.2.3-alpha.4 的 standard/minimal/ptc/cordis 行切分并叠加
-Git Bash 增量;跟随 dsh 升级的对齐由冒烟测试
-`compositions: current registry shape and profile-context gates` 锁住。
+自 v0.59.0 起宿主下限为 **dsh >= 0.2.2-rc.1**,同一份代码同时服务两代宿主:
+**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)与 **0.3.0-rc.1**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
+两代差异一律**运行时探测**,绝不按版本号分支:工具面观测(`getAll` vs
+`definitions`/`schemas`,`src/tool-face.js`)、远端执行宿主(`exec.host`+`ctx.execHosts` vs
+`exec.environment`+`ctx.environments`,`src/exec-host-bash.js`)、PTC 根行
+(`tool-registry-ptc` vs `tool-executor-ptc`)、文档工具(`tool-document` vs `tool-office`)、
+standard 是否带 `tool-cordis`、PTC 是否硬关 manager —— 全部由包身份/服务形状判定。
+四个变体的行集是 `src/compositions.js` 里已提交的 JS 数据,镜像官方
+standard/minimal/ptc/cordis 行切分并叠加 Git Bash 增量;`tests/align-official.mjs` 对
+**两代官方 preset 文本**分别逐行对齐(rc.1 checkout,或 `DSH_PRESET_DIR` 指向已安装的
+`@deepseek-ai/dsh-web-app/presets`)。
 **preset id 保持 `code-gitbash` 不变**——会话钉在 id 上,dsh 0.1.2 把内置 `code`
 改名 `ptc` 时本插件的变体 id 就没有跟随(改名会让已固定的会话报 preset not found)。
 
@@ -106,18 +113,19 @@ preset 另有插件市场(`tool-plugin-market`)与原生文档工具(`tool-docum
 挂载时按 `ctx.baseUrl` 探测这些包,可用才纳入对应变体;剥掉某个包的 profile 只降级
 该行,不会拒绝整棵 preset 挂载。
 
-**0.2.3-alpha.4 基线**:0.2.3-alpha.4 的四份 preset 文本与 alpha.3 完全相同(sha256 未变),下列行切分沿自 alpha.3 不变。官方全工具 preset 的 `tool-fs` 行不再带
-`config: { applyPatch: false }`——`apply_patch` 跟随 `edit` 默认开启,本插件的
-standard/cordis/ptc 变体同步;极简变体的 image-only `tool-fs` 仍关闭 `edit`,因此
-`apply_patch` 也保持关闭。PTC 根行改为 `tool-registry-ptc`
-(`@deepseek-ai/dsh-tool-registry-ptc`),native 根仍是 `tool-registry-native`。
-standard 与 ptc 的 `skill-filesystem` 带 `customSkillDirs`(解析到官方 preset 包旁
-skills)并携带 `tool-skill`;cordis 的 `tool-skill` 带
+**双代行方言**:0.3.0-rc.1 与 0.2.3-alpha.4 的四份 preset 行集相同(rc.1 只新增
+chat 预设、preset `order` 位移,既有行文本未变),因此新代行切分沿用:官方全工具 preset 的
+`tool-fs` 行不带 `config: { applyPatch: false }`——`apply_patch` 跟随 `edit` 默认开启,
+本插件的 standard/cordis/ptc 变体同步;极简变体的 image-only `tool-fs` 仍关闭 `edit`,因此
+`apply_patch` 也保持关闭。standard 与 ptc 的 `skill-filesystem` 带 `customSkillDirs`
+(解析到官方 preset 包旁 skills)并携带 `tool-skill`;cordis 的 `tool-skill` 带
 `excludedSkills: ['official-plugins', 'personalized-pages']`。standard 提供
 `tool-cordis`(ptc 不提供);三套全工具 preset 的 `tool-subagent-control` 都带
-`config: { interrupt: false }`,manager 行全部跟 `profileContext`,market 行三套都
-存在、仅 cordis 跟 `profileContext`(standard/ptc 恒关)。`dsh.compatibility.dshReleases`
-只登记 0.2.3-alpha.4。
+`config: { interrupt: false }`,manager 行跟 `profileContext`,market 行三套都存在、
+仅 cordis 跟 `profileContext`(standard/ptc 恒关)。
+旧代(0.2.2-rc.5)PTC 根行是 `tool-executor-ptc`、文档工具是 `tool-office`、standard
+不带 `tool-cordis`、PTC 硬关 manager —— 探测到旧包时自动切换,组合测试锁两代。
+`dsh.compatibility.dshReleases` 登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1。
 
 ## 安装(公开 npm 插件,推荐)
 

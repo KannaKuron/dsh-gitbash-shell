@@ -1,4 +1,5 @@
 import { prepareToolOwnership } from './tool-ownership.js'
+import { listedToolNames } from './tool-face.js'
 /**
  * dsh-gitbash-shell — host half (route B: the own bash tool + preset variants).
  *
@@ -776,13 +777,22 @@ function cleanupLegacyTrees(presetIds) {
  * `prepareProfileEntries` mounts preset rows from, so the probe can never
  * disagree with the mounter. Probed once per boot; the profile's package set
  * does not change under a running host. A missing core row is not masked here:
- * the 0.2.3-alpha.4 base rows (tool-registry-*, agent-preset, …) are emitted
- * unconditionally, so an inconsistent host fails the mount loudly.
+ * the newer-generation base rows (tool-registry-*, agent-preset, …) are emitted
+ * unconditionally while the older generation swaps in its own dialect rows, so
+ * an inconsistent host fails the mount loudly.
  * @param {object} ctx - cordis context (any fiber of the running host).
  * @param {Function} [resolve] - predicate override for tests; receives a
  *   package specifier, resolves like `require.resolve`, returns boolean.
+ * Two host generations share this branch (0.3.0-rc.1 and 0.2.2-rc.5), and a
+ * few mirrored rows differ only by row dialect: the PTC registry row
+ * (tool-registry-ptc vs tool-executor-ptc), the office tool
+ * (tool-document vs tool-office) and whether the standard/PTC presets carry
+ * tool-cordis / hard-disable the plugin manager. Their identity probes ride
+ * the same mechanism, so the variant rows can mirror whichever host is
+ * actually running.
  * @returns {Promise<{timeContext: boolean, toolSchedule: boolean,
  *   pluginMarket: boolean, compaction: boolean, office: boolean,
+ *   toolOffice: boolean, toolRegistryPtc: boolean, toolExecutorPtc: boolean,
  *   profileContext: boolean}>}
  */
 export async function probeHostExtras(ctx, resolve) {
@@ -798,12 +808,15 @@ export async function probeHostExtras(ctx, resolve) {
       ok = () => false
     }
   }
-  const [timeContext, toolSchedule, pluginMarket, compaction, office] = await Promise.all([
+  const [timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc] = await Promise.all([
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-time-context')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-schedule')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-plugin-market/tools')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-compaction-basic')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-document')).then(Boolean),
+    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-office')).then(Boolean),
+    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-registry-ptc')).then(Boolean),
+    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-executor-ptc')).then(Boolean),
   ])
   let profileContext = false
   try {
@@ -811,7 +824,7 @@ export async function probeHostExtras(ctx, resolve) {
   } catch {
     profileContext = false
   }
-  return { timeContext, toolSchedule, pluginMarket, compaction, office, profileContext }
+  return { timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, profileContext }
 }
 
 /** Run one probe predicate; ANY failure reads as "absent" (a throwing
@@ -1220,12 +1233,12 @@ export async function apply(ctx, config = {}) {
           const offeredTools = (() => {
             try {
               const registry = ctx.get('tools')
-              // alpha.3 removed the private selectExecutor/definitions projection.
-              // getAll(scope) is the public root view: the native registry lists
-              // every visible tool and the PTC registry lists run_code.
-              if (typeof registry?.getAll !== 'function') return []
+              // alpha.3 removed the private selectExecutor/definitions projection;
+              // getAll(scope) is the public root view on 0.2.3-alpha.4 and
+              // 0.3.0-rc.1 (native: every visible tool, PTC: run_code), while
+              // 0.2.2-rc.5 answers through definitions(scope). One observer.
               const scope = assembleContext?.scope ?? assembleContext?.agent
-              return (registry.getAll(scope) ?? []).map(tool => ({ name: tool?.name }))
+              return (listedToolNames(registry, scope) ?? []).map(name => ({ name }))
             } catch {
               return []
             }

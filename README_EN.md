@@ -19,24 +19,32 @@
 
 ### Host requirement & preset alignment
 
-Since v0.58.0 the host floor is **dsh >= 0.2.3-alpha.4**: the gate reads
-`engines.dsh` (ignoring the peer whenever that field exists; `semver` evaluates
-with `includePrerelease: true`). `peerDependencies` mirrors the same range and
-stays `optional`; this plugin serves that one generation. The four variants are
-committed JS row sets in `src/compositions.js`, mirroring the official
-0.2.3-alpha.4 standard/minimal/ptc/cordis split plus the Git Bash delta; upgrade
-alignment is locked by the smoke test
-`compositions: current registry shape and profile-context gates`. **Preset ids
+Since v0.59.0 the host floor is **dsh >= 0.2.2-rc.1**, and one build serves
+two host generations: **0.2.2-rc.5** (same generation as 0.2.3-alpha.4) and
+**0.3.0-rc.1**. The gate reads `engines.dsh` (ignoring the peer whenever that
+field exists; `semver` evaluates with `includePrerelease: true`).
+`peerDependencies` mirrors the same range and stays `optional`.
+Generation differences are always detected at RUNTIME, never by version
+branch: tool-face observation (`getAll` vs `definitions`/`schemas`,
+`src/tool-face.js`), the remote execution surface (`exec.host`+`ctx.execHosts`
+vs `exec.environment`+`ctx.environments`, `src/exec-host-bash.js`), the PTC
+root row (`tool-registry-ptc` vs `tool-executor-ptc`), the office tool
+(`tool-document` vs `tool-office`), whether standard carries `tool-cordis`,
+and whether PTC hard-disables the manager. The four variants are committed JS
+row sets in `src/compositions.js`, mirroring the official
+standard/minimal/ptc/cordis split plus the Git Bash delta;
+`tests/align-official.mjs` audits BOTH host preset texts row by row (rc.1
+checkout, or `DSH_PRESET_DIR` pointing at an installed
+`@deepseek-ai/dsh-web-app/presets`). **Preset ids
 never change** (`code-gitbash` kept its historical id when dsh 0.1.2 renamed
 the built-in `code` to `ptc` — sessions are pinned to ids, and a rename would
 orphan them).
 
 Optional official rows are package-probed from `ctx.baseUrl`: `time-context`,
-`tool-schedule`, `tool-plugin-market`, `tool-document`, and the minimal-only
-compaction group. A missing package only drops that row. In alpha.4 (preset text
-unchanged from alpha.3) standard and
-ptc carry `customSkillDirs` on `skill-filesystem` plus `tool-skill`; cordis
-carries `tool-skill` with
+`tool-schedule`, `tool-plugin-market`, `tool-document`/`tool-office`, and the
+minimal-only compaction group. A missing package only drops that row. On the
+newer generation standard and ptc carry `customSkillDirs` on
+`skill-filesystem` plus `tool-skill`; cordis carries `tool-skill` with
 `excludedSkills: ['official-plugins', 'personalized-pages']`. Standard also gains
 `tool-cordis` (ptc does not). Every full preset pins
 `config: { interrupt: false }` on `tool-subagent-control`, gates the manager
@@ -45,9 +53,11 @@ row on `profileContext`, and ships a market row that only cordis gates on
 longer carries `config: { applyPatch: false }`: `apply_patch` follows `edit` and
 is on by default; our standard/cordis/ptc variants follow, while the minimal
 image-only `tool-fs` keeps `edit` off and therefore `apply_patch` off too. The
-PTC root row is `tool-registry-ptc` (`@deepseek-ai/dsh-tool-registry-ptc`);
-the native root stays `tool-registry-native`. `dsh.compatibility.dshReleases`
-records only 0.2.3-alpha.4.
+newer PTC root row is `tool-registry-ptc`; the older generation keeps
+`tool-executor-ptc`, `tool-office`, no `tool-cordis` on standard and a
+hard-disabled PTC manager — the probe switches automatically and composition
+tests lock both dialects. `dsh.compatibility.dshReleases` records
+0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1.
 
 ## Install (public npm package)
 

@@ -1,6 +1,8 @@
 /**
  * dsh-gitbash-shell/environment-bash — the plugin's bash tool in a non-local
- * execution environment (dsh 0.2.3-alpha.4 environments API).
+ * execution environment. This is the LEGACY-generation surface (0.2.2-rc.5 /
+ * 0.2.3-alpha.4 `ctx.environments` API); 0.3.0-rc.1's `ctx.execHosts` port
+ * lives in ./exec-host-bash.js and bash-tool.js picks by the exec binding.
  *
  * The official `@deepseek-ai/dsh-tool-bash` receives `exec.environment` for a
  * call that targets an SSH/remote Environment and runs its environment-side
@@ -10,7 +12,7 @@
  *
  * The host package `@deepseek-ai/dsh-tool-bash` does not re-export its
  * environment runner, so this is a deliberate port of `environment.ts` from
- * dsh 0.2.3-alpha.4. Keep it aligned when the official file changes.
+ * dsh 0.2.2-rc.5 / 0.2.3-alpha.4. Keep it aligned when the official file changes.
  *
  * @module dsh-gitbash-shell/environment-bash
  */
@@ -30,7 +32,7 @@ const UNCONFINABLE_HINT = '[sandbox: no confined mode can run commands in this e
 /**
  * The environment-side command function. Sent as source text, so it may only
  * reference its parameters and the daemon's globals. Mirrors
- * `environment.ts` `environmentBash` in dsh 0.2.3-alpha.4.
+ * `environment.ts` `environmentBash` in dsh 0.2.2-rc.5 / 0.2.3-alpha.4.
  * @param {{ command: string, cwd: string|undefined, workdir: string|undefined, maxBytes: number }} request
  * @param {object} env - the daemon EnvironmentContext.
  * @returns {Promise<object>}
