@@ -17,7 +17,7 @@
 - **真机验证(dsh 0.3.0-rc.1,隔离 DSH_HOME)**:插件页「Git Bash Shell」显示 v0.59.0,插件与组件开关均为 `aria-checked="true"`,描述为「要求 dsh >= 0.2.2-rc.1」,详情页 README 渲染新门槛;设置卡 6 个 fold(模式 / 行内工具 / 路径方言 / 执行器 / 终端 / 终端工具)全部存在且展开后正文正确(模式「已关闭」、行内工具「已启用」、路径方言「已启用」、执行器「Git 行尾已启用」、终端「已启用」);模式菜单为标准 / 极简 / PTC / 创造四个官方模式,`variantPresets` 默认关时无「· Git Bash」变体;全程 **0 pageerror**,console error 只有 4 条预期 404(macOS 非 win32 的 `/api/status` ×3 与 `/api/tools` ×1),宿主日志无 error/warn。
 - **真机验证(dsh 0.2.2-rc.5,隔离 DSH_HOME)**:同一份 tarball 在第二套隔离 profile 复验,结果与 rc.1 一致——v0.59.0、两开关 true、6 fold 名称与正文相同、四个官方模式无变体、**0 pageerror**,console error 5 条全部是预期 404(`/api/status` ×4、`/api/tools` ×1)。
 - **验证限制(如实说明)**:本机 macOS 无法验证 Windows 专属链路(私有 Git Bash 执行器、行内工具补位、pwsh 遮蔽、侧栏终端接管)与远端 exec-host 真实执行;远端分支以官方源码逐函数移植 + 伪造 `execHosts`/`jobs`/`environment` 的单元测试覆盖。桌面 Electron 半与登录 provider 后的会话内行为未覆盖;真机只验证了页面级加载、插件页/设置卡与开关状态。
-- **发布边界**:本轮只提交 `alpha适配` 分支,不合并 `main`、不发布 npm 包、不打 tag;等 dsh 0.3 正式版后再按流程合并与发版。
+- **发布**:v0.59.0 由 `alpha适配` 合并回 `main` 后随 GitHub Release 发布到 npm(同一份包继续服务 dsh 0.2.2-rc.5 与 0.3.0-rc.1)。
 
 ## v0.58.0 — 2026-12-07
 
