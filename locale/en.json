@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Git Bash Shell",
-    "description": "Gives Windows a Git for Windows bash channel: an own bash tool over a private executor (the official PowerShell executor stays untouched), a unified MSYS path dialect across every tool (posixPaths and friends, live-editable), and four optional * Git Bash preset variants. Requires dsh >= 0.2.2-rc.1."
+    "description": "Run Git Bash commands on Windows. Local tools accept /c/, ~ and /tmp paths. Remote tools keep the target host’s paths. Choose whether to show the official PowerShell tool under Inline tools. By default, restricted access modes block local Bash execution. Requires Git for Windows and DSH >= 0.2.2-rc.1."
   }
 }

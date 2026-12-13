@@ -22,7 +22,7 @@ function inlineFixture({ visible = false, names = ['bash', 'pwsh'], externalDeny
   const agent = makeAgent()
   if (externalDeny.length > 0) masks.set(agent, new Set(externalDeny))
   const agents = [agent]
-  const registry = { getAll: (who) => names.filter(name => !masks.get(who)?.has(name)).map(name => ({ name })) }
+  const registry = { getAll: (who) => (who?.names ?? names).filter(name => !masks.get(who)?.has(name)).map(name => ({ name })) }
   const ctx = {
     on(name, callback) { listeners.set(name, callback) },
     effect(callback) { effects.push(callback()) },
@@ -40,14 +40,26 @@ function inlineFixture({ visible = false, names = ['bash', 'pwsh'], externalDeny
     set: value => { enabled = value; listeners.get('loader/volatile-update')([['pwshTool']]) },
     gate: (who = agent) => listeners.get('tools/pre-execute')({ agent: who, name: 'pwsh' }, () => ({ kind: 'allow' })),
     dispose: async () => { for (const effect of effects.reverse()) await effect() },
-    createNew() {
+    createNew(face) {
       const next = makeAgent()
+      next.names = face
       agents.push(next)
       listeners.get('agent/created')({ agent: next })
       return next
     },
   }
 }
+
+test('runtime: a sibling running dsh-ops cannot release a different agent’s pwsh guard', async () => {
+  const f = inlineFixture()
+  try {
+    const other = f.createNew(['bash', 'pwsh', 'ops_grep'])
+    assert.equal(f.gate(other).kind, 'allow')
+    assert.equal(f.gate().kind, 'deny')
+    assert.deepEqual(f.names(), ['bash'])
+    assert.deepEqual(f.names(other), ['bash', 'pwsh', 'ops_grep'])
+  } finally { await f.dispose() }
+})
 
 test('runtime: a live agent KEEPS its switch face; a flip only logs a restart notice', async () => {
   const f = inlineFixture()

@@ -1,4 +1,4 @@
-import { executeTool, nativeExecutor } from './host-runtime.mjs'
+import { executeTool, nativeExecutor, SystemPrompt } from './host-runtime.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -7,7 +7,7 @@ import { AgentPresetRegistry } from '@deepseek-ai/dsh-agent-preset-registry'
 import { createScope as createAgentScope } from '@deepseek-ai/dsh-scope'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
 import { SandboxPwshExecutor } from '@deepseek-ai/dsh-pwsh-sandbox'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { listedTools } from '../src/tool-face.js'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import * as toolBash from '@deepseek-ai/dsh-tool-bash'
@@ -50,7 +50,7 @@ for (const kind of ['standard', 'ptc', 'cordis']) {
       await mount(row.id === 'tool-bash' ? toolBash : toolPwsh)
     }
     const tools = root.get('tools')
-    assert.deepEqual(tools.getAll().map((schema) => schema.name), ['pwsh'])
+    assert.deepEqual(listedTools(tools).map((schema) => schema.name), ['pwsh'])
     let agentParent
     await mount({ inject: ['tools'], apply(ctx) { agentParent = ctx } })
     const agent = { session: { header: {} } }, agentScope = createAgentScope(agentParent, agent)
@@ -80,8 +80,8 @@ for (const kind of ['standard', 'ptc', 'cordis']) {
     assert.match(text, /VARIANT_GITBASH_OK/)
     assert.equal(root.reflect.store[root[Context.isolate].shell], official)
     await patch.dispose()
-    assert.ok(!tools.getAll(agent).some((schema) => schema.name === 'bash'))
-    assert.ok(tools.getAll(agent).some((schema) => schema.name === 'pwsh'))
+    assert.ok(!listedTools(tools, agent).some((schema) => schema.name === 'bash'))
+    assert.ok(listedTools(tools, agent).some((schema) => schema.name === 'pwsh'))
     assert.equal(root.reflect.store[root[Context.isolate].shell], official)
   })
 }
@@ -103,10 +103,10 @@ test('host preview: real Core registry waits for activation then retires a regis
   registry.activate = async () => { entered(); await activation }
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const body = src.slice(src.indexOf('async function runDeclarativeEra('), src.indexOf('\nexport async function apply('))
-  const run = new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'effectivePresetIds', 'registerVariant', 'migrateVariantDefault', 'TAG', 'PEER_CAPABILITY', 'peerFact', 'PEER_PYTHON_FIELD', 'peerBackend', 'pythonBackendActive', 'PEER_PYTHON_BACKEND_FIELD', body + '\nreturn runDeclarativeEra')(
+  const run = new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'effectivePresetIds', 'registerVariant', 'migrateVariantDefault', 'TAG', 'PEER_CAPABILITY', 'peerFact', 'PEER_PYTHON_FIELD', 'peerBackend', 'pythonBackendActive', 'PEER_PYTHON_BACKEND_FIELD', 'debugLog', 'problemLog', body + '\nreturn runDeclarativeEra')(
     () => {}, async () => undefined, async () => ({}), x.effectivePresetIds,
     (ctx, id) => ctx.agentPresets.register({ id, plugins: [] }), async () => true,
-    '[host-preview]', x.PEER_CAPABILITY, x.peerFact, x.PEER_PYTHON_FIELD, x.peerBackend, x.pythonBackendActive, x.PEER_PYTHON_BACKEND_FIELD,
+    '[host-preview]', x.PEER_CAPABILITY, x.peerFact, x.PEER_PYTHON_FIELD, x.peerBackend, x.pythonBackendActive, x.PEER_PYTHON_BACKEND_FIELD, () => {}, message => assert.fail(message),
   )
   let ctx, variants = false
   const owner = root.plugin({ inject: ['agentPresets'], apply(value) { ctx = value } })

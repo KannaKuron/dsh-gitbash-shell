@@ -14,7 +14,8 @@ import * as localBashModule from '@deepseek-ai/dsh-bash-local'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
 import { OutputCollector } from '@deepseek-ai/dsh-subprocess-local/output'
 import { LocalJobRegistry } from '@deepseek-ai/dsh-jobs-local'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { SystemPrompt } from './host-runtime.mjs'
+import { listedTools } from '../src/tool-face.js'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import { createNativeOutputAdapter } from '../src/native-output.js'
 import { createNativeExecutor } from '../src/native-executor.js'
@@ -162,7 +163,7 @@ test('installed Core native: opt-out during artifact preparation refuses at fina
   const pending = f.direct(request('console.log("MUST_NOT_RUN")'))
   await entered
   f.setExperimental(false)
-  assert.ok(!f.root.get('tools').getAll(f.agent).some(tool => tool.name === 'gitbash_native'))
+  assert.ok(!listedTools(f.root.get('tools'), f.agent).some(tool => tool.name === 'gitbash_native'))
   finish(DIR)
   await assert.rejects(pending, /disabled by experimentalNative/)
   assert.equal(f.spawned.length, 0)

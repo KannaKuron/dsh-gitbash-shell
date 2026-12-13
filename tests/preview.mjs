@@ -1,4 +1,4 @@
-import { executeTool, nativeExecutor } from './host-runtime.mjs'
+import { executeTool, nativeExecutor, SystemPrompt } from './host-runtime.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
@@ -9,7 +9,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { createScope as createAgentScope } from '@deepseek-ai/dsh-scope'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
 import { SandboxPwshExecutor } from '@deepseek-ai/dsh-pwsh-sandbox'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { listedTools } from '../src/tool-face.js'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import * as toolPwsh from '@deepseek-ai/dsh-tool-pwsh'
@@ -27,7 +27,7 @@ function createScope(parent) {
 // Policy/session wiring is fixture-owned; no production profile or model calls.
 test('preview: real host registers and executes Git Bash without replacing PowerShell', { timeout: 30000 }, async (t) => {
   assert.equal(process.platform, 'win32', 'this preview requires Windows and Git for Windows')
-  const cwd = mkdtempSync(join(tmpdir(), 'gitbash-preview-'))
+  const cwd = mkdtempSync(join(tmpdir(), 'Git Bash 中文 '))
   const root = new Context()
   const cleanups = []
   const logs = []
@@ -58,7 +58,7 @@ test('preview: real host registers and executes Git Bash without replacing Power
   const official = root.reflect.store[root[Context.isolate].shell]
   assert.ok(root.get('shell'), 'the actual official pwsh executor is active')
   const tools = root.get('tools')
-  assert.ok(tools.getAll().some((schema) => schema.name === 'pwsh'))
+  assert.ok(listedTools(tools).some((schema) => schema.name === 'pwsh'))
 
   // Reproduce the original failure with the actual executor superclass chain.
   const plain = createScope(root)
@@ -76,7 +76,7 @@ test('preview: real host registers and executes Git Bash without replacing Power
   const agentScope = createAgentScope(agentParent, agent)
   agent.ctx = agentScope.ctx
   own(() => agentScope.dispose())
-  assert.ok(tools.getAll(agent).some((schema) => schema.name === 'pwsh'))
+  assert.ok(listedTools(tools, agent).some((schema) => schema.name === 'pwsh'))
   async function startPatch(pwshVisible) {
     let resolveReady
     let rejectReady
@@ -103,11 +103,17 @@ test('preview: real host registers and executes Git Bash without replacing Power
   }
   const patch = await startPatch(true)
   t.diagnostic('own bash tool activated; checking the actual schema list')
-  const names = tools.getAll(agent).map((schema) => schema.name)
+  const names = listedTools(tools, agent).map((schema) => schema.name)
   assert.ok(names.includes('bash'), 'bash reaches the actual host tool schema list')
   assert.ok(names.includes('pwsh'), 'the opt-in real PowerShell tool is preserved')
+  assert.match(tools.get('bash', agent).description, /use the pwsh tool ONLY when/)
+  const unmask = agent.ctx.get('tools').restrict({ deny: ['pwsh'] })
+  try {
+    assert.doesNotMatch(tools.get('bash', agent).description, /use the pwsh tool ONLY when/)
+  } finally { unmask() }
+  assert.match(tools.get('bash', agent).description, /use the pwsh tool ONLY when/)
   assert.equal(root.reflect.store[root[Context.isolate].shell], official)
-  assert.ok(!tools.getAll().some((schema) => schema.name === 'bash'), 'bash is per-agent, not global')
+  assert.ok(!listedTools(tools).some((schema) => schema.name === 'bash'), 'bash is per-agent, not global')
 
   const run = (name, command) => executeTool(tools, {
     agent, name, callId: `preview-${name}-${Date.now()}`,
@@ -120,6 +126,10 @@ test('preview: real host registers and executes Git Bash without replacing Power
   const text = bash.content.map((block) => block.text ?? '').join('\n')
   assert.match(text, /MINGW(?:32|64)_NT-/)
   assert.match(text, /GITBASH_PREVIEW_OK/)
+  const unicode = await run('bash', 'printf "中文输出 ✓ %s\\n" "$PWD"; printf "错误流中文\\n" >&2; exit 7')
+  assert.equal(unicode.value.exitCode, 7)
+  assert.match(unicode.value.stdout.text, /中文输出 ✓ .*Git Bash 中文 /)
+  assert.match(unicode.value.stderr.text, /错误流中文/)
   assert.equal(bash.value.exitCode, 0)
   // Real Git Bash, fixture-owned policy only: OFF restores truthful legacy facts.
   for (const mode of ['read-only', 'workspace-write']) {
@@ -146,21 +156,21 @@ test('preview: real host registers and executes Git Bash without replacing Power
   assert.match(pwsh.content.map((block) => block.text ?? '').join('\n'), /POWERSHELL_PREVIEW_OK/)
   assert.equal(root.reflect.store[root[Context.isolate].shell], official)
   await patch.dispose()
-  assert.ok(!tools.getAll(agent).some((schema) => schema.name === 'bash'), 'plugin disposal unregisters bash')
-  assert.ok(tools.getAll(agent).some((schema) => schema.name === 'pwsh'))
+  assert.ok(!listedTools(tools, agent).some((schema) => schema.name === 'bash'), 'plugin disposal unregisters bash')
+  assert.ok(listedTools(tools, agent).some((schema) => schema.name === 'pwsh'))
 
   // Also verify the default OFF switch: bash is visible, pwsh is hidden, and
   // removing the inline patch restores the official tool without replacing it.
   const hiddenPatch = await startPatch(false)
-  const defaultNames = tools.getAll(agent).map((schema) => schema.name)
+  const defaultNames = listedTools(tools, agent).map((schema) => schema.name)
   assert.ok(defaultNames.includes('bash'))
   assert.ok(!defaultNames.includes('pwsh'))
   const defaultBash = await run('bash', 'printf "DEFAULT_BASH_OK\\n"')
   assert.equal(defaultBash.isError, false, JSON.stringify(defaultBash))
   assert.equal(defaultBash.value.exitCode, 0)
   await hiddenPatch.dispose()
-  assert.ok(tools.getAll(agent).some((schema) => schema.name === 'pwsh'))
-  assert.ok(!tools.getAll(agent).some((schema) => schema.name === 'bash'))
+  assert.ok(listedTools(tools, agent).some((schema) => schema.name === 'pwsh'))
+  assert.ok(!listedTools(tools, agent).some((schema) => schema.name === 'bash'))
   assert.equal(root.reflect.store[root[Context.isolate].shell], official)
 
   const requireHost = createRequire(join(process.env.DSH_PREVIEW_HOST_DIR, 'package.json'))

@@ -457,6 +457,11 @@ export function programLanguageFor(ctx, agent) {
   catch { return undefined }
 }
 
+/** The same tool name can target another machine, including nested PTC calls. */
+export function isRemoteExecution(exec) {
+  return exec?.host !== undefined || exec?.environment !== undefined
+}
+
 /**
  * One dispatch's path-bearing arguments in the host dialect (pure). The
  * tools/execute wrapper's decision surface, exported so a test can drive the
@@ -469,6 +474,7 @@ export function programLanguageFor(ctx, agent) {
  */
 export function translateDispatch(exec, dialect, env, programLanguage) {
   if (!exec || !exec.arguments || typeof exec.arguments !== 'object') return exec?.arguments
+  if (isRemoteExecution(exec)) return exec.arguments
   // One gate for all three faces below (fields, glob split, run_code literals):
   // a foreign tool's arguments are DATA for another machine, not host paths.
   if (!isLocalToolName(exec.name, dialect && dialect.localTools)) return exec.arguments

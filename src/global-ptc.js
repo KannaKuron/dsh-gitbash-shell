@@ -3,8 +3,8 @@
  *
  * WHY THIS EXISTS
  * A deployment that wants every agent to reach its tools through the PTC
- * `run_code` SDK instead of a per-tool native face needs the ROOT registry
- * switched: `tool-registry-native` off, `tool-registry-ptc` on. That is a
+ * `run_code` SDK instead of a per-tool native face needs the ROOT native row
+ * off and PTC row on (`tool-executor-*` or `tool-registry-*`). That is a
  * profile-patch decision (bundle patches are read BEFORE the profile patch
  * file), so this module writes it the way the official editor would:
  * `yaml`'s parseDocument (comments and !!js expressions survive untouched),
@@ -52,17 +52,9 @@ import { OWNED_ROWS, globalPtcOwnership, yamlRowFingerprint } from './global-ptc
 export const EXECUTOR_NATIVE_ROW = 'tool-registry-native'
 /** Root registry row that exposes tools through the PTC run_code SDK. */
 export const EXECUTOR_PTC_ROW = 'tool-registry-ptc'
-/** Pre-alpha.3 row ids. They are dead on this host generation, but a receipt
- *  written by v0.56.0 still names them and the OFF path must be able to lift
- *  (and migrate) those rows instead of refusing the receipt. */
+/** Hosts with the executor packages still use these ids for both ON and OFF. */
 export const LEGACY_EXECUTOR_NATIVE_ROW = 'tool-executor-native'
 export const LEGACY_EXECUTOR_PTC_ROW = 'tool-executor-ptc'
-
-/** The value this switch writes for each row. */
-const WANTED = new Map([
-  [EXECUTOR_NATIVE_ROW, true],
-  [EXECUTOR_PTC_ROW, false],
-])
 
 /**
  * Pure decision: should (and how exactly) the profile patch adopt the global
@@ -136,12 +128,9 @@ const ROW_PAIRS = [
 /**
  * Extract the current override rows for the two slots this module owns.
  *
- * alpha.3 renamed the root rows (`tool-executor-*` -> `tool-registry-*`). A
- * profile patch written by v0.56.0 still carries the old ids: they are dead on
- * this host generation, but they must not make an existing receipt invalid or
- * strand rows the switch owns. `native`/`ptc` below are the EFFECTIVE facts
- * (current id wins, legacy fallback); `current`/`legacy` keep the split so the
- * writer can migrate the dead rows without ever overriding an explicit shape.
+ * `native`/`ptc` prefer registry rows, falling back to executor rows to
+ * preserve explicit choices during an upgrade. Use the separate `current`
+ * and `legacy` sets to decide which overrides actually apply to this host.
  *
  * @param {object} document - a yaml parseDocument result.
  * @returns {{native?: object, ptc?: object, raw: object, fingerprints: object, indices: {native: number, ptc: number}, current: object, legacy: object, currentIndices: object, legacyIndices: object, entries: Map<string, {fact: object, index: number, fingerprint: string, current: boolean}>}}
@@ -217,12 +206,16 @@ function toPlain(node) {
  * Apply (or lift) the global PTC SDK override through the profile patch file.
  *
  * @param {{readFile: (file: string) => Promise<string>, writeFileAtomic: (file: string, data: string) => Promise<void>, yaml: () => Promise<object>}} io
- * @param {{patchPath: string, enabled?: boolean, lift?: boolean}} input
+ * @param {{patchPath: string, enabled?: boolean, lift?: boolean, legacyExecutor?: boolean}} input
+ *   `legacyExecutor` selects the host's tool-executor rows. Defaults to tool-registry.
  * @returns {Promise<{action: string, status: string, reason?: string, detail?: string, wrote?: string[]}>}
  */
 export async function adoptGlobalPtcPatch(io, input) {
   const done = (action, status, reason, extra = {}) => ({ action, status, reason, ...extra })
   const { patchPath, enabled, lift } = input ?? {}
+  const legacyExecutor = input?.legacyExecutor === true
+  const nativeId = legacyExecutor ? LEGACY_EXECUTOR_NATIVE_ROW : EXECUTOR_NATIVE_ROW
+  const ptcId = legacyExecutor ? LEGACY_EXECUTOR_PTC_ROW : EXECUTOR_PTC_ROW
 
   let yamlModule
   try {
@@ -293,20 +286,15 @@ export async function adoptGlobalPtcPatch(io, input) {
       // are unknown and therefore block lifting too.
       const proposed = new Set(candidates.map(([id]) => id))
       const safeToLift = (id) => {
-        // Legacy rows lost their meaning in alpha.3. Deleting an owned one is
-        // pure cleanup: the root composition never referenced it.
-        if (id === LEGACY_EXECUTOR_NATIVE_ROW || id === LEGACY_EXECUTOR_PTC_ROW) return true
-        const pair = ROW_PAIRS.find((candidate) => candidate.current === id)
-        const other = pair.key === 'native' ? EXECUTOR_PTC_ROW : EXECUTOR_NATIVE_ROW
+        // Only this host's pair participates in the root composition.
+        if (id !== nativeId && id !== ptcId) return true
+        const other = id === nativeId ? ptcId : nativeId
         if (proposed.has(other)) return true // both return to the official base: native only
         const otherEntry = snapshot.entries.get(other)
-        // The sibling current row is already absent. Lifting our remaining
-        // override restores the official base in EITHER direction (native ON,
-        // ptc OFF); a dead legacy sibling does not change that.
-        if (otherEntry === undefined) return true
+        if (otherEntry === undefined) return true // the sibling already uses its base default
         const fact = otherEntry.fact
         if (fact?.opaque === true || typeof fact?.disabled !== 'boolean') return false
-        return id === EXECUTOR_NATIVE_ROW ? fact.disabled === true : fact.disabled === false
+        return id === nativeId ? fact.disabled === true : fact.disabled === false
       }
       const remove = []
       for (const candidate of candidates) {
@@ -362,16 +350,20 @@ export async function adoptGlobalPtcPatch(io, input) {
 
   // ── ADOPT ───────────────────────────────────────────────────────────────
   const rows = currentGlobalPtcRows(document)
-  const plan = planGlobalPtcAdopt({ enabled, rows })
-  // alpha.3 renamed both root rows. A patch carrying only the legacy ids is
-  // dead: its effective facts may say "unchanged", yet the switch does
-  // nothing. Treat that (and any half-migrated shape) as a write of the two
-  // CURRENT row ids. An explicit opposite choice still stands (kept-user-choice).
-  const writeNative = rows.current.native === undefined
-  const writePtc = rows.current.ptc === undefined
-  const migrate = plan.action !== 'kept-user-choice' && (writeNative || writePtc) && (rows.native !== undefined || rows.ptc !== undefined)
-  if (plan.action !== 'adopt' && !migrate) return done(plan.action, plan.action, plan.reason)
-  const adoptReason = migrate ? `${plan.reason}; migrating the pre-alpha.3 tool-executor rows to tool-registry rows` : plan.reason
+  const active = legacyExecutor ? rows.legacy : rows.current
+  const plan = planGlobalPtcAdopt({ enabled, rows: active })
+  if (plan.action === 'skip-disabled' || plan.action === 'kept-user-choice') {
+    return done(plan.action, plan.action, plan.reason)
+  }
+  const canMigrate = !legacyExecutor && (rows.legacy.native !== undefined || rows.legacy.ptc !== undefined)
+  if (canMigrate) {
+    // Keep an explicit legacy choice when the corresponding registry override
+    // is absent. A matching legacy value cannot satisfy a registry override.
+    const prior = planGlobalPtcAdopt({ enabled, rows })
+    if (prior.action === 'kept-user-choice') return done(prior.action, prior.action, prior.reason)
+  } else if (plan.action === 'unchanged') {
+    return done(plan.action, plan.action, plan.reason)
+  }
 
   return ownership.run(async () => {
     const receipt = await ownership.read()
@@ -381,33 +373,30 @@ export async function adoptGlobalPtcPatch(io, input) {
       if (Array.isArray(fragment?.errors) && fragment.errors.length > 0) return undefined
       return fragment?.contents?.items?.[0]
     }
-    // Clean up ONLY legacy rows this switch wrote and the user has not edited
-    // since. A dead row removal cannot change the root composition; an
-    // unowned or edited legacy row stays exactly as the user left it.
+    // Upgrade only. Never claim a pre-existing override or remove a legacy
+    // row unless this switch wrote it and its data and comments still match.
     const migrated = []
-    const legacyRemove = []
-    for (const pair of ROW_PAIRS) {
-      const recorded = receipt.rows[pair.legacy]
-      if (typeof recorded !== 'string') continue
-      const entry = rows.entries.get(pair.legacy)
-      if (entry === undefined || entry.fingerprint !== recorded) continue
-      legacyRemove.push([pair.legacy, entry.index])
+    if (canMigrate) {
+      const legacyRemove = []
+      for (const { legacy: id } of ROW_PAIRS) {
+        const entry = rows.entries.get(id)
+        if (entry && entry.fingerprint === receipt.rows[id]) legacyRemove.push([id, entry.index])
+      }
+      for (const [id, index] of legacyRemove.sort((a, b) => b[1] - a[1])) {
+        document.contents.items.splice(index, 1)
+        migrated.push(id)
+      }
     }
-    for (const [id, index] of legacyRemove.sort((a, b) => b[1] - a[1])) {
-      try { document.contents.items.splice(index, 1); migrated.push(id) } catch { /* reported by verify */ }
-    }
+    if (plan.action === 'unchanged' && migrated.length === 0) return done(plan.action, plan.action, plan.reason)
+    const adoptReason = migrated.length > 0 ? `${plan.reason}; migrating owned tool-executor rows to tool-registry rows` : plan.reason
+    const wanted = [[nativeId, true], [ptcId, false]]
     const wrote = []
-    if (writeNative) {
-      const row = addFragment(`- id: ${EXECUTOR_NATIVE_ROW}\n  disabled: true\n`)
-      if (row === undefined) return done('adopt', 'write-failed', adoptReason, { detail: 'the native-registry row fragment did not parse; nothing was written' })
+    for (const [id, disabled] of wanted) {
+      if (rows.entries.has(id)) continue
+      const row = addFragment(`- id: ${id}\n  disabled: ${disabled}\n`)
+      if (row === undefined) return done('adopt', 'write-failed', adoptReason, { detail: `the ${id} row fragment did not parse; nothing was written` })
       document.add(row)
-      wrote.push(EXECUTOR_NATIVE_ROW)
-    }
-    if (writePtc) {
-      const row = addFragment(`- id: ${EXECUTOR_PTC_ROW}\n  disabled: false\n`)
-      if (row === undefined) return done('adopt', 'write-failed', adoptReason, { detail: 'the ptc-registry row fragment did not parse; nothing was written' })
-      document.add(row)
-      wrote.push(EXECUTOR_PTC_ROW)
+      wrote.push(id)
     }
 
     // Self-check before touching disk: the serialized document must re-parse.
@@ -432,9 +421,8 @@ export async function adoptGlobalPtcPatch(io, input) {
       return done('adopt', 'write-failed', adoptReason, { detail: `the verification read failed (${error?.message ?? error}); rolled back to the previous bytes` })
     }
     const after = currentGlobalPtcRows(reread)
-    for (const [id, wanted] of WANTED) {
-      const fact = id === EXECUTOR_NATIVE_ROW ? after.current.native : after.current.ptc
-      if (fact?.disabled !== wanted) {
+    for (const [id, disabled] of wanted) {
+      if (after.entries.get(id)?.fact?.disabled !== disabled) {
         try { await io.writeFileAtomic(patchPath, before) } catch { /* report the primary failure */ }
         return done('adopt', 'write-failed', adoptReason, { detail: `the written patch did not read back as intended (${id}); rolled back to the previous bytes` })
       }
