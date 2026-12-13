@@ -110,15 +110,17 @@ export const OPS_SHELL_TOOLS = Object.freeze(['ops_bash', 'ops_run'])
 /**
  * Read an agent's composed tool face through the alpha.3 public surface.
  *
- * The native root answers getAll(agent) with every visible tool. The PTC root
- * answers with run_code only (its program bindings are deliberately not on
- * ctx.tools), so the shell rows are read from the live composition inventory:
- * inspectCompositions() lists every ACTIVE, non-group module of the agent's
- * mounted preset. dsh-ops is treated as owning the shell: it publishes its own
- * bash (global.bash default true) and the ops_* file tools.
+ * The native root answers getAll(agent) with every visible tool. PTC roots
+ * expose their run tool but not the program bindings; the official root uses
+ * run_code, while third-party code-mode presets may use code_run (for example
+ * @eddyskywalker/dsh-chatgpt-subscription). The shell rows are read from the
+ * live composition inventory: inspectCompositions() lists every ACTIVE,
+ * non-group module of the agent's mounted preset. dsh-ops is treated as owning
+ * the shell: it publishes its own bash (global.bash default true) and the
+ * ops_* file tools.
  *
  * Fail closed: when the inventory cannot be read, the caller sees the raw
- * [run_code] face and the reconcile retry gives up instead of patching a shell
+ * run-tool face and the reconcile retry gives up instead of patching a shell
  * into an unknown composition.
  */
 export function observeToolFace(ctx, registry, agent, { onUnavailable } = {}) {
@@ -127,7 +129,13 @@ export function observeToolFace(ctx, registry, agent, { onUnavailable } = {}) {
   if (names === undefined) return []
   // dsh 0.3.0-rc.1 answers getAll(agent); 0.2.2-rc.5 has no getAll and the
   // shared observer falls back to its definitions(agent) view.
-  if (names.length !== 1 || names[0] !== 'run_code') return names
+  // A PTC root may add a native whitelist beside its run tool, and third-party
+  // code-mode implementations may name that tool code_run. Accept either name
+  // anywhere in the visible face; an already-visible native shell means this
+  // face does not need our private bash and must not be probed further.
+  const hasPtcRoot = names.includes('run_code') || names.includes('code_run')
+  const hasNativeShell = names.some(name => ['bash', 'pwsh', 'win_bash', 'fl_bash'].includes(name))
+  if (!hasPtcRoot || hasNativeShell) return names
 
   let compositions
   try {
