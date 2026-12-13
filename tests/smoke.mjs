@@ -2959,6 +2959,35 @@ test('inline tools: the face verdict keys on pwsh-without-bash; hiding keys on t
   assert.deepEqual(inlineNeeds(undefined), { needsBash: false, hidePwsh: false, opsPresent: false })
 })
 
+test('inline tools: code_run PTC roots are observed like run_code', async () => {
+  const { observeToolFace, inlineNeeds } = await import('../src/inline-tools.js')
+  const compositions = [{ modules: [{ moduleName: '@deepseek-ai/dsh-tool-pwsh' }] }]
+  const ctx = { get: name => name === 'agentPresets' ? { inspectCompositions: () => compositions } : undefined }
+  const agent = { ctx: {} }
+  // Subscription Hub's code-mode: code_run plus a native whitelist, no pwsh at
+  // the top level. It must still read the preset composition and discover pwsh.
+  const custom = {
+    getAll: () => [
+      { name: 'code_run' },
+      { name: 'cache_warmup_result' },
+      { name: 'dispatch_ledger' },
+      { name: 'progress_update' },
+      { name: 'structured_output' },
+      { name: 'consult_advisor' },
+    ],
+  }
+  const customFace = observeToolFace(ctx, custom, agent)
+  assert.deepEqual(customFace.slice(-1), ['pwsh'])
+  assert.deepEqual(inlineNeeds(customFace), { needsBash: true, hidePwsh: true, opsPresent: false })
+  // The official PTC root keeps its existing behaviour.
+  assert.deepEqual(observeToolFace(ctx, { getAll: () => [{ name: 'run_code' }] }, agent), ['run_code', 'pwsh'])
+  // A face without a PTC run tool must not read the composition inventory.
+  let probes = 0
+  const nativeCtx = { get: () => ({ inspectCompositions: () => { probes += 1; return compositions } }) }
+  assert.deepEqual(observeToolFace(nativeCtx, { getAll: () => [{ name: 'pwsh' }, { name: 'read' }] }, agent), ['pwsh', 'read'])
+  assert.equal(probes, 0)
+})
+
 test('inline tools: the routing sentence is present and dialect-split', async () => {
   const mod = await import('../src/inline-tools.js')
   assert.match(mod.GITBASH_ROUTE_ADDENDUM, /Prefer this bash tool/)
