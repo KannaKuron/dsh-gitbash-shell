@@ -3,6 +3,14 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## 未发布
+
+**类型**: fix(第三方 PTC/code-mode 兼容)
+
+- **工具面识别**:`src/inline-tools.js` 的 `observeToolFace` 原先只在顶层恰好只有 `run_code` 时读取 `agentPresets.inspectCompositions`。第三方 code-mode 预设（例如 `@eddyskywalker/dsh-chatgpt-subscription` 的 `direct` / `dispatch` / `explore` / `reverse`）使用 `code_run` 加 native 白名单，导致插件看不到预设里的 `tool-pwsh`，不会注入自有 `bash`。现在接受 `run_code` 或 `code_run` 出现在工具面任意位置；若工具面已有 native `bash` / `pwsh` / `win_bash` / `fl_bash` 则不做补位。
+- **测试**:新增 `code_run` + `nativeToolsOnly` 形态的 `observeToolFace` 回归用例，并保留官方 `run_code` 与 native 面不探测组合的断言。
+- **关联**: [issue #51](https://github.com/KannaKuron/dsh-gitbash-shell/issues/51)
+
 ## v0.59.0 — 2026-12-13
 
 **类型**: feat / breaking(适配 dsh 0.3.0-rc.1;同一份代码继续覆盖 0.2.2-rc.5)
