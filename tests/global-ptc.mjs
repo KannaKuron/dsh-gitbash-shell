@@ -175,6 +175,43 @@ test('writer: adopts onto a patch and records ownership', async (t) => {
   assert.deepEqual(Object.keys(receipt.rows).sort(), [EXECUTOR_NATIVE_ROW, EXECUTOR_PTC_ROW].sort())
 })
 
+test('writer: executor hosts adopt, reapply and lift only the active pair alongside user registry rows', async (t) => {
+  const before = '- id: tool-registry-native\n  disabled: false # user registry choice\n'
+  const h = await withPatch(t, before)
+  if (h.skip) return t.skip('no yaml module available')
+  const input = { patchPath: h.file, enabled: true, legacyExecutor: true }
+  const result = await adoptGlobalPtcPatch(h.io, input)
+  assert.equal(result.status, 'adopted')
+  assert.deepEqual(result.wrote, ['tool-executor-native', 'tool-executor-ptc'])
+  assert.equal(result.migrated, undefined)
+  const text = h.read()
+  const rows = currentGlobalPtcRows(h.yamlModule.parseDocument(text))
+  assert.deepEqual(rows.legacy, OUR)
+  assert.deepEqual(rows.current, { native: { disabled: false } })
+  assert.deepEqual(Object.keys(h.receipt().rows), result.wrote)
+  assert.equal((await adoptGlobalPtcPatch(h.io, input)).status, 'unchanged')
+  assert.equal(h.read(), text)
+  const lifted = await adoptGlobalPtcPatch(h.io, { ...input, enabled: false, lift: true })
+  assert.equal(lifted.status, 'lifted')
+  assert.equal(h.read(), before)
+  assert.deepEqual(h.receipt().rows, {})
+})
+
+test('writer: executor hosts verify their own ids and roll back when only registry rows land', async (t) => {
+  const before = '- id: keep-me\n'
+  const h = await withPatch(t, before)
+  if (h.skip) return t.skip('no yaml module available')
+  const io = {
+    ...h.io,
+    writeFileAtomic: (file, data) => h.io.writeFileAtomic(file, data.replaceAll('tool-executor-', 'tool-registry-')),
+  }
+  const result = await adoptGlobalPtcPatch(io, { patchPath: h.file, enabled: true, legacyExecutor: true })
+  assert.equal(result.status, 'write-failed')
+  assert.match(result.detail, /tool-executor-native/)
+  assert.equal(h.read(), before)
+  assert.equal(h.receipt(), undefined)
+})
+
 test('writer: a second run is idempotent', async (t) => {
   const h = await withPatch(t, '[]\n')
   if (h.skip) return t.skip('no yaml module available')
@@ -249,21 +286,25 @@ test('writer: a comment added after adopt keeps the row and its comment', async 
   assert.match(text, new RegExp(`- id: ${EXECUTOR_PTC_ROW}`))
 })
 
-for (const id of [EXECUTOR_NATIVE_ROW, EXECUTOR_PTC_ROW]) {
+for (const [id, legacyExecutor, value] of [
+  [EXECUTOR_NATIVE_ROW, false, true],
+  [EXECUTOR_PTC_ROW, false, false],
+  [LEGACY_EXECUTOR_NATIVE_ROW, true, true],
+  [LEGACY_EXECUTOR_PTC_ROW, true, false],
+]) {
   test(`writer: a comment-only edit on ${id} never breaks the root executor`, async (t) => {
     const h = await withPatch(t, '[]\n')
     if (h.skip) return t.skip('no yaml module available')
-    await adoptGlobalPtcPatch(h.io, { patchPath: h.file, enabled: true })
-    const value = id === EXECUTOR_NATIVE_ROW ? 'true' : 'false'
+    await adoptGlobalPtcPatch(h.io, { patchPath: h.file, enabled: true, legacyExecutor })
+    const receipt = h.receipt()
     const edited = h.read().replace(`- id: ${id}\n  disabled: ${value}`, `- id: ${id}\n  disabled: ${value} # user note`)
     writeFileSync(h.file, edited)
-    const lifted = await adoptGlobalPtcPatch(h.io, { patchPath: h.file, enabled: false, lift: true })
+    const lifted = await adoptGlobalPtcPatch(h.io, { patchPath: h.file, enabled: false, lift: true, legacyExecutor })
     assert.equal(lifted.status, 'kept-user-choice')
     assert.match(lifted.reason, /zero or two root executors/)
     assert.equal(h.read(), edited, 'neither executor row is removed when the final composition is unsafe')
     assert.match(h.read(), /# user note/)
-    assert.ok(h.receipt().rows[EXECUTOR_NATIVE_ROW])
-    assert.ok(h.receipt().rows[EXECUTOR_PTC_ROW])
+    assert.deepEqual(h.receipt(), receipt)
   })
 }
 
@@ -306,6 +347,82 @@ function withLegacyOwned(h) {
     [LEGACY_EXECUTOR_PTC_ROW]: yamlRowFingerprint(items[1]),
   } }))
 }
+
+test('writer: a disabled adopt call never migrates existing executor overrides', async (t) => {
+  const h = await withPatch(t, '[]\n')
+  if (h.skip) return t.skip('no yaml module available')
+  withLegacyOwned(h)
+  const before = h.read()
+  const receipt = h.receipt()
+  const result = await adoptGlobalPtcPatch(h.io, { patchPath: h.file, enabled: false })
+  assert.equal(result.status, 'skip-disabled')
+  assert.equal(h.read(), before)
+  assert.deepEqual(h.receipt(), receipt)
+})
+
+test('writer: an explicit executor condition blocks adoption on both hosts', async (t) => {
+  const before = '- id: tool-executor-native\n  disabled: !!js "ctx.custom"\n'
+  const h = await withPatch(t, before)
+  if (h.skip) return t.skip('no yaml module available')
+  for (const legacyExecutor of [true, false]) {
+    const result = await adoptGlobalPtcPatch(h.io, { patchPath: h.file, enabled: true, legacyExecutor })
+    assert.equal(result.status, 'kept-user-choice')
+    assert.equal(h.read(), before)
+    assert.equal(h.receipt(), undefined)
+  }
+})
+
+test('writer: registry hosts add their own overrides without claiming or migrating handwritten executor rows', async (t) => {
+  const h = await withPatch(t, USER_HANDWRITTEN)
+  if (h.skip) return t.skip('no yaml module available')
+  const input = { patchPath: h.file, enabled: true }
+  assert.equal((await adoptGlobalPtcPatch(h.io, { ...input, legacyExecutor: true })).status, 'unchanged')
+  assert.equal(h.receipt(), undefined)
+  const result = await adoptGlobalPtcPatch(h.io, input)
+  assert.equal(result.status, 'adopted')
+  assert.equal(result.migrated, undefined)
+  assert.doesNotMatch(result.reason, /migrat/)
+  assert.deepEqual(Object.keys(h.receipt().rows), [EXECUTOR_NATIVE_ROW, EXECUTOR_PTC_ROW])
+  assert.equal((await adoptGlobalPtcPatch(h.io, input)).status, 'unchanged')
+  await adoptGlobalPtcPatch(h.io, { patchPath: h.file, enabled: false, lift: true })
+  assert.equal(h.read(), USER_HANDWRITTEN)
+})
+
+test('writer: executor hosts recover from a registry-only patch and leave migration to the next registry boot', async (t) => {
+  const h = await withPatch(t, '[]\n')
+  if (h.skip) return t.skip('no yaml module available')
+  const input = { patchPath: h.file, enabled: true }
+  // An earlier plugin wrote registry rows even on an executor host.
+  await adoptGlobalPtcPatch(h.io, input)
+  const original = h.receipt()
+  const recovered = await adoptGlobalPtcPatch(h.io, { ...input, legacyExecutor: true })
+  assert.deepEqual(recovered.wrote, [LEGACY_EXECUTOR_NATIVE_ROW, LEGACY_EXECUTOR_PTC_ROW])
+  assert.equal(recovered.migrated, undefined)
+  const rows = currentGlobalPtcRows(h.yamlModule.parseDocument(h.read()))
+  assert.deepEqual(rows.legacy, OUR)
+  assert.deepEqual(rows.current, OUR)
+  const upgrade = await adoptGlobalPtcPatch(h.io, input)
+  assert.deepEqual(upgrade.wrote, [])
+  assert.deepEqual(upgrade.migrated.sort(), recovered.wrote)
+  assert.doesNotMatch(h.read(), /tool-executor-/)
+  assert.deepEqual(h.receipt(), original)
+})
+
+test('writer: an upgrade keeps user edits and claims only the missing registry row', async (t) => {
+  const h = await withPatch(t, '[]\n')
+  if (h.skip) return t.skip('no yaml module available')
+  withLegacyOwned(h)
+  const edited = h.read().replace('disabled: true', 'disabled: true # keep me')
+  writeFileSync(h.file, edited + '- id: tool-registry-ptc\n  disabled: false # custom PTC\n')
+  const input = { patchPath: h.file, enabled: true, legacyExecutor: false }
+  const result = await adoptGlobalPtcPatch(h.io, input)
+  assert.deepEqual(result.migrated, [LEGACY_EXECUTOR_PTC_ROW])
+  assert.deepEqual(result.wrote, [EXECUTOR_NATIVE_ROW])
+  assert.deepEqual(Object.keys(h.receipt().rows), [LEGACY_EXECUTOR_NATIVE_ROW, EXECUTOR_NATIVE_ROW])
+  assert.match(h.read(), /tool-executor-native\n  disabled: true # keep me/)
+  assert.match(h.read(), /tool-registry-ptc\n  disabled: false # custom PTC/)
+  assert.equal((await adoptGlobalPtcPatch(h.io, input)).status, 'unchanged')
+})
 
 test('writer: ON migrates owned pre-alpha.3 rows to tool-registry rows', async (t) => {
   const h = await withPatch(t, '[]\n')

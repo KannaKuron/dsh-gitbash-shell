@@ -21,7 +21,7 @@ import { existsSync, mkdtempSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { SystemPrompt } from './host-runtime.mjs'
 import { NodePtcRuntime } from '@deepseek-ai/dsh-ptc-runtime-node'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
 
@@ -58,13 +58,19 @@ test('path preview: gitbash_to_native_path on the real engine', async t => {
   }
   const j = JSON.stringify
   const runCode = async (name, code, extra = {}) => {
+    // Newer hosts expect a script with inspect() output, earlier hosts a
+    // function body. Keep the assertions on the actual worker's JSON value.
+    const script = typeof root.get('tools').getAll === 'function'
+    if (script) code = `inspect(JSON.stringify(await (async () => {${code}})()))`
     const original = { description: 'Path preview: exercise gitbash_to_native_path on the real engine', code, ...extra }
     const result = await executeTool(root.get('tools'), {
       name: 'run_code', callId: 'path-preview-' + name, arguments: original, signal: new AbortController().signal,
     })
     // sourceFrozen: the registry must hand the program through untouched.
     assert.equal(original.code, code, j(result))
-    return result
+    if (!script || result.isError) return result
+    const value = JSON.parse(result.value.logs.join(''))
+    return { ...result, value: { ...result.value, result: value } }
   }
   const call = `await tools.${PATH_TOOL_NAME}`
   const rows = []

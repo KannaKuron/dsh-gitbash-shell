@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { listedTools } from '../src/tool-face.js'
 import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
 import { SandboxPwshExecutor } from '@deepseek-ai/dsh-pwsh-sandbox'
@@ -14,7 +14,7 @@ import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import * as toolPwsh from '@deepseek-ai/dsh-tool-pwsh'
 import * as plugin from '../src/index.js'
 import { registerExperimentalTool } from '../src/experimental-tools.js'
-import { executeTool, nativeExecutor, ptcExecutor } from './host-runtime.mjs'
+import { executeTool, nativeExecutor, ptcExecutor, SystemPrompt } from './host-runtime.mjs'
 
 async function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'gitbash audit 中文 '))
@@ -46,11 +46,11 @@ async function fixture(t) {
   const ready = new Promise(resolve => { signalReady = resolve })
   await mount(ctx => {
     ctx.on('tools/change', () => {
-      if (tools.getAll(agent).some(tool => tool.name === 'gitbash_native')) signalReady()
+      if (listedTools(tools, agent).some(tool => tool.name === 'gitbash_native')) signalReady()
     })
   })
   await mount(plugin, { variantPresets: false, adoptSidebar: false, autoTerminalShell: false, fastctxTools: false })
-  root.emit('agent/created', { agent })
+  await root.serial('agent/created', { agent })
   let timer
   try { await Promise.race([ready, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('companion activation timeout')), 8000) })]) }
   finally { clearTimeout(timer) }
@@ -79,10 +79,12 @@ test('audit host: final native/PTC/complete-persona prompts carry owned routing 
   assert.deepEqual(prompt.tools.map(tool => tool.name), ['run_code'])
   // A complete persona intentionally suppresses ordinary sections, while the
   // tool definitions remain routed and PTC has its own official transport guidance.
-  assert.match(f.tools.get('bash', f.agent).description, /gitbash_native before execution/)
+  if (typeof f.tools.getAll === 'function') assert.equal(f.tools.get('bash', f.agent), undefined, 'PTC only exposes run_code at the root')
+  else assert.match(f.tools.get('bash', f.agent).description, /gitbash_native before execution/)
+  assert.equal(f.tools.get('pwsh', f.agent), undefined)
 })
 
-test('audit host: full plugin preserves Python source before real interpreter dispatch', { timeout: 15000 }, async t => {
+test('audit host: Python source is preserved or rejected by a TypeScript-only host before dispatch', { timeout: 15000 }, async t => {
   const f = await fixture(t)
   const captured = []
   const off = f.agent.ctx.provide('ptcRuntime', {
@@ -98,9 +100,38 @@ test('audit host: full plugin preserves Python source before real interpreter di
   await f.mount(ptcExecutor, undefined, f.agent.ctx)
   const code = 'print("PYTHON_AUDIT_OK /c/data.txt")'
   const result = await f.run('run_code', { description: 'Check Python program preservation', code })
+  if (typeof f.tools.getAll === 'function') {
+    assert.equal(result.isError, true)
+    assert.match(result.error.message, /unsupported PTC runtime language "python"/)
+    assert.deepEqual(captured, [], 'a rejected program is never passed to the interpreter')
+    return
+  }
   assert.equal(result.isError, false, JSON.stringify(result))
   assert.deepEqual(captured, [code])
   assert.match(JSON.stringify(result), /PYTHON_AUDIT_OK/)
+})
+
+test('audit host: only local arguments, metadata and errors use Windows mount rules', async t => {
+  const f = await fixture(t)
+  for (const target of [{ host: { id: 'linux' } }, { environment: { id: 'legacy' } }, {}]) {
+    const local = Object.keys(target).length === 0
+    const exec = { agent: f.agent, name: 'bash', ...target, arguments: Object.freeze({ workdir: '/tmp/项目 A' }) }
+    const dispatch = () => f.root.waterfall('tools/execute', exec, async () => ({ isError: false, value: { path: 'D:/docs/example.txt' } }))
+    await dispatch()
+    if (local) assert.match(exec.arguments.workdir, /^[a-z]:\/.*\/项目 A$/i)
+    else assert.equal(exec.arguments.workdir, '/tmp/项目 A')
+    exec.name = 'read'
+    exec.arguments = Object.freeze({ file_path: '/c/remote.txt' })
+    const result = await dispatch()
+    assert.equal(exec.arguments.file_path, local ? 'C:/remote.txt' : '/c/remote.txt')
+    assert.equal(result.value.path, local ? '/d/docs/example.txt' : 'D:/docs/example.txt')
+    const message = 'Missing D:/docs/example.txt'
+    const failure = { isError: true, error: { message }, content: [{ type: 'text', text: message }] }
+    const decision = await f.root.waterfall('tools/post-execute', exec, failure, async () => ({ kind: 'accept' }))
+    const expected = local ? 'Missing /d/docs/example.txt' : message
+    assert.equal(failure.error.message, expected)
+    assert.equal((decision.content ?? failure.content)[0].text, expected)
+  }
 })
 
 test('audit host: hidden ancestor ownership is preserved, with restoration after foreign disposal', async t => {
@@ -119,7 +150,7 @@ test('audit host: hidden ancestor ownership is preserved, with restoration after
   let refresh
   const owner = childScope.ctx.plugin(ctx => { refresh = registerExperimentalTool(ctx, () => definition('OWN'), () => true, { scope: child }) })
   await owner; cleanups.push(() => owner.dispose())
-  assert.equal(root.get('tools').getAll(child).some(tool => tool.name === 'gitbash_to_native_path'), false)
+  assert.equal(listedTools(root.get('tools'), child).some(tool => tool.name === 'gitbash_to_native_path'), false)
   foreign(); refresh()
   assert.equal(root.get('tools').get('gitbash_to_native_path', child).description, 'OWN')
 })

@@ -8,7 +8,8 @@ import * as dialectHelpers from '../src/index.js'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope as createAgentScope } from '@deepseek-ai/dsh-scope'
 import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { SystemPrompt } from './host-runtime.mjs'
+import { listedTools } from '../src/tool-face.js'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import { applyToolRouting, mountInlineTools, mountPrivateExecutor } from '../src/inline-tools.js'
 import { createBashToolModule } from '../src/bash-tool.js'
@@ -50,7 +51,10 @@ async function fixture(t, { existingBash = false, pwshVisible = false, pauseModu
     shell: official,
     subprocess: subprocessRuntime ?? { spawn() { return { done: Promise.resolve({ exitCode: 0, signal: null }), collected: { stdout: { readFrom }, stderr: { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) } }, terminate() {} } } },
     sandbox: {},
-    ...(ptc ? { ptcRuntime: { language: 'typescript', executionInstructions: 'Prompt-only fixture; never executes programs', resolve: spec => spec, run() { throw new Error('prompt routing fixture must not execute') } } } : {}),
+    ...(ptc ? {
+      ptcRuntime: { language: 'typescript', executionInstructions: 'Prompt-only fixture; never executes programs', resolve: spec => spec, run() { throw new Error('prompt routing fixture must not execute') } },
+      agentPresets: { inspectCompositions: () => [{ modules: [{ moduleName: '@deepseek-ai/dsh-tool-pwsh' }] }] },
+    } : {}),
     sandboxPolicy: { defaultMode: policy.mode, resolve: request => request?.session?.header.policy ?? policy },
     ...(workingDirectory === null ? {} : { workingDirectory }),
     loader: { internal: { async import(name) {
@@ -114,7 +118,7 @@ async function fixture(t, { existingBash = false, pwshVisible = false, pauseModu
   })
   return {
     root, agent, tools, patch, official, logs, entered, release, activated, failed, agentScopes, deps,
-    names: () => tools.getAll(agent).map(schema => schema.name),
+    names: () => listedTools(tools, agent).map(schema => schema.name),
     set: value => { pwshVisible = value; root.emit('loader/volatile-update', [['pwshTool']]) },
     setExperimental: value => { experimental = value; root.emit('loader/volatile-update', [['experimentalNative']]) },
     setPathTool: value => { pathTool = value; root.emit('loader/volatile-update', [['pathTool']]) },
@@ -255,7 +259,9 @@ test('runtime preview: a failed per-agent plugin mount releases its scope and ca
   await bounded(f.failed.promise, 'agent mount failure')
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(f.agentScopes[0].ctx.fiber.state, 4)
-  assert.ok(!f.names().includes('bash'))
+  assert.deepEqual(f.names(), ['pwsh'], 'a failed registration must preserve the original shell')
+  assert.equal((await f.execute('pwsh')).value, 'pwsh')
+  assert.equal(f.agentScopes.length, 1, 'a failed mount must not retry on every command')
   f.allowAgentMount()
   f.root.emit('agent/created', { agent: f.agent })
   await bounded(f.activated.promise, 'retried agent mount')
@@ -439,7 +445,8 @@ for (const ptc of [false, true]) test(`runtime preview: routing reaches the actu
   await bounded(f.activated.promise, 'routing tools activation')
   let dialect = { posixPaths: false, codePaths: false, subagentDialect: true }
   f.deps.routingOptions = agent => ({ msys: dialect.posixPaths && dialectHelpers.dialectApplies(dialect, agent) })
-  const assemble = () => f.root.get('systemPrompt').assemble({ scope: f.agent, agent: f.agent })
+  const { ToolStep } = await import('@deepseek-ai/dsh-tools/pipeline')
+  const assemble = () => f.root.get('systemPrompt').assemble({ scope: f.agent, agent: f.agent, toolStep: ToolStep?.capture(f.tools, f.agent) })
   const first = await assemble()
   const sdk = first.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
   if (ptc) {
@@ -537,7 +544,7 @@ test('runtime preview: actual run_code transport receives Unicode/EOF fixes and 
   for (const [name, value] of Object.entries({
     workingDirectory: { ensure: async () => process.cwd() },
     ptcRuntime: { language: 'typescript', executionInstructions: 'Memory-only source capture', resolve: spec => spec,
-      async run(spec) { captured.push(spec.program); return { logs: [], value: spec.program } } },
+      async run(spec) { captured.push(spec.program); return { output: [], logs: [], value: spec.program } } },
   })) cleanup.push(root.provide(name, value))
   const mount = async (module, config) => { const fiber = root.plugin(module, config); cleanup.push(() => fiber.dispose()); await fiber }
   t.after(async () => { for (const off of cleanup.reverse()) await off() })
@@ -549,8 +556,8 @@ test('runtime preview: actual run_code transport receives Unicode/EOF fixes and 
   const end = source.indexOf("      debugLog(TAG + ' MSYS path translation active", start)
   assert.ok(start >= 0 && end > start)
   await mount(ctx => {
-    new Function('ctx', 'liveSettings', 'dialectApplies', 'buildTranslateEnv', 'readConfiguredBashPath', 'translateDispatch', 'programLanguageFor', 'rewriteResultPaths', source.slice(start, end))(
-      ctx, { dialect: () => dialect }, dialectHelpers.dialectApplies, () => env, () => '', dialectHelpers.translateDispatch, dialectHelpers.programLanguageFor, dialectHelpers.rewriteResultPaths)
+    new Function('ctx', 'liveSettings', 'dialectApplies', 'buildTranslateEnv', 'readConfiguredBashPath', 'translateDispatch', 'programLanguageFor', 'rewriteResultPaths', 'isRemoteExecution', source.slice(start, end))(
+      ctx, { dialect: () => dialect }, dialectHelpers.dialectApplies, () => env, () => '', dialectHelpers.translateDispatch, dialectHelpers.programLanguageFor, dialectHelpers.rewriteResultPaths, dialectHelpers.isRemoteExecution)
   })
   const run = async code => {
     const args = { description: 'Capture compatible program without executing it', code }
@@ -625,6 +632,22 @@ for (const layer of ['global', 'agent']) for (const name of ['gitbash_to_native_
   });
 }
 
+test('runtime preview: an unavailable native module withdraws its early registration', { timeout: 10000 }, async t => {
+  const nativeContract = ({ execute }) => defineTool({
+    name: 'gitbash_native', description: 'temporary native registration', parameters: {},
+    output: { schema: { type: 'string' }, render: () => [] }, execute,
+  })
+  const f = await fixture(t, { pauseModules: true, nativeContract, explicitTools: false })
+  await bounded(f.entered.promise, 'before module capability probe')
+  t.after(f.root.provide('jobs', {}))
+  f.root.emit('agent/created', { agent: f.agent })
+  assert.ok(f.names().includes('gitbash_native'))
+  f.release.resolve()
+  await bounded(f.activated.promise, 'activation without native module')
+  assert.deepEqual(f.names(), ['bash'])
+  assert.doesNotMatch(f.tools.get('bash', f.agent).description, /gitbash_native/)
+})
+
 test('runtime preview: the eager native slot fixes the tool face from agent creation (issue #38)', { timeout: 10000 }, async t => {
   const calls = []
   const nativeContract = ({ background, execute }) => {
@@ -644,7 +667,7 @@ test('runtime preview: the eager native slot fixes the tool face from agent crea
   const removeJobs = f.root.provide('jobs', {})
   t.after(() => removeJobs())
   f.root.emit('agent/created', { agent: f.agent })
-  const face = () => f.tools.getAll(f.agent).map(schema => ({ name: schema.name, description: schema.description, parameters: schema.parameters }))
+  const face = () => listedTools(f.tools, f.agent).map(schema => ({ name: schema.name, description: schema.description, parameters: schema.parameters }))
   const initial = face()
   assert.ok(initial.some(tool => tool.name === 'gitbash_native'), JSON.stringify({ names: initial.map(tool => tool.name), logs: f.logs }))
   assert.ok(!initial.some(tool => tool.name === 'bash'), 'the real mount is still paused, so only the slot can explain the native entry')

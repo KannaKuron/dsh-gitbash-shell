@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Git Bash Shell",
-    "description": "为 Windows 提供 Git for Windows bash 命令通道:自有 bash 工具跑在私有执行器上(官方 PowerShell 执行器原样保留)、全工具统一的 MSYS 路径方言(posixPaths 等开关可实时编辑),四个 * · Git Bash 预设变体可开关。要求 dsh >= 0.2.2-rc.1。"
+    "description": "在 Windows 上使用 Git Bash 执行命令。本机工具支持 /c/、~ 和 /tmp 等路径，远端工具保留目标主机的路径。可在「行内工具」中选择是否显示官方 PowerShell。默认安全设置下，受限权限会阻止本机 Bash 启动。需要 Git for Windows 和 DSH >= 0.2.2-rc.1。"
   }
 }

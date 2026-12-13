@@ -64,6 +64,7 @@ import {
   runCodeHintFor,
   programLanguageFor,
   scanCodeLiterals,
+  isRemoteExecution,
   translateDispatch,
   translateGlobArguments,
   translateMsysPath,
@@ -1238,6 +1239,12 @@ export async function apply(ctx, config = {}) {
               // 0.3.0-rc.1 (native: every visible tool, PTC: run_code), while
               // 0.2.2-rc.5 answers through definitions(scope). One observer.
               const scope = assembleContext?.scope ?? assembleContext?.agent
+              if (assembleContext?.toolStep?.agent === scope && scope && Array.isArray(assembleContext?.toolStep?.declarations)) {
+                return assembleContext.toolStep.declarations
+              }
+              if (typeof registry?.getAll !== 'function' && assembly?.sections?.some(section => section.name === 'tools:sdk' && section.text)) {
+                return [{ name: 'run_code' }]
+              }
               return (listedToolNames(registry, scope) ?? []).map(name => ({ name }))
             } catch {
               return []
@@ -1304,6 +1311,7 @@ export async function apply(ctx, config = {}) {
   if (process.platform === 'win32') {
     try {
       ctx.on('tools/execute', (exec, next) => {
+        if (isRemoteExecution(exec)) return next()
         let echo = false
         let echoEnv = null
         try {
@@ -1366,6 +1374,7 @@ export async function apply(ctx, config = {}) {
   if (process.platform === 'win32') {
     try {
       ctx.on('tools/post-execute', (exec, result, next) => {
+        if (isRemoteExecution(exec)) return next()
         let contentPatch
         try {
           const dialect = liveSettings.dialect()
@@ -1854,6 +1863,7 @@ export async function apply(ctx, config = {}) {
   try {
     ctx.inject(['profileContext'], (ptcPatchCtx) => {
       const enabled = valueOf(config.globalPtcSdk) === true
+      let legacyExecutor = false
       let patchPath
       let atomic
       const write = (lift) => {
@@ -1863,13 +1873,23 @@ export async function apply(ctx, config = {}) {
             writeFileAtomic: (file, data) => atomic.writeFileAtomic(file, data, { mode: 0o600 }),
             yaml: () => resolveHostModule(ctx, 'yaml'),
           },
-          { patchPath, enabled: !lift, lift },
+          { patchPath, enabled: !lift, lift, legacyExecutor },
         )
         // Same lock target as the terminal adoption: one serialisation point
         // for every profile-patch writer in this plugin, including disposal.
         return atomic.withFileLock(join(dirname(patchPath), 'package.json'), update)
       }
       const run = async () => {
+        // Both adoption and removal need to know which pair is active.
+        const tools = ptcPatchCtx.get('tools')
+        if (typeof tools?.setRoot !== 'function') {
+          if (typeof tools?.setExecutor === 'function') legacyExecutor = true
+          else {
+            const { toolRegistryPtc, toolExecutorPtc } = await probeHostExtras(ctx)
+            if (toolRegistryPtc === toolExecutorPtc) throw new Error('unknown PTC host generation, keeping the profile unchanged')
+            legacyExecutor = toolExecutorPtc
+          }
+        }
         patchPath = ptcPatchCtx.get('profileContext')?.patchPath
         if (typeof patchPath !== 'string' || patchPath.trim() === '') {
           problemLog(`${TAG} global PTC SDK: no profile patch path — nothing to write`)

@@ -189,7 +189,7 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
     const detail = 'dsh-gitbash-shell does not provide verified Windows Git for Windows confinement. '
       + 'The command was not started; no unconfined fallback is permitted. '
       + 'Do not bypass this refusal with another tool or change permissions automatically.'
-      + ' The user can open Settings > Plugins > dsh-gitbash-shell and turn off '
+      + ' The user can open Settings > Plugins > dsh-gitbash-shell > Inline tools (行内工具) and turn off '
       + '"Experimental native execution / fail-closed" (experimentalNative) to restore the legacy '
       + 'explicitly UNCONFINED Bash behavior, or select danger-full-access in the session access-mode control.'
     if (typeof this.unavailableErrorType === 'function') return new this.unavailableErrorType(knownMode, detail)

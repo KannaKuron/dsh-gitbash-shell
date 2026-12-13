@@ -1,9 +1,9 @@
-import { executeTool, nativeExecutor } from './host-runtime.mjs'
+import { executeTool, nativeExecutor, SystemPrompt } from './host-runtime.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as path from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { listedTools } from '../src/tool-face.js'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { McpStdio, mountFastctx } from '../src/fastctx-bridge.js'
 
@@ -41,7 +41,7 @@ test('preview: MCP failures retain isError through the actual host ToolRuntime',
   root.emit('agent/created', { agent })
   await new Promise(setImmediate)
   const tools = root.get('tools')
-  assert.ok(tools.getAll(agent).some((schema) => schema.name === 'gb_inspect_local_file'))
+  assert.ok(listedTools(tools, agent).some((schema) => schema.name === 'gb_inspect_local_file'))
   const result = await executeTool(tools, { agent, name: 'gb_inspect_local_file', callId: 'preview-mcp-error', arguments: {}, signal: new AbortController().signal })
   assert.equal(result.isError, true)
   assert.match(result.error.message, /gb_inspect_local_file failed: fixture file not found/)

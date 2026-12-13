@@ -351,6 +351,17 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             return []
           }
         }
+        // Legacy definitions() lists the registered bindings even for PTC.
+        // The selected executor contributes SDK text only in its own scope.
+        if (typeof ctx.tools.getAll !== 'function' && typeof ctx.tools.definitions === 'function') {
+          ctx.on?.('system-prompt/assemble', (assembly, context, next) => {
+            if ((context?.scope ?? context?.agent) === routing.scope && Array.isArray(assembly?.sections)) {
+              const section = assembly.sections.find(entry => entry.name === 'gitbash-shell:program-routing')
+              if (section && assembly.sections.some(entry => entry.name === 'tools:sdk' && entry.text)) section.text = PTC_ROUTING
+            }
+            return next()
+          })
+        }
         ctx.systemPrompt.section({
           name: 'gitbash-shell:program-routing',
           order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'),
@@ -718,7 +729,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           // foreign tools without an admitted step. Core projects this for native/PTC.
           const names = typeof routing.names === 'function'
             ? routing.names()
-            : (listedTools(ctx.tools, routing.scope) ?? []).map(tool => ({ name: tool.name }))
+            : (listedTools(ctx.tools, routing.scope, { definitionsOnly: true }) ?? []).map(tool => ({ name: tool.name }))
           const own = { name: 'bash', description: bashDescription() }
           applyToolRouting([own, ...names.filter(tool => tool.name !== 'bash')], routing.options())
           return own.description

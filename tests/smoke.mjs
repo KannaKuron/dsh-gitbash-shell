@@ -1207,6 +1207,9 @@ test('tool-face: one observation spans both host generations', async () => {
   assert.deepEqual(listedTools(legacy).map((tool) => tool.name), ['read', 'bash'])
   // schemas() is the last generation's fallback.
   assert.deepEqual(listedToolNames({ schemas: () => [{ name: 'grep' }] }), ['grep'])
+  let projections = 0
+  assert.equal(listedToolNames({ definitions() { throw Error('busy') }, schemas() { projections++; return [] } }, undefined, { definitionsOnly: true }), undefined)
+  assert.equal(projections, 0, 'description getters must not recursively project schemas')
   // getAll wins when a host carries both.
   assert.deepEqual(listedToolNames({ getAll: () => [{ name: 'a' }], definitions: () => [{ name: 'b' }] }), ['a'])
   // A throwing view degrades to the next API; nothing inspectable is undefined,
@@ -1612,6 +1615,13 @@ test('issue #48: only tools that run on this machine get the MSYS rewrite', asyn
   // A foreign glob keeps its absolute pattern: no split, no path field.
   const foreignGlob = { pattern: '/home/u/**/*.js' }
   assert.equal(t('wsl_glob', foreignGlob), foreignGlob)
+  // Switch-style hosts retain the local tool name, also for PTC bindings.
+  for (const target of [{ host: { id: 'remote' } }, { environment: { id: 'previous' } }]) {
+    for (const [name, args] of [['bash', { workdir: '/tmp/中文 项目' }], ['read', wsl], ['glob', foreignGlob], ['run_code', { code: 'const x="/c/remote"' }]]) {
+      assert.equal(translateDispatch({ name, arguments: args, ...target }, dialect, env, 'typescript'), args)
+    }
+  }
+  assert.equal(t('bash', { workdir: '/tmp/中文 项目' }).workdir, env.tmpDir + '/中文 项目')
   // The SAME fields on a local tool still translate (the gate is per tool).
   assert.equal(t('read', { file_path: '/home/u/notes.txt' }).file_path, 'C:/Program Files/Git/home/u/notes.txt')
   // Settings additions are additive: exact names and prefix* wildcards.
@@ -3020,7 +3030,9 @@ test('inline tools: the executor is PRIVATE, and both guard layers exist (route 
   // wording: the pwsh tool is REAL, merely hidden while the switch is off.
   assert.match(source, /tools\/pre-execute/)
   assert.match(source, /hiddenPwshDenyReason\(\)/)
-  assert.match(source, /deps\.pwshEnabled\?\.\(\) !== true/)
+  assert.match(source, /pwshVisible: deps\.pwshEnabled\?\.\(\) === true/)
+  assert.match(source, /exec\?\.name === 'pwsh' && lazyState\?\.hidePwsh/)
+  assert.doesNotMatch(source.slice(source.indexOf("ctx.on('tools/pre-execute'")), /deps\.pwshEnabled/, 'calls use the per-agent decision')
   // Regression lock: the per-agent state map must NOT be named `agents` —
   // that identifier is the destructured host service.
   assert.match(source, /const tracked = new Map\(\)/)
@@ -3057,7 +3069,8 @@ test('inline tools: the three issue-#18 root causes stay fixed (route B forms)',
   // On the ROOT context the host throws "requires a scoped context" and the
   // restriction silently never exists (the dsh-ops shape is
   // `agent.ctx.tools.restrict(...)`).
-  assert.match(toolsSource, /agent\.ctx\?\.tools\?\.restrict\?\.\(\{ deny: \['pwsh'\] \}\)/)
+  assert.match(toolsSource, /const agentTools = agent => agent\.ctx\?\.get\?\.\('tools'\)/)
+  assert.match(toolsSource, /agentTools\(agent\)\?\.restrict\?\.\(\{ deny: \['pwsh'\] \}\)/)
   assert.doesNotMatch(toolsSource, /tools\(ctx\)\?\.restrict/)
 })
 
@@ -3074,7 +3087,7 @@ test('native tool: the eager slot keeps the tool face stable from agent creation
   // The eager slot must be an agent-scoped registration, and the real module
   // must install behind it rather than register a second time.
   assert.match(toolsSource, /const ensureNativeSlot = \(agent, state\) =>/)
-  assert.match(toolsSource, /agent\.ctx\.tools\.register\(definition\)/)
+  assert.match(toolsSource, /agentTools\(agent\)\.register\(definition\)/)
   assert.match(toolsSource, /slot: tracked\.get\(scope\)\?\.native/)
   assert.doesNotMatch(toolsSource, /tracked\.get\(agent\)\?\.native/, 'the create callback has no outer agent binding; use its scope argument')
   assert.match(toolsSource, /const nativeWanted = state\.toolFace\?\.experimental !== false/)
