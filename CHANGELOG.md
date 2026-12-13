@@ -5,13 +5,16 @@
 
 ## 未发布
 
-**类型**: fix / test（Windows，dsh 0.2.2-rc.5 与 0.3.0-rc.1）
+**类型**: fix / test（Windows 双代宿主；第三方 PTC / code-mode 兼容）
 
 - **工具注册**：在 agent 作用域内读取工具服务，确认 Bash 注册成功后再按开关隐藏 PowerShell。注册失败时保留原有 PowerShell，不在每次调用时重试；原生模块不可用时撤回预注册入口。一个 agent 的 dsh-ops 不再影响另一个 agent 的调用判定。
 - **工具提示**：按当前可见的工具名生成 Bash 说明，避免在描述 getter 中递归生成 schema。区分旧宿主的 SDK 绑定与新宿主的根工具声明，恢复 PTC 路由提示。
 - **远端路径**：识别 `exec.host` 和 `exec.environment`，同名工具绑定到远端时不改写参数、返回路径和错误消息。本机工具仍使用 MSYS 转换规则。
 - **全局 PTC**：按宿主能力选择 `tool-executor-*` 或 `tool-registry-*`，启用、撤回和写入校验使用同一对行。升级时只迁移有所有权记录、内容及注释均未改变的旧行。
+- **第三方 code-mode 工具面识别**：`src/inline-tools.js` 的 `observeToolFace` 原先只在顶层恰好只有 `run_code` 时读取 `agentPresets.inspectCompositions`。第三方 code-mode 预设（例如 `@eddyskywalker/dsh-chatgpt-subscription` 的 `direct` / `dispatch` / `explore` / `reverse`）使用 `code_run` 加 native 白名单，导致插件看不到预设里的 `tool-pwsh`，不会注入自有 `bash`。现在接受 `run_code` 或 `code_run` 出现在工具面任意位置；若工具面已有 native `bash` / `pwsh` / `win_bash` / `fl_bash` 则不做补位。
+- **测试**：新增 `code_run` + `nativeToolsOnly` 形态的 `observeToolFace` 回归用例，并保留官方 `run_code` 与 native 面不探测组合的断言。
 - **验证**：Windows 上分别用两代官方宿主组件运行 `npm run test:preview`，覆盖中文与空格目录、标准输出和错误流、非零退出码、注册失败恢复和动态工具提示。远端路径使用模拟绑定验证，不依赖真实 SSH 服务。
+- **关联**： [issue #51](https://github.com/KannaKuron/dsh-gitbash-shell/issues/51)
 
 ## v0.59.0 — 2026-12-13
 
