@@ -3,7 +3,7 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
-## 未发布
+## v0.59.1 — 2026-12-13
 
 **类型**: fix / test（Windows 双代宿主；第三方 PTC / code-mode 兼容）
 
@@ -14,6 +14,9 @@
 - **第三方 code-mode 工具面识别**：`src/inline-tools.js` 的 `observeToolFace` 原先只在顶层恰好只有 `run_code` 时读取 `agentPresets.inspectCompositions`。第三方 code-mode 预设（例如 `@eddyskywalker/dsh-chatgpt-subscription` 的 `direct` / `dispatch` / `explore` / `reverse`）使用 `code_run` 加 native 白名单，导致插件看不到预设里的 `tool-pwsh`，不会注入自有 `bash`。现在接受 `run_code` 或 `code_run` 出现在工具面任意位置；若工具面已有 native `bash` / `pwsh` / `win_bash` / `fl_bash` 则不做补位。
 - **测试**：新增 `code_run` + `nativeToolsOnly` 形态的 `observeToolFace` 回归用例，并保留官方 `run_code` 与 native 面不探测组合的断言。
 - **验证**：Windows 上分别用两代官方宿主组件运行 `npm run test:preview`，覆盖中文与空格目录、标准输出和错误流、非零退出码、注册失败恢复和动态工具提示。远端路径使用模拟绑定验证，不依赖真实 SSH 服务。
+- **发布**：v0.59.1 由 `review/merge-50-52` 合并回 `main` 后随 GitHub Release 发布到 npm；本版同时收录 [PR #50](https://github.com/KannaKuron/dsh-gitbash-shell/pull/50)(@youyv)的 Windows 双代宿主修复与 [PR #52](https://github.com/KannaKuron/dsh-gitbash-shell/pull/52)(@zhongdezd)的第三方 code-mode 工具面识别。
+- **本机验证**：合并后完整 `npm test` **449 项 / 448 pass / 0 fail / 1 platform skip**；`npm run test:preview` 在 macOS 因没有 Git for Windows bash 预期失败(前置探测直接拒绝)，该套件由 PR #50 作者在 Windows 的两代宿主上报告各 96 项通过，本机不作为回归门槛。
+- **真机验证**：dsh 0.2.2-rc.5 与 0.3.0-rc.1 两套 Web 隔离实例（发布版 CLI + 独立 `DSH_HOME`）加载同一份 tarball：插件详情页显示 v0.59.1，设置卡 6 个 fold（模式 / 行内工具 / 路径方言 / 执行器 / 终端 / 终端工具）渲染，侧栏工作区/会话行正常，全程 0 pageerror。
 - **关联**： [issue #51](https://github.com/KannaKuron/dsh-gitbash-shell/issues/51)
 
 ## v0.59.0 — 2026-12-13
