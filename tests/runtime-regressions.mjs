@@ -228,6 +228,22 @@ test('runtime: missing approval helper still passes the agent\'s standing mode a
   await assert.rejects(() => definition.execute({ command: 'echo ok', description: 'Reject unavailable escalation', sandbox_permissions: 'danger-full-access', justification: 'Need broader mode.' }, exec), /no sandbox helper/)
 })
 
+test('runtime: foreground Bash never replays a producer if Jobs throws after invoking run', async t => {
+  let launches = 0, done
+  const f = await toolFixture(t, {
+    executor: { resolve: request => request, async execute() {
+      launches++
+      return { result: async () => ({ exitCode: 0, stdout: { text: '' }, stderr: { text: '' } }) }
+    } },
+    jobs: { start(spec) { done = spec.run().done; throw Error('uncertain admission') } },
+  })
+  const call = f.definitions.get('bash').execute({ command: 'memory-only', description: 'Check admission' },
+    { agent: { session: { header: {} } }, signal: new AbortController().signal })
+  await assert.rejects(call, /uncertain admission/)
+  await done
+  assert.equal(launches, 1)
+})
+
 test('runtime: restricted foreground and background calls fail before Jobs admission', async t => {
   const admitted = []
   const prepared = []

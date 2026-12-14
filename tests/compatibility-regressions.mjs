@@ -6,7 +6,7 @@ import { rewriteCodePaths, scanCodeLiterals, runCodeHintFor, translateDispatch, 
 import { bashDescription, createBashToolModule } from '../src/bash-tool.js'
 import { applyToolRouting, toolRoutingHintFor } from '../src/inline-tools.js'
 import { pathToolDescription } from '../src/path-tool.js'
-import { renderResult, renderBackground, renderJobRead, renderPromoted, processOutcome, parseExitStatus } from '../src/bash-render.js'
+import { renderResult, renderBackground, renderJobRead, renderPromoted, processOutcome, bashPresentationMeta, terminalResult } from '../src/bash-render.js'
 
 const env = { home: 'C:/Users/审计', tmpDir: 'C:/Temp', gitRoot: 'C:/Program Files/Git' }
 const sandbox = { mode: 'workspace-write', denied: false, enforcement: 'unconfined' }
@@ -238,20 +238,24 @@ test('compatibility: the registered bash description always warns about native b
   assert.doesNotMatch(text, /will use an UNCONFINED|route does NOT enforce/, 'current behaviour must describe refusal, not the retired bypass')
 })
 
-test('compatibility: unconfined foreground warning preserves exit parsing and cancellation', () => {
-  assert.match(renderResult(result), /unconfined.*NOT enforced/)
-  assert.deepEqual(parseExitStatus(renderResult({ ...result, exitCode: 2, timedOut: true })), {
-    body: renderResult({ ...result, exitCode: 2, timedOut: true }).replace(/\n\[exit code: 2\]$/, ''), exitCode: 2,
+test('compatibility: unconfined foreground warning survives process status and cancellation', () => {
+  const completed = { ...result, kind: 'foreground', cwd: 'D:/work', exitCode: 2 }
+  const text = renderResult(completed)
+  assert.match(text, /unconfined.*NOT enforced/)
+  assert.match(text, /\[exit code: 2\]$/)
+  assert.deepEqual(terminalResult(text, bashPresentationMeta(completed)), {
+    card: 'terminal', output: text.replace(/\n\[exit code: 2\]$/, ''), exitCode: 2,
   })
-  // Official 0.2.1-alpha.5: exitCode null renders "[exit code: null]" and the
-  // parser round-trips it as null (the card model reads explicit null as a
-  // failure; the producer already emitted this marker before).
-  const ended = renderResult({ ...result, exitCode: null, timedOut: true })
-  assert.match(ended, /\[exit code: null\]$/)
-  assert.deepEqual(parseExitStatus(ended), { body: ended.replace(/\n\[exit code: null\]$/, ''), exitCode: null })
-  const killed = renderResult({ ...result, signal: 'SIGTERM', timedOut: true })
-  assert.match(killed, /unconfined/)
-  assert.match(killed, /\[killed by signal: SIGTERM\]$/)
+  for (const [facts, lastLine] of [
+    [{ exitCode: 2 }, '[exit code: 2]'], [{ exitCode: null }, '[exit code: null]'],
+    [{ exitCode: null, signal: 'SIGTERM' }, '[killed by signal: SIGTERM]'],
+  ]) {
+    const interrupted = { ...completed, ...facts, timedOut: true }
+    const raw = renderResult(interrupted)
+    assert.match(raw, /unconfined.*NOT enforced.*\n\[timed out after 1000ms\]/)
+    assert.ok(raw.endsWith(lastLine))
+    assert.equal(terminalResult(raw, bashPresentationMeta(interrupted)), undefined, 'retain timeout and full text in the generic card')
+  }
   assert.doesNotMatch(renderResult({ ...result, sandbox: { mode: 'danger-full-access', denied: false } }), /unconfined/)
 })
 

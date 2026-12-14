@@ -3506,17 +3506,47 @@ test('exec-host bash: the rc.1 host vocabulary is carried verbatim', async () =>
   assert.equal(withEscalationHint(new llmModule.HarnessError('boom', 'OTHER'), ['danger-full-access'], llmModule).message, 'boom')
 })
 
-test('bash render: the official marker contract survives verbatim', async () => {
+test('bash render: status requires a matching projection and preserves command text', async () => {
+  const { bashPresentationMeta, renderResult, terminalResult } = await import('../src/bash-render.js')
+  const base = { kind: 'foreground', cwd: 'D:/work', exitCode: 0, signal: null, timedOut: false, aborted: false,
+    stdout: { text: 'out', truncated: false }, stderr: { text: '', truncated: false } }
+  assert.deepEqual(terminalResult('out', bashPresentationMeta(base)), { card: 'terminal', output: 'out', exitCode: 0 })
+  for (const text of ['clean', 'out\n[exit code: 2]', 'out\n[exit code: null]', 'out\n[killed by signal: SIGTERM]']) {
+    for (const meta of [undefined, { cwd: base.cwd }, { kind: 'foreground', exitCode: 0 }]) {
+      assert.equal(terminalResult(text, meta), undefined, 'legacy records do not guess a code from the body')
+    }
+  }
+  for (const status of [{ exitCode: 2 }, { exitCode: null, signal: 'SIGTERM' }]) {
+    const marker = status.signal ? '[killed by signal: SIGTERM]' : '[exit code: 2]'
+    for (const ending of ['', '\n', '\r\n', '\n\n']) {
+      const text = `警告 📝\n${marker}${ending}`
+      const value = { ...base, ...status, stderr: { text, truncated: false } }
+      const raw = renderResult(value)
+      const meta = JSON.parse(JSON.stringify(bashPresentationMeta(value)))
+      const output = `out\n[stderr]\n${text}`
+      assert.equal(raw, output + (ending ? '' : '\n') + marker)
+      assert.deepEqual(terminalResult(raw, meta), { card: 'terminal', output, ...(status.signal ? { signal: status.signal } : status) })
+      assert.equal(terminalResult(output, meta), undefined, 'never strip the user line after another presenter removed the suffix')
+      assert.equal(terminalResult(raw + '!', meta), undefined, 'preserve transformed content')
+      assert.equal(terminalResult(raw, { ...meta, bodyLength: -1 }), undefined, 'ignore invalid boundaries')
+    }
+  }
+  const unknown = { ...base, exitCode: null }
+  assert.equal(renderResult(unknown), 'out\n[exit code: null]')
+  assert.equal(terminalResult(renderResult(unknown), bashPresentationMeta(unknown)), undefined)
+  const failed = { ...base, sandbox: { mode: 'read-only', runnerFailed: true } }
+  assert.match(renderResult(failed), /runner itself failed.*command did not run/)
+  assert.equal(terminalResult(renderResult(failed), bashPresentationMeta(failed)), undefined)
+  assert.deepEqual(bashPresentationMeta({ ...base, kind: 'promoted', jobId: 'job1' }), {
+    kind: 'promoted', cwd: 'D:/work', jobId: 'job1',
+  }, 'background tasks never inherit a final code')
+})
+
+test('bash render: sandbox, interruption and job markers remain model-visible', async () => {
   const mod = await import('../src/bash-render.js')
   assert.equal(mod.sandboxDenialMarker('workspace-write'), '[sandbox: file access denied under workspace-write mode]')
   assert.match(mod.escalationHintMarker('command'), /sandbox_permissions.*justification/)
   assert.deepEqual(mod.ESCALATION_TARGETS, ['workspace-write', 'danger-full-access'])
-  // parseExitStatus: the LAST marker anchors the split. `null` is the
-  // official 0.2.1-alpha.5 widening (ended without reporting a code).
-  assert.deepEqual(mod.parseExitStatus('out\n[exit code: 2]'), { body: 'out', exitCode: 2 })
-  assert.deepEqual(mod.parseExitStatus('out\n[exit code: null]'), { body: 'out', exitCode: null })
-  assert.deepEqual(mod.parseExitStatus('out\n[killed by signal: SIGTERM]'), { body: 'out', signal: 'SIGTERM' })
-  assert.deepEqual(mod.parseExitStatus('clean'), { body: 'clean', exitCode: 0 })
   // renderResult: stdout, [stderr] section, then denial -> timeout -> stopped
   // -> signal/exit markers, exit LAST.
   const text = mod.renderResult({

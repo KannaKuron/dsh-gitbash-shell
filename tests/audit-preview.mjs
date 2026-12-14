@@ -58,6 +58,68 @@ async function fixture(t) {
   return { root, tools, agent, mount, run, directory, originalShell, policy }
 }
 
+// Both real defineTool implementations validate args before entering presentResult.
+const call = { description: 'Inspect command result', command: 'printf example' }
+test('bash presentation: only projected exit facts can remove a plugin marker', async t => {
+  const f = await fixture(t)
+  const bash = f.tools.get('bash', f.agent)
+  const result = { kind: 'foreground', cwd: f.directory, exitCode: 0, signal: null, timedOut: false, timeoutMs: 20, aborted: false,
+    stdout: { text: '', truncated: false }, stderr: { text: '', truncated: false } }
+  function project(value, args = call) {
+    const content = bash.output.render(args, value)
+    const meta = bash.output.presentationMeta(args, value)
+    assert.equal(meta.cwd, f.directory)
+    assert.ok(!('stdout' in meta || 'stderr' in meta || 'output' in meta))
+    return { text: content[0].text, meta, card: bash.presentResult(args, { content, meta, isError: false }) }
+  }
+  for (const ending of ['', '\n']) for (const marker of ['[exit code: 7]', '[killed by signal: SIGTERM]']) {
+    const text = 'example\n' + marker + ending
+    const value = { ...result, stdout: { text, truncated: false } }
+    const p = project(value)
+    assert.equal(p.card.exitCode, 0)
+    assert.equal(p.card.output, text)
+    assert.ok(p.text.startsWith(text))
+    assert.match(p.text.trimEnd(), /\[exit code: 0\]$/)
+    const failure = project({ ...value, exitCode: 7 })
+    assert.equal(failure.card.exitCode, 7)
+    assert.equal(failure.card.output, text)
+    assert.match(failure.text, /\[exit code: 7\]$/)
+  }
+  const signal = project({ ...result, signal: 'SIGTERM', exitCode: null })
+  assert.equal(signal.card.signal, 'SIGTERM')
+  assert.equal(signal.card.exitCode, undefined)
+  for (const extra of [{ timedOut: true }, { stopped: 'user' }, { aborted: true }, { sandbox: { denied: true, mode: 'read-only' } }]) {
+    const { card, text } = project({ ...result, ...extra })
+    assert.equal(card.card, 'generic')
+    assert.match(text, /timed out|stopped|aborted|denied/)
+  }
+  assert.match(project({ ...result, stdout: { text: 'tail', truncated: true, spillPath: 'C:/saved' } }).card.output, /truncated.*saved/)
+  for (const meta of [undefined, { cwd: f.directory }, { kind: 'foreground' }]) {
+    const raw = 'example\n[exit code: 7]'
+    const old = bash.presentResult(call, { content: [{ type: 'text', text: raw }], meta, isError: false })
+    assert.equal(old.card, 'generic')
+    assert.ok(old.content[0].text.includes(raw))
+  }
+})
+
+test('bash presentation: promoted and background jobs have no final exit code', async t => {
+  const f = await fixture(t)
+  const bash = f.tools.get('bash', f.agent)
+  for (const kind of ['promoted', 'background']) {
+    const value = { kind, cwd: f.directory, jobId: 'job-123', timeoutMs: 1, output: 'partial' }
+    const content = bash.output.render(call, value)
+    const meta = bash.output.presentationMeta(call, value)
+    const card = bash.presentResult(call, { content, meta, isError: false })
+    assert.equal(card.exitCode, undefined)
+    assert.equal(meta.jobId, value.jobId)
+    assert.equal(meta.kind, kind)
+    assert.equal(card.card, 'generic')
+    assert.match(card.content[0].text, /job-123/)
+    assert.match(card.content[0].text, /job_output/)
+    assert.doesNotMatch(content[0].text, /exit code/)
+  }
+})
+
 test('audit host: final native/PTC/complete-persona prompts carry owned routing and hidden tools stay hidden', { timeout: 15000 }, async t => {
   const f = await fixture(t)
   const assemble = () => f.root.get('systemPrompt').assemble({ agent: f.agent, scope: f.agent })

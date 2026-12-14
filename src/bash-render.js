@@ -6,14 +6,11 @@
  * module (its every execution goes through `ctx.shell`, which stays PowerShell
  * here). Instead the plugin ships its OWN bash tool whose executor is a private
  * `GitBashSandboxExecutor` instance (never registered as a service), and this
- * file mirrors the official tool's rendering contract call-for-call so the
- * model sees the official output shapes, with an explicit unconfined warning:
+ * file follows `render.ts` of `@deepseek-ai/dsh-tool-bash` for result,
+ * promoted and job-read text. The terminal card uses projected process facts
+ * because arbitrary command output can end in a convincing status line.
  *
- *   - `render.ts` of `@deepseek-ai/dsh-tool-bash` (result / promoted / job-read
- *     text shaping), and
- *   - the exit-marker parser of `@deepseek-ai/dsh-shell` (`parseExitStatus`),
- *
- * with the sandbox markers inlined as the exact strings the official
+ * The sandbox markers are inlined as the exact strings the official
  * `@deepseek-ai/dsh-sandbox` emits (`packages/sandbox/sandbox/src/escalation.ts`).
  * Inlining is deliberate: the markers are stable display text, and pulling a
  * host package at render time would make the model-facing contract depend on a
@@ -47,42 +44,14 @@ export function escalationHintMarker(subject) {
 /** The official escalation targets (escalation.ts:41). */
 export const ESCALATION_TARGETS = Object.freeze(['workspace-write', 'danger-full-access'])
 
-/**
- * The official exit-status parse (the producer twin is dsh-shell render.ts,
- * the reader twin is ui-tool terminal-card-model.ts — the card reader, which
- * is what this parse feeds): the LAST marker line anchors the split between
- * the output body and the exit pill. `null` is the official 0.2.1-alpha.5
- * widening — the process ENDED without reporting a code; the card model reads
- * an explicit null as a failure, while the marker-less fallback below still
- * reads as success.
- * @param {string} text - the rendered result text.
- * @returns {{ body: string, exitCode?: number | null, signal?: string }}
- */
-export function parseExitStatus(text) {
-  const signal = /\n\[killed by signal: ([^\]\n]+)\]$/.exec(text)
-  if (signal && signal[1] !== undefined) return { body: text.slice(0, signal.index), signal: signal[1] }
-  const exit = /\n\[exit code: (-?\d+|null)\]$/.exec(text)
-  if (exit && exit[1] !== undefined) return { body: text.slice(0, exit.index), exitCode: exit[1] === 'null' ? null : Number(exit[1]) }
-  return { body: text, exitCode: 0 }
-}
-
 /** Append the truncation notice (with the full-output spill path) to a stream's text. */
 function streamText(output) {
   if (!output || output.truncated !== true) return output ? output.text : ''
   return `${output.text}\n[output truncated; full output: ${output.spillPath ?? '(unavailable)'}]`
 }
 
-/**
- * Shape one finished run into the text the model sees: stdout, then a marked
- * stderr section, then exit-status markers. Non-zero exits are reported, not
- * errored — the model decides how to react; only infrastructure failures
- * (spawn errors, aborts) surface as isError results. Mirrors the official
- * `renderResult` (tool-bash render.ts:28).
- * @param {object} result - the completed foreground run from the executor.
- * @param {string[]} [escalationModes] - the escalation targets this composition advertises.
- * @returns {string} the model-facing text.
- */
-export function renderResult(result, escalationModes = []) {
+/** Everything that must survive in the terminal body, including warnings. */
+function foregroundBody(result, escalationModes) {
   const out = streamText(result.stdout)
   const err = streamText(result.stderr)
 
@@ -94,27 +63,64 @@ export function renderResult(result, escalationModes = []) {
   }
   if (body.length === 0) body = '(no output)'
 
-  const markers = []
-  // Keep the exit marker last because parseExitStatus anchors there.
-  if (result.sandbox && result.sandbox.denied) {
-    markers.push(sandboxDenialMarker(result.sandbox.mode))
-    if (escalationModes.length > 0) markers.push(escalationHintMarker('command'))
-  }
-  if (result.sandbox?.enforcement === 'unconfined') markers.push(sandboxUnconfinedMarker(result.sandbox.mode))
+  const markers = sandboxNotes(result.sandbox, escalationModes)
   // A command may trap SIGTERM and exit 0 after timeout; still report interruption.
   if (result.timedOut) markers.push(`[timed out after ${result.timeoutMs}ms]`)
+  if (result.aborted) markers.push('[aborted]')
   // A kill from outside the call (the human stopping its job) is not a
   // command failure: the reason tells the model not to retry.
   if (result.stopped !== undefined) markers.push(`[stopped: ${result.stopped}]`)
-  if (result.signal !== null && result.signal !== undefined) {
-    markers.push(`[killed by signal: ${result.signal}]`)
-  } else if (result.exitCode !== 0) {
-    markers.push(`[exit code: ${result.exitCode}]`)
-  }
   if (markers.length === 0) return body
 
   if (!body.endsWith('\n')) body += '\n'
   return body + markers.join('\n')
+}
+
+// The model normally sees a marker only for a failure. Disambiguate a final
+// status-looking line printed by a successful command without changing it.
+function exitSuffix({ exitCode, signal }, body) {
+  const separator = body.endsWith('\n') ? '' : '\n'
+  if (signal != null) return `${separator}[killed by signal: ${signal}]`
+  if (exitCode === undefined) return ''
+  if (exitCode === 0 && !/(?:^|\n)\[(?:exit code: (?:-?\d+|null)|killed by signal: [^\]\r\n]+)\]$/.test(body.trimEnd())) return ''
+  return `${separator}[exit code: ${exitCode}]`
+}
+
+/** Model-facing foreground text. A non-zero exit is still a tool result. */
+export function renderResult(result, escalationModes = []) {
+  const body = foregroundBody(result, escalationModes)
+  return body + exitSuffix(result, body)
+}
+
+/** Keep the original boundary in JS string units, never a second copy of output. */
+export function bashPresentationMeta(value, escalationModes = []) {
+  const meta = {}
+  for (const key of ['kind', 'cwd']) if (value[key] !== undefined) meta[key] = value[key]
+  if (value.kind !== 'foreground') {
+    if (value.jobId !== undefined) meta.jobId = value.jobId
+    return meta
+  }
+  for (const key of ['exitCode', 'signal', 'timedOut', 'aborted', 'stopped']) {
+    if (value[key] !== undefined) meta[key] = value[key]
+  }
+  if (value.sandbox?.denied) meta.denied = true
+  if (value.sandbox?.runnerFailed) meta.runnerFailed = true
+  meta.bodyLength = foregroundBody(value, escalationModes).length
+  return meta
+}
+
+/** Only remove a suffix at the projected boundary and matching the process
+ * facts exactly. Older records or rewritten content retain their full text. */
+export function terminalResult(text, meta) {
+  if (meta?.kind !== 'foreground' || meta.timedOut !== false || meta.aborted !== false ||
+      meta.stopped !== undefined || meta.denied || meta.runnerFailed) return undefined
+  const { exitCode, signal, bodyLength } = meta
+  if (!Number.isSafeInteger(bodyLength) || bodyLength <= 0 || bodyLength > text.length) return undefined
+  const killed = typeof signal === 'string' && signal.length > 0 && exitCode === null
+  if (!killed && !(signal === null && Number.isInteger(exitCode))) return undefined
+  const output = text.slice(0, bodyLength)
+  if (text.slice(bodyLength) !== exitSuffix(meta, output)) return undefined
+  return { card: 'terminal', output, ...(killed ? { signal } : { exitCode }) }
 }
 
 /**

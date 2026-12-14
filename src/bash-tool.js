@@ -20,11 +20,9 @@ import { listedTools } from './tool-face.js'
  *     the shipped bash-sandbox semantics (deadline, output capture, argv
  *     execution) and points them at Git for Windows' bash.exe;
  *   - the tool definition mirrors `@deepseek-ai/dsh-tool-bash` call-for-call
- *     (schema, output union, background jobs, sandbox escalation, rendering)
- *     with exactly ONE substitution: `ctx.shell.resolve/execute` becomes
- *     `executor.resolve/execute`. The background surface, the promotion on
- *     timeout, the approval escalation and the exit-marker contract are the
- *     official ones, mirrored verbatim in this file and bash-render.js;
+ *     (schema, output union, background jobs, sandbox escalation), with
+ *     `executor.resolve/execute` in place of `ctx.shell.resolve/execute`.
+ *     Terminal status comes from the process facts projected for replay;
  *   - the official `pwsh` tool keeps working against the official executor —
  *     it is REAL PowerShell on this host again, so the fake-tool denial
  *     retires with the executor swap (the tool is merely HIDDEN by default,
@@ -45,7 +43,8 @@ import { listedTools } from './tool-face.js'
 import { resolveSessionCwd } from './session-workdir.js'
 import {
   ESCALATION_TARGETS,
-  parseExitStatus,
+  bashPresentationMeta,
+  terminalResult,
   renderBackground,
   renderJobRead,
   renderPromoted,
@@ -127,18 +126,20 @@ function presentBashCall(args) {
   }
 }
 
-/** The official completed-result presentation (index.ts:130). */
+/** Both host generations pass only content, isError and optional meta here. */
 function presentBashResult(args, result) {
   const block = result.content.length === 1 ? result.content[0] : undefined
   if (block === undefined || block.type !== 'text') return undefined
-  const raw = block.text
-  const isBackground = typeof args === 'object' && args !== null && args.run_in_background === true
-  const isPromoted = result.value && result.value.kind === 'promoted'
-  if (isBackground || isPromoted || result.isError) {
-    return { card: 'generic', content: [{ type: 'text', text: `\`\`\`console\n${raw.replace(/\n+$/, '')}\n\`\`\`` }] }
+  const { meta } = result
+  if (!result.isError && args?.run_in_background !== true) {
+    const terminal = terminalResult(block.text, meta)
+    if (terminal) return terminal
   }
-  const { body, ...exit } = parseExitStatus(raw)
-  return { card: 'terminal', output: body, ...exit }
+  const job = !result.isError && (meta?.kind === 'background' || meta?.kind === 'promoted') && meta.jobId
+  const hint = job ? `\nRead with job_output (job_id: ${job}).` : ''
+  const raw = block.text
+  const text = `\`\`\`console\n${raw}${raw.endsWith('\n') ? '' : '\n'}\`\`\`${hint}`
+  return { card: 'generic', content: [{ type: 'text', text }] }
 }
 
 /** The official relative-workdir resolution (index.ts:146). */
@@ -678,13 +679,10 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           }
           if (jobs !== undefined && promote) {
             const spec = executor.resolve({ ...request, onExpiry: 'none' })
-            let attached
-            try {
-              attached = startJob(jobs, args, exec, spec)
-            } catch (error) {
-              ctx.logger?.warn?.(`bash: job registration refused, running in the foreground with the timeout kill instead: ${String(error)}`)
-            }
-            if (attached !== undefined) return waitOnJob(jobs, attached, exec, spec)
+            // Admission can fail after run() has started. Never replay a
+            // potentially side-effecting producer as a second foreground call.
+            const attached = startJob(jobs, args, exec, spec)
+            return waitOnJob(jobs, attached, exec, spec)
           }
           const spec = executor.resolve({ ...request, signal: exec.signal })
           const foreground = await executor.execute(spec)
@@ -717,7 +715,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
                   ? renderPromoted(value, escalationModes)
                   : renderResult(value, escalationModes),
             }],
-            presentationMeta: (_args, value) => ({ cwd: value.cwd }),
+            presentationMeta: (_args, value) => bashPresentationMeta(value, escalationModes),
           },
           execute: executeBody,
           presentCall: presentBashCall,
