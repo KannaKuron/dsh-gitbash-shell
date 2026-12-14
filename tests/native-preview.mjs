@@ -18,6 +18,7 @@ import { SystemPrompt } from './host-runtime.mjs'
 import { listedTools } from '../src/tool-face.js'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import { createNativeOutputAdapter } from '../src/native-output.js'
+import { createBashToolModule } from '../src/bash-tool.js'
 import { createNativeExecutor } from '../src/native-executor.js'
 import { createNativeToolModule, NATIVE_OUTPUT_FACTS_SCHEMA, NATIVE_OUTPUT_SCHEMA } from '../src/native-tool.js'
 
@@ -105,6 +106,51 @@ async function waitFor(check, label) {
   for (let i = 0; i < 300; i++) { if (check()) return; await delay(10) }
   throw new Error(`timed out waiting for ${label}`)
 }
+
+if (typeof toolsModule.HostUnavailableError === 'function') test('P1-03 bound remote bash returns real Jobs id, supports read and cancellation', async t => {
+  const f = await fixture(t, { jobs: true })
+  let remote = 0, local = 0
+  const registry = { handle: id => ({ id }), define: () => async (handle, request, { signal }) => {
+    remote++
+    assert.equal(handle.id, 'fixture')
+    if (request.command === 'printf waiting') return new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    if (request.command === 'printf disconnect') throw Object.assign(Error('offline'), { code: 'EXEC_HOST_OUTCOME_UNKNOWN' })
+    return { kind: 'exited', cwd: '/remote', exitCode: 0, signal: null,
+      stdout: { text: 'remote-ok', truncated: false }, stderr: { text: '', truncated: false } }
+  } }
+  const remove = f.root.provide('execHosts', registry)
+  const executor = { resolve: spec => spec, execute() { local++; throw Error('unexpected local execution') } }
+  // Bind a selected host on the registered definition, just as the host selector
+  // does. ToolRuntime itself performs dispatch, validation and serialization.
+  const mod = createBashToolModule({ executor, toolsModule: { ...toolsModule,
+    defineTool: spec => ({ ...toolsModule.defineTool(spec), resolveHost: () => ({ id: 'fixture', cwd: '/remote' }) }) },
+    sandboxModule, log() {} })
+  const fiber = f.agent.ctx.plugin(mod)
+  await fiber
+  t.after(async () => { await fiber.dispose(); remove() })
+  const owner = f.agent.id
+  for (const word of ['remote-ok', 'waiting', 'disconnect']) {
+    const response = await executeTool(f.root.get('tools'), { agent: f.agent, name: 'bash', callId: randomUUID(),
+      arguments: { command: `printf ${word}`, description: 'Check remote background receipt', run_in_background: true }, signal: new AbortController().signal })
+    const job = f.jobs.list(owner).find(j => j.label === `printf ${word}`)
+    t.diagnostic(`${word}: registry=${job?.id}, caller=${response.content[0].text}`)
+    assert.equal(response.isError, false, response.content[0].text)
+    const id = response.value.jobId
+    assert.ok(typeof id === 'string' && id); assert.equal(id, job.id)
+    assert.equal(local, 0); assert.equal(remote, f.jobs.list(owner).length)
+    if (word === 'waiting') assert.equal(f.jobs.kill(id, owner), 'requested')
+    const view = await f.jobs.wait(id, 5000, owner)
+    if (word === 'waiting') assert.equal(view.status, 'killed')
+    else if (word === 'disconnect') { assert.equal(view.status, 'failed'); assert.match(view.detail, /unknown/) }
+    else {
+      assert.equal(view.status, 'completed'); assert.match(view.detail, /exit code: 0/)
+      assert.equal(f.jobs.read(id, owner).chunks.map(c => c.text).join(''), 'remote-ok')
+    }
+  }
+  assert.equal(remote, 3); assert.equal(local, 0)
+})
 
 test('installed Core native: closed output schemas reject malformed facts and explicit degradation branches', () => {
   const facts = toolsModule.valueSchemaSpecToJsonSchema(NATIVE_OUTPUT_FACTS_SCHEMA)

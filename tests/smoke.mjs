@@ -3308,7 +3308,7 @@ test('bash tool: environment-bound calls dispatch to the environments runner, ne
     get: () => ({ displayName: 'Remote Box' }),
   }
   const jobs = {
-    start: (spec) => { jobSpec = spec; return { id: 'job-1' } },
+    start: (spec) => { jobSpec = spec; return 'job-1' },
     wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {},
   }
   const sandbox = {
@@ -3413,7 +3413,7 @@ test('bash tool: host-bound calls dispatch to the exec-host runner on 0.3.0-rc.1
   }
   let definition
   const jobs = {
-    start: (spec) => { jobSpec = spec; return { id: 'job-1' } },
+    start: (spec) => { jobSpec = spec; return 'job-1' },
     wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {},
   }
   const sandbox = {

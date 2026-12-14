@@ -599,14 +599,14 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
               maxBytes: limits?.stdoutMaxBytes ?? 1024 * 1024,
               ...(policy !== undefined ? { sandboxPolicy: policy } : {}),
             })
-            const job = jobs.start({
+            const jobId = jobs.start({
               kind: 'bash',
               label: args.command,
               ...(exec.callId !== undefined ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } } : {}),
               ...(exec.agent ? { owner: exec.agent.id } : {}),
               run: started.run,
             })
-            return { kind: 'background', jobId: job.id, cwd: started.cwd }
+            return { kind: 'background', jobId, cwd: started.cwd }
           }
           const limits = resolveShell({
             command: args.command,
