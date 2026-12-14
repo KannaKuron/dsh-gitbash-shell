@@ -1,4 +1,5 @@
 import { registerExperimentalTool } from './experimental-tools.js'
+import { pathChoice } from './tool-routing.js'
 
 /**
  * dsh-gitbash-shell/path-tool — the EXPLICIT full-value MSYS→native converter
@@ -162,22 +163,10 @@ export function convertMsysToNative(value, { translate, env } = {}) {
 
 /** The model-facing contract (kept in one place for both definition shapes). */
 export function pathToolDescription() {
-  return 'Explicitly convert one complete caller-declared path value from the MSYS/Git Bash dialect '
-    + '(/c/-style drive roots, ~, $HOME-style variables, /tmp, /dev/null, Git installation mounts) '
-    + 'to its native Windows form and return { native_path }. Call this ONLY when the full value is '
-    + 'already known to be a single filesystem path — the tool never inspects surrounding data and never guesses. '
-    + 'Pure string conversion through the plugin\'s shared mount table: no filesystem I/O, no existence check, '
-    + 'no permission grant; your runtime policy still governs the converted path. Values that are already '
-    + 'Windows-native (drive-letter or UNC) or cwd-relative are returned unchanged, by design. A POSIX-looking '
-    + 'value that no mount maps — or whose needed mount fact is unavailable — is REJECTED with an explicit error '
-    + 'instead of a misleading passthrough. Independent of the automatic dialect switches; the parameter is named '
-    + 'msys_path so the automatic path-field rewrite leaves it untouched. '
-    + 'Use it for runtime-built MSYS paths before direct native Node fs/path I/O: '
-    + 'await the result and pass result.native_path, never the original MSYS string. '
-    + 'Already-native/cwd-relative Node values or ordinary translated tool path fields need no conversion. '
-    + 'Never pass routes, search strings, shell commands or program source. '
-    + 'In PTC invoke this offered SDK binding from inside run_code. A file policy/access denial is a stop condition, '
-    + 'not a reason to convert the spelling and retry through Node or another tool.'
+  return `Explicitly convert ${pathChoice}. Pure string conversion: no filesystem I/O, existence check or permission grant. `
+    + 'Windows-native/cwd-relative paths pass through; unknown roots or missing mount facts reject. '
+    + 'The msys_path field avoids automatic rewriting. Never pass routes, search strings, shell commands or program source. '
+    + 'PTC calls this offered SDK binding inside run_code. A policy denial is final; do not retry with Node or another tool.'
 }
 
 const MSYS_PATH_PARAM_DESCRIPTION = 'The complete value to convert, as one single MSYS/Git Bash path '
@@ -276,6 +265,7 @@ export function createPathToolModule(deps = {}) {
         throw new Error('path-tool: ctx.tools.register is unavailable; cannot own the tool registration')
       }
       registerExperimentalTool(ctx, () => definition, enabled, {
+        onRegistrationChange: deps.onRegistrationChange, mountSignal: deps.mountSignal,
         scope: deps.scope, log: deps.log, warn: deps.warn, watchKeys: ['experimentalNative', 'pathTool'],
       })
     },

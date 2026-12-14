@@ -1,13 +1,17 @@
 import { registerExperimentalTool } from './experimental-tools.js'
-import { OUTPUT_TERMINATIONS } from './native-output.js'
+import { nativeChoice } from './tool-routing.js'
 import { createNativeExecutor } from './native-executor.js'
+import { OUTPUT_TERMINATIONS } from './native-output.js'
 import { processJob, processSources, ringDelta, renderJobRead } from './bash-render.js'
 
 /** The stable model-facing name shared by the eager slot and the real module. */
 export const NATIVE_TOOL_NAME = 'gitbash_native'
 
 /** The model-facing description shared by the eager slot and the real module. */
-export const NATIVE_TOOL_DESCRIPTION = "Choose this tool BEFORE execution for a Windows-native .exe that needs exact literal argv (for example /all or /c without MSYS conversion) or explicitly known independent stdout/stderr encodings. Use an offered shell tool instead for pipelines, redirection, globbing, shell expansion or POSIX scripts; this is direct typed argv through the host managed executor, not shell source. Supply an absolute executable, mark literal arguments unchanged and path arguments explicitly; do not put a whole shell command into argv. Prefer a producer UTF-8 option; declare gbk/utf16le only when known, raw for unknown or mixed bytes. In PTC call this offered SDK binding from inside run_code, not as a direct model tool call. Only actual danger-full-access standing policy is supported; missing/restricted policy is rejected before execution. A policy/access denial is a stop condition, never permission for another-tool retry. Decoding/storage failure preserves producer exit: never blindly repeat side effects. No user env, implicit scripts, .cmd/.bat wrappers, path guessing or encoding auto-detection. Known interpreters require explicit entrypoint:interpreter; common CRT/Node argv is supported, arbitrary interpreter quoting is not guaranteed."
+export const NATIVE_TOOL_DESCRIPTION = `Choose this tool BEFORE execution for a Windows .exe needing ${nativeChoice}. `
+  + 'Direct managed execution. Pass typed arguments, never a shell command. Use an offered shell for pipelines, expansion and redirection. No user env, implicit scripts or .cmd/.bat wrappers. '
+  + 'Prefer producer UTF-8. Declare gbk or utf16le only when known. In PTC use the offered SDK binding inside run_code. '
+  + 'Requires resolved danger-full-access. Stop on denial. Preserve producer exit on decoding or storage errors and never blindly repeat side effects.'
 
 const typedPath = () => ({ type: 'object', additionalProperties: false, properties: {
   kind: { type: 'string', const: 'path', required: true }, value: { type: 'string', required: true },

@@ -1,4 +1,4 @@
-import { executeTool, nativeExecutor, SystemPrompt } from './host-runtime.mjs'
+import { bashAdvice, captureContext, executeTool, nativeExecutor, SystemPrompt } from './host-runtime.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
@@ -106,12 +106,17 @@ test('preview: real host registers and executes Git Bash without replacing Power
   const names = listedTools(tools, agent).map((schema) => schema.name)
   assert.ok(names.includes('bash'), 'bash reaches the actual host tool schema list')
   assert.ok(names.includes('pwsh'), 'the opt-in real PowerShell tool is preserved')
-  assert.match(tools.get('bash', agent).description, /use the pwsh tool ONLY when/)
+  const advice = async () => {
+    const context = await captureContext(tools, agent)
+    try { return bashAdvice(await root.get('systemPrompt').assemble(context)) }
+    finally { context.toolSet?.dispose() }
+  }
+  assert.match(await advice(), /Use pwsh only for PowerShell/)
   const unmask = agent.ctx.get('tools').restrict({ deny: ['pwsh'] })
   try {
-    assert.doesNotMatch(tools.get('bash', agent).description, /use the pwsh tool ONLY when/)
+    assert.doesNotMatch(await advice(), /\bpwsh\b/)
   } finally { unmask() }
-  assert.match(tools.get('bash', agent).description, /use the pwsh tool ONLY when/)
+  assert.match(await advice(), /Use pwsh only for PowerShell/)
   assert.equal(root.reflect.store[root[Context.isolate].shell], official)
   assert.ok(!listedTools(tools).some((schema) => schema.name === 'bash'), 'bash is per-agent, not global')
 

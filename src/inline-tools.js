@@ -1,4 +1,7 @@
-import { listedToolNames } from './tool-face.js'
+import { hasProgramEntry, listedToolNames } from './tool-face.js'
+import { mountProgramRouting } from './tool-routing.js'
+import { summarizeAgents } from './diagnostics.js'
+import { AgentMount } from './agent-mount.js'
 import { toolNameOccupied } from './tool-ownership.js'
 /**
  * dsh-gitbash-shell/inline-tools — runtime shell-tool patching for the OFFICIAL
@@ -133,9 +136,8 @@ export function observeToolFace(ctx, registry, agent, { onUnavailable } = {}) {
   // code-mode implementations may name that tool code_run. Accept either name
   // anywhere in the visible face; an already-visible native shell means this
   // face does not need our private bash and must not be probed further.
-  const hasPtcRoot = names.includes('run_code') || names.includes('code_run')
   const hasNativeShell = names.some(name => ['bash', 'pwsh', 'win_bash', 'fl_bash'].includes(name))
-  if (!hasPtcRoot || hasNativeShell) return names
+  if (!hasProgramEntry(names) || hasNativeShell) return names
 
   let compositions
   try {
@@ -269,33 +271,6 @@ export function mountInlineTools(ctx, deps) {
   const controller = new AbortController()
   let closed = false
   const isLive = (agent, state) => !closed && tracked.get(agent) === state && !state.controller.signal.aborted
-  const newState = () => ({ retry: undefined, scope: undefined, denyPwsh: undefined, denyOpsShell: undefined, pending: undefined, native: undefined, nativeFailed: false, controller: new AbortController(), toolFace: undefined })
-  // Every retry attempt owns one record. Detaching stops the timer without
-  // resolving; settling is separate so a REPLACEMENT reconcile can make the
-  // old created promise await its own Bash mount instead of resolving early.
-  const detachRetry = (state, retry) => {
-    if (!retry || retry.detached) return retry
-    retry.detached = true
-    if (retry.timer) clearTimeout(retry.timer)
-    retry.timer = undefined
-    if (state.retry === retry) state.retry = undefined
-    return retry
-  }
-  const settleRetry = (state, retry) => {
-    if (!retry || retry.settled) return
-    retry.settled = true
-    detachRetry(state, retry)
-    retry.resolve()
-  }
-  const cancelRetry = (state) => {
-    if (state?.retry) settleRetry(state, state.retry)
-  }
-  const followRetry = (state, retry, result) => {
-    if (!retry) return result
-    return Promise.resolve(result)
-      .catch(() => { /* registration failures never fail agent creation */ })
-      .finally(() => settleRetry(state, retry))
-  }
   // toolFace freezes the switch values this agent was created under, so a live
   // settings edit cannot reshape a running face.
   const experimentalEnabled = () => deps.experimentalEnabled?.() !== false
@@ -316,6 +291,9 @@ export function mountInlineTools(ctx, deps) {
   // Cordis scopes without an explicit tools injection reject property access.
   // Keep this lookup on the agent, never on the plugin's global context.
   const agentTools = agent => agent.ctx?.get?.('tools') ?? agent.ctx?.tools
+  ctx.inject?.(['tools', 'systemPrompt'], scoped => {
+    mountProgramRouting(scoped, agent => deps.routingOptions?.(agent) ?? {})
+  })
   const hidePwsh = (agent, state) => {
     if (state.hidePwsh || !isLive(agent, state)) return
     const needs = inlineNeeds(state.toolFace.names, state.toolFace)
@@ -380,7 +358,8 @@ export function mountInlineTools(ctx, deps) {
         const extraModules = []
         if (typeof deps.translatePath === 'function') {
           const { createPathToolModule, PATH_TOOL_NAME } = await untilDisposed(import('./path-tool.js'), controller.signal)
-          extraModules.push({ name: PATH_TOOL_NAME, create: scope => createPathToolModule({
+          extraModules.push({ name: PATH_TOOL_NAME, create: (scope, onRegistrationChange, mountSignal) => createPathToolModule({
+            onRegistrationChange, mountSignal,
             toolsModule: hostModules.toolsModule, translate: deps.translatePath, experimentalEnabled,
             pathToolEnabled: deps.pathToolEnabled, log, warn, scope,
           }) })
@@ -393,10 +372,11 @@ export function mountInlineTools(ctx, deps) {
             }
             const { createNativeOutputAdapter } = await untilDisposed(import('./native-output.js'), controller.signal)
             const { createNativeToolModule } = await untilDisposed(import('./native-tool.js'), controller.signal)
-            extraModules.push({ name: 'gitbash_native', create: scope => createNativeToolModule({
+            extraModules.push({ name: 'gitbash_native', create: (scope, onRegistrationChange, mountSignal) => createNativeToolModule({
+              onRegistrationChange, mountSignal,
               toolsModule: hostModules.toolsModule, sandboxModule: hostModules.sandboxModule,
               localBashModule, createScope, translateMsysPath: deps.translatePath,
-              createNativeOutputAdapter, outputOptions: { OutputCollector: outputModule?.OutputCollector },
+              createNativeOutputAdapter, outputOptions: { OutputCollector: outputModule?.OutputCollector, artifactStore: deps.artifactStore },
               createArtifactDirectory: deps.createArtifactDirectory, experimentalEnabled, log, warn, scope,
               slot: tracked.get(scope)?.native,
             }) })
@@ -426,6 +406,9 @@ export function mountInlineTools(ctx, deps) {
       log(`own bash tool ready (private Git Bash executor at ${executor.bashPath || '(unresolved)'}; official pwsh executor untouched)`)
       scope = createScope(agent.ctx)
       state.scope = scope // Own the scope BEFORE either asynchronous mount.
+      // Callbacks only touch this generation. A late teardown cannot clear
+      // registration facts belonging to a replacement scope on the same agent.
+      const registered = state.registered = Object.create(null)
       // Same asynchronous-fiber shape the official module needed: wait for
       // the apply callback to capture scope.ctx before touching its tools.
       if (scope.fiber) await untilDisposed(scope.fiber, state.controller.signal)
@@ -439,15 +422,10 @@ export function mountInlineTools(ctx, deps) {
          fiber resolves its await() without ever running apply()). */
       const { promise: waitRegistered, resolve: onRegistered } = Promise.withResolvers()
       const fiber = scope.ctx.plugin({ ...module, apply(toolCtx, config) {
-        return module.apply(toolCtx, { ...config, onRegistered, routing: {
-          // Only read public names, never project schemas from inside a getter.
-          // The PTC root exposes run_code and documents its own SDK bindings.
-          names: () => (listedToolNames(registry, agent, { definitionsOnly: true }) ?? []).map(name => ({ name })),
-          // The last observed face backs a nested name read when a wrapper
-          // around getAll projects schemas on the way to returning names.
-          nameSnapshot: () => (state.toolFace?.names ?? []).map(name => ({ name })),
+        toolCtx.effect?.(() => () => { registered.bash = false })
+        return module.apply(toolCtx, { ...config, mountSignal: state.controller.signal, onRegistered() { registered.bash = true; onRegistered() }, routing: {
           scope: agent,
-          options: () => ({ pwshVisible: state.toolFace.pwshVisible, ...deps.routingOptions?.(agent) }),
+          options: (caller = agent) => ({ pwshVisible: state.toolFace.pwshVisible, ...deps.routingOptions?.(caller) }),
         } })
       } })
       await untilDisposed(fiber, state.controller.signal)
@@ -465,7 +443,7 @@ export function mountInlineTools(ctx, deps) {
         let extraFiber
         try {
           let applied = false
-          const module = extra.create(agent)
+          const module = extra.create(agent, active => { registered[extra.name] = active }, state.controller.signal)
           extraFiber = scope.ctx.plugin({ ...module, async apply(extraCtx, config) {
             await module.apply(extraCtx, config)
             applied = true
@@ -519,17 +497,15 @@ export function mountInlineTools(ctx, deps) {
     } catch (error) {
       if (isLive(agent, state)) {
         state.mountFailed = true
-        state.hidePwsh = false
-        if (state.denyPwsh) { state.denyPwsh(); state.denyPwsh = undefined }
-        if (state.denyOpsShell) { state.denyOpsShell(); state.denyOpsShell = undefined }
+        state.releaseMasks(warn)
         warn(`own bash tool activation failed for this agent: ${error?.message ?? error}`)
         // The eager slot advertised the native tool before this mount. If the
         // mount itself failed, withdraw it instead of keeping a ghost.
         failNativeSlot(state, error)
       }
     } finally {
-      if (scope && !retained) {
-        if (state.scope === scope) state.scope = undefined
+      if (scope && !retained && state.scope === scope) {
+        state.scope = undefined
         await scope.dispose()
       }
     }
@@ -638,8 +614,10 @@ export function mountInlineTools(ctx, deps) {
       dispose() {
         if (slot.disposed) return
         slot.disposed = true
+        slot.error ??= new Error('gitbash_native was withdrawn from this session')
+        slot.impl = null
         try { disposer() } catch { /* registration already gone */ }
-        rejectReady(new Error('gitbash_native was withdrawn from this session'))
+        rejectReady(slot.error)
       },
     }
     state.native = slot
@@ -681,16 +659,12 @@ export function mountInlineTools(ctx, deps) {
     if (closed || !agent?.ctx) return
     // Undo ONLY our mask before observing the face. getAll() reflects the
     // agent's restriction mask, so the previous deny must be lifted first.
-    const previous = tracked.get(agent)
-    // A new reconcile supersedes a pending timer, but the OLD created promise
-    // must follow THIS reconcile's result (including an async bash mount).
-    // Only dispose may settle a waiting retry without a ready replacement.
-    const interrupted = previous?.retry && !previous.retry.settled
-      ? detachRetry(previous, previous.retry)
-      : undefined
-    if (previous?.denyPwsh) { previous.denyPwsh(); previous.denyPwsh = undefined }
-    if (previous?.denyOpsShell) { previous.denyOpsShell(); previous.denyOpsShell = undefined }
+    const state = tracked.get(agent) ?? new AgentMount()
+    if (state.rebinding) return state.rebinding
+    tracked.set(agent, state)
+    state.releaseMasks(warn)
     const names = faceNames(agent)
+    const interrupted = state.detachRetry()
     // The composed face may not be wired yet at created-time. Retry bounded:
     // a face with NEITHER tool carries no verdict. Five tries at 250ms, then
     // give up quietly — a slower composition simply gets no inline patch.
@@ -699,30 +673,8 @@ export function mountInlineTools(ctx, deps) {
       // awaits whatever the listener returns, so a bare `return` admitted the
       // agent against a face that was not wired yet (review P2). Resolve only
       // after the retried reconcile settles, so the chain is awaited end to end.
-      const state = tracked.get(agent) ?? newState()
-      if (!tracked.has(agent)) tracked.set(agent, state)
-      const waiting = new Promise((resolve) => {
-        const retry = { timer: undefined, resolve, settled: false, detached: false }
-        state.retry = retry
-        retry.timer = setTimeout(() => {
-          if (retry.settled) return
-          // This record is now FIRING, not pending. Detach it before recursing
-          // so the next reconcile cannot cancel/resolve its own continuation
-          // before the new face (or a later attempt) has been observed.
-          detachRetry(state, retry)
-          Promise.resolve()
-            .then(() => reconcile(agent, { attempt: attempt + 1 }))
-            .catch(() => { /* never crash on a timer */ })
-            .finally(() => settleRetry(state, retry))
-        }, 250)
-        retry.timer.unref?.()
-      })
-      return followRetry(state, interrupted, waiting)
-    }
-    let state = tracked.get(agent)
-    if (!state) {
-      state = newState()
-      tracked.set(agent, state)
+      const waiting = state.waitForFace(() => reconcile(agent, { attempt: attempt + 1 }))
+      return state.follow(interrupted, waiting)
     }
     // Freeze the face-shaping switches at this agent's first observation. They
     // are volatile row fields, so the host hands an edit to the LIVE row;
@@ -793,19 +745,14 @@ export function mountInlineTools(ctx, deps) {
     // returned nothing let that first admission see a face without bash (step
     // 1 missing, step 2 present). When a scope is already owned (or no bash is
     // wanted) there is nothing to wait for.
-    return followRetry(state, interrupted, state.pending)
+    return state.follow(interrupted, state.pending)
   }
 
   const teardown = async (agent) => {
     const state = tracked.get(agent)
     if (!state) return
     tracked.delete(agent)
-    cancelRetry(state)
-    state.controller.abort(new Error('inline bash agent disposed'))
-    disposeNativeSlot(state)
-    if (state.denyPwsh) { state.denyPwsh(); state.denyPwsh = undefined }
-    if (state.denyOpsShell) { state.denyOpsShell(); state.denyOpsShell = undefined }
-    await Promise.all([state.scope?.dispose(), state.pending])
+    await state.dispose(warn)
   }
 
   // Register ownership before the sweep starts asynchronous work. A cancelled
@@ -843,6 +790,27 @@ export function mountInlineTools(ctx, deps) {
     ctx.on('agent/disposed', ({ agent } = {}) => teardown(agent).catch((error) => {
       warn(`agent bash tool cleanup failed: ${error?.message ?? error}`)
     }))
+    // tools/change is global and also fires for our own registrations. Wait for
+    // the committed selection, which identifies the one session that rebound.
+    ctx.on('agent-preset/selected', (sessionId, agentPreset) => {
+      if (closed || !sessionId || !agentPreset) return
+      for (const [agent, previous] of tracked) {
+        if ((agent.session?.id ?? agent.id) !== sessionId) continue
+        const state = new AgentMount()
+        if (previous.toolFace) state.toolFace = { ...previous.toolFace, names: [] }
+        tracked.set(agent, state)
+        const task = previous.dispose(warn).then(() => {
+          if (!isLive(agent, state)) return
+          state.rebinding = undefined
+          // The selected composition is already committed; Chat isn't a
+          // partially constructed Standard and must not start the boot retry.
+          return reconcile(agent, { attempt: 5 })
+        }).catch(error => warn(`preset tool refresh failed: ${error?.message ?? error}`))
+        state.rebinding = task
+        pending.add(task)
+        void task.finally(() => pending.delete(task))
+      }
+    })
     // A tool-face switch edit arrives as a volatile update on the LIVE row.
     // Re-reconciling every tracked agent from here reshaped faces that were
     // already in use (it could withdraw the own bash tool). Keep the face an
@@ -899,7 +867,7 @@ export function mountInlineTools(ctx, deps) {
     warn(`agent lifecycle wiring failed: ${error?.message ?? error}`)
     return
   }
-
+  return () => closed ? undefined : summarizeAgents(tracked)
 }
 
 // The host-package resolution channel lives in bash-tool.js; import it for

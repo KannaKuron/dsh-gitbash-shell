@@ -98,7 +98,7 @@ function createRegistry(initialFace = BASE_FACE) {
  * A faithful "serial" emission: DSH's `ctx.serial` awaits each listener in
  * order, so a listener that returns its promise delays the caller.
  */
-function createFixture({ mountDelayMs = 50, initialFace = BASE_FACE } = {}) {
+function createFixture({ mountDelayMs = 50, initialFace = BASE_FACE, agentFiber } = {}) {
   const listeners = new Map()
   const effects = []
   const logs = []
@@ -170,7 +170,7 @@ function createFixture({ mountDelayMs = 50, initialFace = BASE_FACE } = {}) {
     }
     const scope = {
       ctx: scopeCtx,
-      fiber: Promise.resolve(),
+      fiber: agentFiber?.(agent) ?? Promise.resolve(),
       state,
       async dispose() {
         state.disposed += 1
@@ -308,6 +308,30 @@ test('global PTC: no duplicate registration on later reconciles, and dispose lea
   // Plugin-level ownership: the shared private executor scope goes away too.
   for (const effect of fixture.effects.reverse()) await effect()
   assert.equal(fixture.executorScopes[0]?.disposed, 1, 'the private executor scope is released on plugin dispose')
+})
+
+test('per-agent lifecycle: disposing a mounting child releases its scope exactly once and leaves the parent ready', async () => {
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const f = createFixture({ agentFiber(agent) {
+    if (agent.id === 'child') { entered.resolve(); return gate.promise }
+  } })
+  await f.ready
+  const parent = f.createAgent('parent'), child = f.createAgent('child')
+  await f.emitCreated(parent)
+  const created = f.emitCreated(child)
+  await settlesWithin(entered.promise, 1000)
+  assert.equal(f.preExecute(child, 'pwsh').kind, 'allow')
+  await settlesWithin(Promise.all([created, f.emitDisposed(child)]), 1000)
+  gate.resolve()
+  await new Promise(setImmediate)
+  assert.equal(f.scopeOf(child).state.disposed, 1)
+  assert.equal(f.registry.registerCalls(child, 'bash'), 0)
+  assert.equal(f.preExecute(parent, 'pwsh').kind, 'deny')
+  assert.equal(f.registry.registerCalls(parent, 'bash'), 1)
+  for (const effect of f.effects.reverse()) await effect()
+  assert.equal(f.preExecute(parent, 'pwsh').kind, 'allow')
+  assert.equal(f.registry.activeCount(), 0)
 })
 
 test('empty face: created waits for the retry and returns with bash ready', async () => {

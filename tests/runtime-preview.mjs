@@ -1,9 +1,9 @@
-import { executeTool, nativeExecutor, ptcExecutor, sdkSchemas } from './host-runtime.mjs'
+import { bashAdvice, captureContext, executeTool, nativeExecutor, ptcExecutor, sdkSchemas } from './host-runtime.mjs'
 // Actual installed Core/Cordis contracts, isolated Contexts, and memory-only
 // subprocesses. No production profile, filesystem writes, or model requests.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mountDialect } from '../src/dialect-hooks.js'
 import * as dialectHelpers from '../src/index.js'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope as createAgentScope } from '@deepseek-ai/dsh-scope'
@@ -445,8 +445,11 @@ for (const ptc of [false, true]) test(`runtime preview: routing reaches the actu
   await bounded(f.activated.promise, 'routing tools activation')
   let dialect = { posixPaths: false, codePaths: false, subagentDialect: true }
   f.deps.routingOptions = agent => ({ msys: dialect.posixPaths && dialectHelpers.dialectApplies(dialect, agent) })
-  const { ToolStep } = await import('@deepseek-ai/dsh-tools/pipeline')
-  const assemble = () => f.root.get('systemPrompt').assemble({ scope: f.agent, agent: f.agent, toolStep: ToolStep?.capture(f.tools, f.agent) })
+  const assemble = async () => {
+    const context = await captureContext(f.tools, f.agent)
+    try { return await f.root.get('systemPrompt').assemble(context) }
+    finally { context.toolSet?.dispose() }
+  }
   const first = await assemble()
   const sdk = first.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
   if (ptc) {
@@ -456,10 +459,10 @@ for (const ptc of [false, true]) test(`runtime preview: routing reaches the actu
     assert.match(sdk, /gitbash_native/)
     assert.match(sdk, /Choose this tool BEFORE execution/)
     assert.match(sdk, /gitbash_to_native_path/)
-    assert.match(sdk, /runtime-built MSYS paths before direct native Node/)
+    assert.match(sdk, /runtime-built value; read result\.native_path/)
     assert.doesNotMatch(sdk, /\bpwsh\b/, 'hidden tools must not be offered as SDK bindings')
   } else {
-    const text = first.tools.find(tool => tool.name === 'bash').description
+    const text = bashAdvice(first)
     assert.match(text, /gitbash_native before execution/)
     assert.match(text, /gitbash_to_native_path only/)
     assert.doesNotMatch(text, /\bpwsh\b|ALL commands|\/c\/Users/)
@@ -467,7 +470,7 @@ for (const ptc of [false, true]) test(`runtime preview: routing reaches the actu
   f.set(true)
   const shown = await assemble()
   if (ptc) assert.doesNotMatch(shown.sections.find(section => section.name === 'tools:sdk').text, /\bpwsh\b/)
-  else assert.doesNotMatch(shown.tools.find(tool => tool.name === 'bash').description, /use the pwsh tool ONLY when/)
+  else assert.doesNotMatch(bashAdvice(shown), /\bpwsh\b/)
   f.set(false)
   dialect = { ...dialect, posixPaths: true, subagentDialect: false }
   f.agent.session.header.origin = 'subagent'
@@ -540,7 +543,7 @@ test('runtime preview: actual run_code transport receives Unicode/EOF fixes and 
   const cleanup = []
   const captured = []
   const env = { tmpDir: 'C:/compatibility-temp', home: 'C:/compatibility-home', gitRoot: 'C:/Program Files/Git' }
-  let dialect = { posixPaths: true, codePaths: true, virtualMounts: true, subagentDialect: true }
+  let dialect = { posixPaths: true, codePaths: true, programPathMode: 'strict', programTemp: true, virtualMounts: true, subagentDialect: true }
   for (const [name, value] of Object.entries({
     workingDirectory: { ensure: async () => process.cwd() },
     ptcRuntime: { language: 'typescript', executionInstructions: 'Memory-only source capture', resolve: spec => spec,
@@ -551,14 +554,10 @@ test('runtime preview: actual run_code transport receives Unicode/EOF fixes and 
   await mount(SystemPrompt)
   await mount(ToolRuntime)
   await mount(ptcExecutor)
-  const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
-  const start = source.indexOf("ctx.on('tools/execute',")
-  const end = source.indexOf("      debugLog(TAG + ' MSYS path translation active", start)
-  assert.ok(start >= 0 && end > start)
-  await mount(ctx => {
-    new Function('ctx', 'liveSettings', 'dialectApplies', 'buildTranslateEnv', 'readConfiguredBashPath', 'translateDispatch', 'programLanguageFor', 'rewriteResultPaths', 'isRemoteExecution', source.slice(start, end))(
-      ctx, { dialect: () => dialect }, dialectHelpers.dialectApplies, () => env, () => '', dialectHelpers.translateDispatch, dialectHelpers.programLanguageFor, dialectHelpers.rewriteResultPaths, dialectHelpers.isRemoteExecution)
-  })
+  await mount(ctx => mountDialect(ctx, {
+    liveSettings: { dialect: () => dialect }, platform: 'win32',
+    readConfiguredBashPath: () => '', buildTranslateEnv: () => env,
+  }))
   const run = async code => {
     const args = { description: 'Capture compatible program without executing it', code }
     const value = await executeTool(root.get('tools'), { name: 'run_code', callId: 'compat-code-' + captured.length, arguments: args, signal: new AbortController().signal })
@@ -567,10 +566,14 @@ test('runtime preview: actual run_code transport receives Unicode/EOF fixes and 
     return captured.at(-1)
   }
   const sourceOn = 'const p="/c/工作/文件#1.txt"; return [p, String.raw`/dev/null`]; // EOF'
-  assert.equal(await run(sourceOn), dialectHelpers.programPrelude(env) + 'const p="C:/工作/文件#1.txt"; return [p, String.raw`/dev/null`]; // EOF')
-  dialect = { ...dialect, codePaths: false }
+  assert.equal(await run(sourceOn), dialectHelpers.programPrelude(env) + sourceOn, 'Strict preserves program literals and only seeds the temp environment')
+  dialect = { ...dialect, programPathMode: 'legacy' }
+  assert.equal(await run(sourceOn), dialectHelpers.programPrelude(env) + 'const p="C:/工作/文件#1.txt"; return [p, String.raw`/dev/null`]; // EOF', 'Legacy explicitly retains literal rewriting')
+  dialect = { ...dialect, programPathMode: 'strict', programTemp: false }
+  assert.equal(await run(sourceOn), sourceOn, 'programTemp=false independently suppresses TEMP/TMP')
+  dialect = { ...dialect, programTemp: undefined, codePaths: false }
   assert.equal(await run(sourceOn), sourceOn)
-  dialect = { ...dialect, codePaths: true }
+  dialect = { ...dialect, codePaths: true, programPathMode: 'legacy' }
   const uncertain = "const p='/c/工作/a'; return (4+2) / 2"
   assert.equal(await run(uncertain), dialectHelpers.programPrelude(env) + uncertain)
 })

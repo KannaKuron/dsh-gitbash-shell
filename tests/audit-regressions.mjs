@@ -2,19 +2,65 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { translateDispatch, programLanguageFor } from '../src/path-dialect.js'
 import { adoptOpsBashRemoval, restoreOpsBash } from '../src/ops-adopt.js'
+import { summarizeAgents } from '../src/diagnostics.js'
+import { observeToolFace, inlineNeeds } from '../src/inline-tools.js'
+import { programRoutingFor } from '../src/tool-routing.js'
 
 const env = { tmpDir: 'C:/Temp', home: 'C:/Users/test', gitRoot: 'C:/Git' }
+test('P2-01 explicit localTools exact and prefix translate only declared nested paths', () => {
+  const args = Object.freeze({ path: '/d/docs', files: Object.freeze([Object.freeze({ path: '/d/docs/input.pdf', text: '/d/data' })]),
+    operations: Object.freeze([Object.freeze({ path: '/d/a', to: '/d/b', content: '/d/body' })]), protect: Object.freeze(['/d/keep', 'relative']),
+    pattern: '/c/search', code: 'return "/d/code"', route: '/d/route', other: Object.freeze({ path: '/d/data' }) })
+  const exec = { name: 'team_export', arguments: args }
+  for (const localTools of [['team_export'], ['team_*']]) {
+    const result = translateDispatch(exec, { localTools }, env)
+    assert.deepEqual(result, { ...args, path: 'D:/docs', files: [{ path: 'D:/docs/input.pdf', text: '/d/data' }],
+      operations: [{ path: 'D:/a', to: 'D:/b', content: '/d/body' }], protect: ['D:/keep', 'relative'] })
+    for (const value of [result.path, result.files[0].path, result.operations[0].path, result.operations[0].to, result.protect[0]]) {
+      assert.equal(win32.parse(win32.resolve('C:/base', value)).root, 'D:\\')
+    }
+    for (const binding of [{ host: { id: 'host' } }, { environment: { id: 'guest' } }, { name: 'unknown' }]) {
+      assert.equal(translateDispatch({ ...exec, ...binding }, { localTools }, env), args)
+    }
+  }
+  assert.deepEqual(translateDispatch({ ...exec, name: 'grep' }, { localTools: ['*'] }, env), { ...args, path: 'D:/docs' })
+  assert.equal(translateDispatch(exec, {}, env), args)
+})
+
+test('P2-02 diagnostics count mixed and third-party roots without inferring SDK or duplicate bash', () => {
+  for (const legacy of [true, false]) for (const name of ['run_code', 'code_run']) {
+    for (const extra of [[], ['structured_output'], ['bash'], ['win_bash'], ['fl_bash']]) {
+      const rows = [name, ...extra].map(name => ({ name }))
+      const tools = legacy ? { definitions: () => [] } : { getAll: () => rows }
+      const agent = { ctx: { get: key => key === 'tools' ? tools : undefined }, session: { requestHeader: () => ({ tools: rows }) } }
+      assert.equal(summarizeAgents(new Map([[agent, {}]])).ptc, 1, JSON.stringify(rows))
+      let inspections = 0
+      const face = observeToolFace({ get: () => ({ inspectCompositions() { inspections++; return [{ modules: [{ moduleName: '@deepseek-ai/dsh-tool-pwsh' }] }] } }) }, { getAll: () => rows }, agent)
+      assert.equal(inspections, Number(!extra.some(value => value.endsWith('bash'))))
+      assert.equal(inlineNeeds(face).needsBash, inspections === 1)
+      if (name === 'code_run') {
+        assert.equal(programRoutingFor(rows, { msys: true }, 'typescript'), '')
+        const args = { code: 'const route="/c/orders"' }
+        assert.equal(translateDispatch({ name, arguments: args }, { programPathMode: 'legacy', codePaths: true }, env, 'typescript'), args)
+      }
+    }
+  }
+  for (const [rows, count] of [[undefined, null], [[null], null], [[{ name: 'grep' }], 0]]) {
+    const agent = { ctx: { get: () => ({ getAll: () => rows }) } }
+    assert.equal(summarizeAgents(new Map([[agent, {}]])).ptc, count)
+  }
+})
 test('audit: only confirmed TypeScript programs receive JS translation; Python and unknown preserve source', () => {
   const code = 'print("/c/test.txt")'
   for (const language of ['python', undefined, 'unknown']) {
     const args = { code }
     assert.equal(translateDispatch({ name: 'run_code', arguments: args }, { codePaths: true }, env, language), args)
   }
-  const out = translateDispatch({ name: 'run_code', arguments: { code: 'return "/c/test.txt"' } }, { codePaths: true }, env, 'typescript')
+  const out = translateDispatch({ name: 'run_code', arguments: { code: 'return "/c/test.txt"' } }, { codePaths: true, programPathMode: 'legacy' }, env, 'typescript')
   assert.match(out.code, /^try\{const e=process.env/)
   assert.match(out.code, /C:\/test.txt/)
   const parent = { get: () => ({ language: 'typescript' }) }

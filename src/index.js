@@ -1,5 +1,4 @@
 import { prepareToolOwnership } from './tool-ownership.js'
-import { listedToolNames } from './tool-face.js'
 /**
  * dsh-gitbash-shell — host half (route B: the own bash tool + preset variants).
  *
@@ -27,30 +26,31 @@ import { listedToolNames } from './tool-face.js'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
 } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { PRESET_META, minimalPluginsFor, pluginsFor } from './compositions.js'
-import { loadSchemastery } from './schemastery.js'
+import { PRESET_IDS, rowBashPath, makeLiveReader, valueOf } from './row-config.js'
+import { isDelegatedAgent, dialectApplies, mountDialect } from './dialect-hooks.js'
+import { adoptSidebarShell, mountTerminalEditor, mountTerminalBundle, mountSidebar } from './terminal-integration.js'
+export { Config, PRESET_IDS, rowBashPath, makeLiveReader, valueOf } from './row-config.js'
+export { isDelegatedAgent, dialectApplies } from './dialect-hooks.js'
 import { mountInlineTools } from './inline-tools.js'
+import { createArtifactStore } from './native-storage.js'
+import { mountDiagnostics } from './diagnostics.js'
 import { debugLog, problemLog } from './log.js'
-import { adoptTerminalBundlePatch, detectTerminalBundle, detectTerminalPanelState, terminalBundleReport, terminalDialect } from './terminal-bundle.js'
+import { terminalDialect } from './terminal-bundle.js'
 import { adoptGlobalPtcPatch, globalPtcReport } from './global-ptc.js'
 import { resolveHostModule } from './bash-tool.js'
+import { rootInterface } from './tool-face.js'
 import { mountFastctx } from './fastctx-bridge.js'
 import {
   ERROR_CONTENT_TOOLS,
   GIT_MOUNTS,
-  PATH_DIALECT_DESCRIPTION,
-  PATH_DIALECT_KEY,
-  PATH_DIALECT_VALUE,
-  POSIX_DIRECTIVE_TEXT,
-  POSIX_DIRECTIVE_TEXT_STRICT,
   buildTranslateEnv,
   driveToMsys,
   msysEcho,
@@ -61,10 +61,7 @@ import {
   rewriteErrorMessage,
   rewriteFailureMessage,
   rewriteResultPaths,
-  runCodeHintFor,
-  programLanguageFor,
   scanCodeLiterals,
-  isRemoteExecution,
   translateDispatch,
   translateGlobArguments,
   translateMsysPath,
@@ -73,31 +70,6 @@ import {
 } from './path-dialect.js'
 
 export * from './path-dialect.js'
-
-/**
- * The schemastery module, resolved LAZILY: `@deepseek-ai/schemastery` is a
- * PEER — plain Node cannot resolve it from this package, only the host's own
- * resolution (the profile shared fallback) supplies it. A static peer import
- * failure makes the Loader skip the whole plugin row as non-fatal
- * (`vendor/loader/src/config/entry.ts` `_init()`: logger.error + return, no
- * fiber), so the import stays dynamic.
- *
- * WHICH copy is resolved is not left to our own resolution order: the resolver
- * picks a copy that can produce the Volatile refs the host executor reads
- * (src/schemastery.js). Both call sites share one cached answer, so the row
- * Config and the executor Config cannot disagree.
- */
-let Schema = null
-try {
-  Schema = (await loadSchemastery()).z ?? null
-} catch (error) {
-  Schema = null
-  problemLog(
-    '[gitbash-shell] @deepseek-ai/schemastery is not resolvable here; the row Config surface is absent'
-    + ' (the preset registration and the client half do not depend on it): '
-    + (error && error.message || String(error)),
-  )
-}
 
 /** Plugin identity for cordis.yml rows. */
 export const name = 'dsh-gitbash-shell'
@@ -108,9 +80,6 @@ export const inject = ['agentPresets']
 const TAG = '[gitbash-shell]'
 const MANAGED_BY = 'dsh-gitbash-shell'
 const MARKER_FILE = '.plugin-managed.json'
-
-/** Default preset ids this plugin materializes, in roster order (configurable). */
-export const PRESET_IDS = ['standard-gitbash', 'minimal-gitbash', 'code-gitbash', 'cordis-gitbash']
 
 /**
  * Variant preset id -> the OFFICIAL successor id, for the deployment-default
@@ -160,51 +129,6 @@ export function peerFact(capability, field) {
 }
 
 /**
- * Is this agent a DELEGATED one — a subagent, a team member, or a nested child
- * of either? The canonical in-tree signal is the session header pair dsh's own
- * workspace-changes plugin uses
- * (`packages/deliverables/workspace-changes/src/index.ts:59-60`), stamped when
- * the subagent driver creates a child
- * (`packages/subagent/subagent/src/child-agent.ts:139-155`):
- * `origin === 'subagent'` or a non-zero `delegationDepth`.
- *
- * Unknown shapes read as NOT delegated: applying the dialect is the helpful
- * direction, and a diagnostic assembly without an agent must keep it.
- * @param {object|undefined} agent - the assembling/executing agent, when known.
- * @returns {boolean} true only when the agent is provably delegated.
- */
-export function isDelegatedAgent(agent) {
-  try {
-    const header = agent && agent.session ? agent.session.header : undefined
-    if (header === null || typeof header !== 'object') return false
-    if (header.origin === 'subagent') return true
-    return typeof header.delegationDepth === 'number' && header.delegationDepth > 0
-  } catch {
-    return false
-  }
-}
-
-/**
- * Does the Git Bash dialect apply to THIS agent (v0.27.0)? The row switch
- * `subagentDialect` (default ON) decides whether delegated agents — subagents,
- * team members, nested children — participate in the dialect at all; the main
- * agent always does. A closed function so every consumer (prompt assembly,
- * dispatch translation, result echo, failure text, the shell-env fact) answers
- * the same way.
- *
- * Note the honest bound: dsh has exactly ONE shell provider per process, so
- * the executor binary stays Git Bash for every agent; this gate governs the
- * dialect/translation layers that this plugin owns.
- * @param {object} dialect - the live dialect switches.
- * @param {object|undefined} agent - the agent that owns this assembly/execution.
- * @returns {boolean} true when the dialect applies to this agent.
- */
-export function dialectApplies(dialect, agent) {
-  if (!dialect || dialect.subagentDialect !== false) return true
-  return !isDelegatedAgent(agent)
-}
-
-/**
  * The roster this plugin serves: the configured list, minus the variant a peer
  * already covers. Two independent facts must BOTH hold before anything is
  * dropped — the user's `suppressPeerCordis` switch (row Config, default OFF)
@@ -233,7 +157,6 @@ import {
   DEFAULT_GIT_BASH, GIT_BASH_DOWNLOAD_URL, bashResolutionReport,
   effectiveConfiguredBashPath, executorConfiguredBashPath, resolveGitBashCached,
 } from './bash-path.js'
-import { adoptTerminalShell, terminalAdoptReport } from './terminal-shell.js'
 import {
   adoptOpsBashRemoval,
   opsAdoptReport,
@@ -351,359 +274,6 @@ export function installRegisterShim(reg) {
   } catch {
     return { installed: false, restore }
   }
-}
-
-// ── unified path dialect: settings namespace + gate (v0.9.0) ───────────────
-//
-// The dialect (directive + translation wrapper) is OFF by default and gated
-// by the posixPaths boolean on this plugin's row Config (volatile, read live
-// per dispatch), flipped from the plugin's settings card (src/client.js). The
-// directive's text closure returns '' while off — empty context contributions
-// are dropped at assembly, so a disabled dialect adds zero prompt noise; the
-// wrapper reads the same value per dispatch and passes calls through.
-
-/**
- * Row Config = this plugin's live settings surface (values persist under the
- * row id 'gitbash-shell'). Every editable field is volatile, so a change lands
- * on the next read without a remount. Absent (undefined) when schemastery is
- * unresolvable: cordis then passes the row config through unvalidated instead
- * of the whole row disappearing.
- */
-export const Config = Schema === null ? undefined : Schema.object({
-  // Row-level knob predating the Config surface (invariant 6): which preset
-  // variants to serve. Ordinary config — an edit remounts the plugin, which
-  // is the right weight for a list that changes the roster.
-  presets: Schema.array(Schema.string()).default(PRESET_IDS),
-  posixPaths: Schema.boolean().default(true).volatile(),
-  virtualMounts: Schema.boolean().default(true).volatile(),
-  globSplit: Schema.boolean().default(true).volatile(),
-  errorDialect: Schema.boolean().default(true).volatile(),
-  codePaths: Schema.boolean().default(true).volatile(),
-  /**
-   * Whether DELEGATED agents (subagents, team members, nested children) also
-   * use the Git Bash dialect (v0.27.0). Default ON — the historical behavior;
-   * OFF keeps the dialect to the main agent, so a delegated request carries the
-   * official shell semantics (no prompt rewrite, no path-argument translation,
-   * no echo rewrite, no DSH_PATH_DIALECT fact). The executor itself is one
-   * per-process provider, so Git Bash stays the binary either way.
-   */
-  subagentDialect: Schema.boolean().default(true).volatile(),
-  gitAutocrlf: Schema.boolean().default(true).volatile(),
-  bashPath: Schema.string().default('').volatile(),
-  /**
-   * Bash init script (issue #37, v0.45.0): path of a file every `bash -c`
-   * must source before running the command. Implemented as `BASH_ENV`, the
-   * shell's OWN hook for non-interactive shells — `bash -c` sources it once,
-   * with none of `-l`'s side effects (no `cd $HOME`, no PATH reordering, no
-   * profile output in stdout). The reported case is fnm/nvm-style node
-   * managers: `eval "$(fnm env)"` in that file makes node/npm visible to every
-   * tool call. Empty (default) = BASH_ENV is never set, behavior unchanged.
-   * `~` expands to the home directory; the path must exist (a missing file is
-   * silently ignored by bash, so a typo looks like "not set").
-   */
-  initScript: Schema.string().default('').volatile(),
-  adoptSidebar: Schema.boolean().default(true).volatile(),
-  /**
-   * Whether the OFFICIAL sidebar terminal ("new terminal") is switched to the
-   * resolved Git Bash (v0.29.0, task-25). Default ON — the user asked for
-   * exactly this ("自动检测 … 帮忙补上一个 gitbash 可以用"). On Windows without
-   * this, dsh resolves the terminal shell from the environment, which on a
-   * machine whose PATH `bash` is the WSL launcher means the new terminal starts
-   * Ubuntu, not Git Bash. Only ever writes when the terminal has NO shell of
-   * its own: an explicit choice is never overwritten.
-   */
-  autoTerminalShell: Schema.boolean().default(true).volatile(),
-  /**
-   * Dedupe switch against dsh-ptc-cordis-preset (their issue #7, v0.25.0):
-   * ON while that plugin is installed AND materializing its `PTC 创造模式`
-   * against Git Bash drops OUR `创造模式 · Git Bash` from the roster, because
-   * the two describe the same mode. Default OFF — the historical four-variant
-   * roster is unchanged until asked for. The same state is rendered on their
-   * settings card too (their card binds this row through configForms), so
-   * changing it on either side changes it here.
-   */
-  suppressPeerCordis: Schema.boolean().default(false).volatile(),
-  /**
-   * Serve the four `* · Git Bash` VARIANT presets (v0.34.x behaviour) instead
-   * of relying on the inline tool patch (v0.35.0). Default OFF for every user
-   * — new and existing — per the owner's explicit call: the official presets
-   * carry Git Bash through the per-agent tool patch, the roster stays the
-   * official four, and the variants remain one switch away for anyone who
-   * wants the duplicated roster back. OFF also stops the reconcile from
-   * registering variants; a session pinned to a variant id must re-select an
-   * official preset (the roster flip is announced in the CHANGELOG).
-   */
-  variantPresets: Schema.boolean().default(false).volatile(),
-  /**
-   * Extra tools whose path arguments are consumed ON THIS MACHINE (issue
-   * #48), in addition to the built-in official file/shell tools and the
-   * ops_ and gb_ bridges. Everything else — WSL, SSH, container and unknown
-   * third-party tools — receives its arguments UNCHANGED, because a Linux
-   * guest needs /home/x as /home/x, not C:/Program Files/Git/home/x.
-   * Accepts exact names and prefix* wildcards (e.g. my_tool or my_*).
-   */
-  localTools: Schema.array(Schema.string()).default([]).volatile(),
-  /**
-   * Show the host `pwsh` tool to agents (v0.39.0 semantics; default OFF).
-   * Route B keeps the official pwsh executor in place, so the tool is REAL
-   * PowerShell (7 first per the official resolver) — showing it is a pure
-   * product choice. OFF (default) hides it per agent: the host stays
-   * bash-first. The retired v0.37 `pwsh7` side-channel is gone; this switch
-   * now controls the real thing.
-   */
-  pwshTool: Schema.boolean().default(false).volatile(),
-  // Maintainer PR #26 decision: one live opt-out for refusal and companions.
-  experimentalNative: Schema.boolean().default(true).volatile(),
-  /**
-   * Issue #45: hide ONLY `gitbash_to_native_path`. The total switch above still
-   * owns `gitbash_native` and the fail-closed refusal; turning this OFF keeps
-   * both. Default ON preserves the v0.52.0 tool face for existing users.
-   */
-  pathTool: Schema.boolean().default(true).volatile(),
-  /**
-   * Publish the FastCtx file tools (`gb_*`) through the local MCP bridge.
-   * Default OFF (dsh-ops 0.3.0 supersedes it); Windows-only payload, and it
-   * stands down entirely when dsh-ops is present.
-   */
-  fastctxTools: Schema.boolean().default(false).volatile(),
-  /**
-   * Run supported agents through the GLOBAL PTC run_code SDK instead of a
-   * native per-tool face (default OFF).
-   *
-   * The root executor is a profile-patch decision read at boot, so this is a
-   * patch write and not a live toggle: the switch's intent is persisted now,
-   * while the patch rows are adopted at the next start (and lifted by the
-   * next start after OFF, or by disposal when this plugin is disabled or
-   * uninstalled). The field is VOLATILE because the host settings seam
-   * refuses to persist a non-volatile Config field ("Config field … is not
-   * volatile") — a non-volatile switch could never be turned on from the
-   * settings card. Volatile here means writable, not live: apply() still
-   * reads the value once and writes the patch for the next boot.
-   *
-   * OFF never adopts new rows; OFF/disable/uninstall lifts only receipted
-   * rows whose data AND comments are still exactly what this switch wrote.
-   *
-   * What it writes (see src/global-ptc.js): `tool-registry-native` off and
-   * `tool-registry-ptc` on. preset-minimal is deliberately NOT restated: its
-   * complete persona erases the SDK, so minimal is outside this switch's
-   * supported presets and needs a deployment-owned preset override instead.
-   */
-  globalPtcSdk: Schema.boolean().default(false).volatile(),
-})
-
-/** Read one Config value: a Volatile ref, or a plain value from a test. */
-export function valueOf(value) {
-  return value && typeof value.get === 'function' ? value.get() : value
-}
-
-/**
- * This row's OWN live `bashPath` (issue #13): apply()'s `config` parameter IS
- * the `gitbash-shell` row's resolved Config, so reading it here replaces the
- * settings-service detour (`settingsBashPath`) that could read '' at apply
- * time on hosts where the service is describe()/update()-only or not injected
- * yet. Volatile refs mean a settings edit lands on the next read, no listener.
- * @param {object|undefined} config - apply()'s resolved Config (may be absent).
- * @returns {string} the row's `bashPath`, '' when unset or unreadable.
- */
-export function rowBashPath(config) {
-  try {
-    const value = config && typeof config === 'object' ? valueOf(config.bashPath) : undefined
-    return typeof value === 'string' ? value.trim() : ''
-  } catch {
-    return ''
-  }
-}
-
-/**
- * Live settings reader for everything wired inside apply(): it reads this
- * plugin's own Config refs (no listener needed — every consumer here already
- * re-reads per dispatch/assembly).
- * @param {object} ctx - the plugin's mounting context (kept for the call shape).
- * @param {object|undefined} config - apply()'s resolved Config.
- * @returns {{ dialect: () => object, posix: () => boolean, adoptSidebar: () => boolean, suppressPeerCordis: () => boolean }}
- */
-function makeLiveReader(ctx, config) {
-  const hasConfig = !!(config && typeof config === 'object')
-  const dialect = () => {
-    if (!hasConfig) {
-      // No row Config (schemastery unresolvable): everything off except the
-      // opt-out booleans.
-      return {
-        posixPaths: false, virtualMounts: false, globSplit: false, errorDialect: false,
-        codePaths: false, gitAutocrlf: false, bashPath: '', subagentDialect: true, autoTerminalShell: true,
-        localTools: [],
-      }
-    }
-    const bash = valueOf(config.bashPath)
-    const localTools = valueOf(config.localTools)
-    return {
-      posixPaths: valueOf(config.posixPaths) === true,
-      virtualMounts: valueOf(config.virtualMounts) === true,
-      globSplit: valueOf(config.globSplit) === true,
-      errorDialect: valueOf(config.errorDialect) === true,
-      codePaths: valueOf(config.codePaths) === true,
-      gitAutocrlf: valueOf(config.gitAutocrlf) === true,
-      // Default ON: delegated agents keep the dialect unless the user opts out.
-      subagentDialect: valueOf(config.subagentDialect) !== false,
-      bashPath: typeof bash === 'string' ? bash : '',
-      localTools: Array.isArray(localTools) ? localTools.filter((name) => typeof name === 'string') : [],
-      adoptSidebar: valueOf(config.adoptSidebar) !== false,
-      // Default ON (v0.29.0): the official terminal is ours unless opted out.
-      autoTerminalShell: valueOf(config.autoTerminalShell) !== false,
-      // Default OFF (v0.35.0): the official presets carry Git Bash through the
-      // inline tool patch; the variant roster is opt-in.
-      variantPresets: valueOf(config.variantPresets) === true,
-      // Default OFF (v0.39.0): route B keeps the real pwsh tool hidden unless
-      // the user explicitly shows it.
-      pwshTool: valueOf(config.pwshTool) === true,
-      // Default OFF (v0.39.4, dsh-ops 0.3.0): FastCtx is dead upstream and dsh-ops ships stronger native ops_* file tools; an explicit true re-enables the bridge. It still stands down when dsh-ops is present.
-      fastctxTools: valueOf(config.fastctxTools) === true,
-      // Default OFF: the root executor keeps its official native shape until
-      // the profile patch says otherwise (see src/global-ptc.js).
-      globalPtcSdk: valueOf(config.globalPtcSdk) === true,
-    }
-  }
-  return {
-    dialect,
-    posix: () => dialect().posixPaths === true,
-    adoptSidebar: () => dialect().adoptSidebar !== false,
-    autoTerminalShell: () => dialect().autoTerminalShell !== false,
-    variantPresets: () => (hasConfig ? valueOf(config.variantPresets) === true : false),
-    pwshTool: () => (hasConfig ? valueOf(config.pwshTool) === true : false),
-    experimentalNative: () => (hasConfig ? valueOf(config.experimentalNative) !== false : true),
-    // Issue #45: independent default-ON gate for gitbash_to_native_path only.
-    pathTool: () => (hasConfig ? valueOf(config.pathTool) !== false : true),
-    fastctxTools: () => (hasConfig ? valueOf(config.fastctxTools) === true : false),
-    // Default OFF: only an explicit true asks for deduplication.
-    suppressPeerCordis: () => (hasConfig ? valueOf(config.suppressPeerCordis) === true : false),
-  }
-}
-
-// ── dsh-better-sidebar shell cooperation ───────────────────────────────────
-//
-// dsh-better-sidebar (v0.15.2+) resolves its terminal shell PER OPEN: a
-// settings-page `terminalShell` value wins over the yaml/plugin default
-// (their own words: "values here win for terminals opened afterwards").
-// So this plugin adopts that official runtime seam — zero upstream change,
-// no restart needed — and points the sidebar's UI terminal tabs AND the
-// model-facing terminal_* tools at Git Bash on Windows. The plugin TAKES
-// OVER the pref unconditionally while installed (a value set elsewhere is
-// overwritten at every boot — that is the contract); the previous value is
-// captured and restored on disposal (reload/update/uninstall), so removing
-// this plugin returns the sidebar to what it was before.
-
-// The settings namespace is the row id in dsh-better-sidebar's own bundle
-// patch (`- id: better-sidebar`; verified against the published 0.25.0
-// tarball) — NOT the npm package name. Using the package name made
-// settings.describe() never match and every takeover silently no-op with one
-// "unavailable" log line (issue #25, Bug 3).
-const SIDEBAR_NS = 'better-sidebar'
-const SIDEBAR_TRIES = 12
-const SIDEBAR_RETRY_MS = 1500
-
-/**
- * Reconcile the better-sidebar `terminalShell` takeover with the adoptSidebar
- * setting (v0.15.0, default ON). ON writes our bashPath (remembering what was
- * there before); OFF restores that previous value — but only while the current
- * value is still ours, so a user's manual choice is never clobbered. The
- * polling keeps the original ready-wait behavior: at boot the settings
- * service may not be provided yet when this row's apply runs. Never throws.
- *
- * `readAdopt` is apply()'s live gate getter (`() => liveSettings.
- * adoptSidebar()`), passed in because this module-level helper cannot see
- * that scope-local reader itself (v0.24.2 regression fix — referencing
- * `liveSettings` here threw `ReferenceError: liveSettings is not defined`
- * from `run()` and aborted the whole plugin mount).
- */
-function adoptSidebarShell(ctx, bashPath, readAdopt) {
-  let adopted = false
-  let previous = ''
-  let tried = 0
-  let timer = null
-  let closed = false
-  let serial = Promise.resolve()
-  /* better-sidebar 0.32 dropped `terminalShell` from its row Config; its
-     terminal now takes the shell from the terminal service's browser-local
-     preference. Writing the retired field makes the loader reject the update
-     ("Config field terminalShell is not volatile") on every boot. Probe the
-     live schema first: no field means there is nothing to adopt host-side, so
-     the client half owns the new channel and this helper stays silent. */
-  const legacySidebarShellSupported = () => {
-    const settings = ctx.get('settings')
-    if (!settings || typeof settings.describe !== 'function') return null
-    try {
-      const entry = settings.describe().find((row) => row && row.ns === SIDEBAR_NS)
-      if (!entry) return false
-      const fields = entry.schema && entry.schema.dict
-      if (fields && typeof fields === 'object') return Object.prototype.hasOwnProperty.call(fields, 'terminalShell')
-      return !!entry.value && typeof entry.value === 'object' && Object.prototype.hasOwnProperty.call(entry.value, 'terminalShell')
-    } catch { return null }
-  }
-  const readShell = () => {
-    const settings = ctx.get('settings')
-    if (!settings || typeof settings.update !== 'function') return null
-    try {
-      if (typeof settings.describe !== 'function') return null
-      const entry = settings.describe().find((row) => row && row.ns === SIDEBAR_NS)
-      const value = entry?.value
-      return value && typeof value.terminalShell === 'string' ? value.terminalShell : ''
-    } catch { return null }
-  }
-  const restore = async () => {
-    if (!adopted) return
-    const now = readShell()
-    if (now === null) return
-    // The user may have selected another shell since our takeover.
-    if (now === bashPath) {
-      await ctx.get('settings').update(SIDEBAR_NS, { terminalShell: previous })
-      debugLog(TAG + " better-sidebar shell restored ('" + previous + "')")
-    }
-    adopted = false
-  }
-  const reconcileSidebar = async (desired) => {
-    const current = readShell()
-    if (current === null) return false
-    if (!desired) { await restore(); return true }
-    if (adopted || current === bashPath) return true
-    previous = current
-    await ctx.get('settings').update(SIDEBAR_NS, { terminalShell: bashPath })
-    adopted = true
-    debugLog(TAG + ' dsh-better-sidebar terminal shell -> Git Bash (' + bashPath + ')')
-    return true
-  }
-  const run = () => {
-    if (closed) return serial
-    if (legacySidebarShellSupported() === false) {
-      if (readAdopt() === true) debugLog(TAG + ' better-sidebar has no terminalShell field (0.32+); the terminal service preference is used instead')
-      return serial
-    }
-    if (timer) { clearTimeout(timer); timer = null }
-    serial = serial.then(async () => {
-      if (closed) return
-      tried += 1
-      const ok = await reconcileSidebar(readAdopt())
-      if (ok || closed) return
-      if (tried < SIDEBAR_TRIES) timer = setTimeout(run, SIDEBAR_RETRY_MS)
-      else problemLog(TAG + ' better-sidebar shell adoption skipped: settings unavailable')
-    }).catch((error) => {
-      problemLog(TAG + ' better-sidebar shell adoption unavailable: ' + (error?.message ?? error))
-    })
-    return serial
-  }
-  try {
-    ctx.on('loader/volatile-update', (paths) => {
-      if (!Array.isArray(paths) || !paths.some((path) => Array.isArray(path) && path[0] === 'adoptSidebar')) return
-      tried = 0
-      void run()
-    })
-  } catch { /* a diagnostic context may have no event service */ }
-  ctx.effect(() => async () => {
-    closed = true
-    if (timer) clearTimeout(timer)
-    await serial
-    await restore()
-  }, 'dsh-gitbash-shell: sidebar shell revert')
-  return run()
 }
 
 // ── plugin ──────────────────────────────────────────────────────────────────
@@ -1098,6 +668,8 @@ export async function apply(ctx, config = {}) {
   // its getters share the same reader (v0.40.3 pwshToolEnabled) — the
   // capability must answer with the exact value the masking layer sees.
   const liveSettings = makeLiveReader(ctx, config)
+  const artifactStore = createArtifactStore(liveSettings.nativeStorage)
+  let readAgents
 
   // ── cooperation capability ────────────────────────────────────────────────
   // Publish whether the Git Bash shell stack is active on this host so peer
@@ -1158,299 +730,7 @@ export async function apply(ctx, config = {}) {
   const disposeGitBash = ctx.provide('gitBash', gitBashCapability)
   ctx.effect(() => disposeGitBash, 'dsh-gitbash-shell: gitBash capability')
 
-  // ── official shell-env fact: DSH_PATH_DIALECT (Windows only, gated; v0.11.0) ──
-  // dsh-shell-env owns the model-visible $DSH_* facts (host-plane service;
-  // the web composition injects it and publishes DSH_WEB_URL beside the
-  // built-ins), and the bash tool's schema points the model straight at them
-  // ("inspect them when needed"). While posixPaths is on, every shell call
-  // therefore also carries a runtime-verifiable dialect declaration: the
-  // prompt rewrite states the dialect once at the source, the environment
-  // answers on demand. The resolver reads the live switch per execution, so
-  // toggling the setting empties the variable without re-registration; the
-  // disposer rides the plugin fiber. ctx.inject keeps the wiring independent
-  // of row activation order and a silent no-op where the registry is absent.
-  if (process.platform === 'win32') {
-    try {
-      ctx.inject(['shellEnv'], (envCtx) => {
-        try {
-          const shellEnv = envCtx && envCtx.shellEnv
-          if (!shellEnv || typeof shellEnv.register !== 'function') return
-          const unregister = shellEnv.register({
-            name: 'gitbash-shell',
-            // The registry accepts DSH_* FACTS ONLY (a non-DSH key makes the
-            // whole contribution throw — learned in v0.21.0, see CHANGELOG):
-            // git line endings and anything else non-DSH_* ride the executor's
-            // own env layer (src/shell.js), not this registry.
-            variables: { [PATH_DIALECT_KEY]: { description: PATH_DIALECT_DESCRIPTION } },
-            resolve(execution) {
-              try {
-                const dialect = liveSettings.dialect()
-                if (dialect.posixPaths !== true) return {}
-                // The environment fact is per execution, so a delegated agent
-                // the user excluded sees no DSH_PATH_DIALECT at all.
-                if (!dialectApplies(dialect, execution && execution.agent)) return {}
-                return { [PATH_DIALECT_KEY]: PATH_DIALECT_VALUE }
-              } catch {
-                return {}
-              }
-            },
-          })
-          envCtx.effect(() => unregister, 'dsh-gitbash-shell: shellEnv path-dialect fact')
-          debugLog(`${TAG} shellEnv fact registered: ${PATH_DIALECT_KEY} (gated by the posixPaths setting)`)
-        } catch (error) {
-          problemLog(`${TAG} shellEnv fact registration failed: ${error?.message ?? error}`)
-        }
-      })
-    } catch (error) {
-      problemLog(`${TAG} shellEnv wiring failed: ${error?.message ?? error}`)
-    }
-  }
-
-  // ── prompt-assembly path dialect (Windows only, gated; v0.10.0) ────────
-  // While posixPaths is on, EVERY Windows absolute path the model would
-  // see — section text, context text, and prompt variables — is rewritten
-  // IN PLACE to the MSYS drive-root form. Nothing is added or removed: the
-  // official prompt keeps its exact shape and only the path examples
-  // change dialect, so the model meets a /c/ world at the source instead
-  // of being asked to translate Windows forms it sees. Our own directive
-  // context is skipped (self-reference), and tool schemas stay untouched
-  // (they carry no drive-letter examples today, and blind string rewriting
-  // could corrupt pattern/default fields).
-  if (process.platform === 'win32') {
-    try {
-      ctx.on('system-prompt/assemble', (assembly, assembleContext, next) => {
-        try {
-          /* v0.27.0: the main agent always participates; a DELEGATED agent
-             (subagent / team member / nested child) only while the
-             `subagentDialect` switch is on. Turning it off leaves the official
-             prompt text untouched for those agents — no source replacement and
-             no run_code hint — so they meet the shell they were composed for. */
-          const dialect = liveSettings.dialect()
-          const applies = dialectApplies(dialect, assembleContext && assembleContext.agent)
-          // This event carries prompt PRESENTATION only; tool declarations are
-          // provider-owned. Read the step's admitted set back from the tools
-          // service with the same toolSet the agent loop resolved, so
-          // conditional tools are judged exactly as execution will judge them.
-          const offeredTools = (() => {
-            try {
-              const registry = ctx.get('tools')
-              // alpha.3 removed the private selectExecutor/definitions projection;
-              // getAll(scope) is the public root view on 0.2.3-alpha.4 and
-              // 0.3.0-rc.1 (native: every visible tool, PTC: run_code), while
-              // 0.2.2-rc.5 answers through definitions(scope). One observer.
-              const scope = assembleContext?.scope ?? assembleContext?.agent
-              if (assembleContext?.toolStep?.agent === scope && scope && Array.isArray(assembleContext?.toolStep?.declarations)) {
-                return assembleContext.toolStep.declarations
-              }
-              if (typeof registry?.getAll !== 'function' && assembly?.sections?.some(section => section.name === 'tools:sdk' && section.text)) {
-                return [{ name: 'run_code' }]
-              }
-              return (listedToolNames(registry, scope) ?? []).map(name => ({ name }))
-            } catch {
-              return []
-            }
-          })()
-          // Routing is emitted by the owned Bash definition and prompt section;
-          // this hook transforms only prompt text and the language-specific hint.
-          if (applies && dialect.posixPaths === true && assembly && typeof assembly === 'object') {
-            for (const section of Array.isArray(assembly.sections) ? assembly.sections : []) {
-              if (section && typeof section.text === 'string') section.text = windowsToMsys(section.text)
-            }
-            for (const assembled of Array.isArray(assembly.contexts) ? assembly.contexts : []) {
-              if (!assembled || assembled.name === 'gitbash-shell:posix-paths') continue
-              if (typeof assembled.text === 'string') assembled.text = windowsToMsys(assembled.text)
-            }
-            const variables = assembly.variables
-            if (variables && typeof variables === 'object') {
-              for (const key of Object.keys(variables)) {
-                if (typeof variables[key] === 'string') variables[key] = windowsToMsys(variables[key])
-              }
-            }
-            // v0.20.1: the run_code sentence rides the SAME context entry, but
-            // only when this assembly actually offers the tool (see
-            // runCodeHintFor) — every other mode stays quiet.
-            const hint = runCodeHintFor(offeredTools, dialect.codePaths === true, programLanguageFor(ctx, assembleContext?.agent))
-            if (hint !== '') {
-              for (const assembled of Array.isArray(assembly.contexts) ? assembly.contexts : []) {
-                if (assembled && assembled.name === 'gitbash-shell:posix-paths' && typeof assembled.text === 'string') {
-                  assembled.text += hint
-                }
-              }
-            }
-          }
-        } catch { /* never block assembly */ }
-        return next()
-      })
-      debugLog(TAG + ' prompt-assembly path dialect active (gated by the posixPaths setting)')
-    } catch (error) {
-      problemLog(TAG + ' system-prompt/assemble wiring failed: ' + (error?.message ?? error))
-    }
-  }
-
-  // ── MSYS path translation on every tool dispatch (Windows only) ─────────
-  // Covers every preset and mode: the wrapper sits on the global
-  // tools/execute waterfall, through which model-direct calls, PTC run_code
-  // sub-dispatches, and dynamic-tool calls all pass. It carries BOTH dialect
-  // faces of one call — the path-bearing ARGUMENTS on the way in, and the
-  // path-bearing RESULT metadata on the way out.
-  //
-  // The result face rides HERE, not tools/post-execute (v0.23.0, issue #2).
-  // The registry rejects a post-execute decision that replaces `value` while
-  // any listener on that waterfall replaced `content` —
-  // "tools/post-execute accept decision cannot replace both value and content",
-  // raised after the waterfall settles and outside every listener try/catch,
-  // so the call ended as an isError and the model lost the result. An
-  // around-dispatch wrapper may author the result instead: the registry re-runs
-  // the owning output contract on what we return (normalizeDispatchResult ->
-  // createSuccessResult -> render), so the content the model reads is rendered
-  // FROM the dialect value handed back, and this plugin never projects a
-  // `value` on a decision at all — the collision cannot happen. An unchanged
-  // value returns the ORIGINAL result object, so the registry re-renders
-  // nothing. Only a SUCCESSFUL result is touched; failures keep their value
-  // (and their dialect rides the post-execute listener below).
-  if (process.platform === 'win32') {
-    try {
-      ctx.on('tools/execute', (exec, next) => {
-        if (isRemoteExecution(exec)) return next()
-        let echo = false
-        let echoEnv = null
-        try {
-          // Read the LIVE row Config (v0.25.1, issue #8). A snapshot taken at
-          // apply() time can still carry defaults before volatile updates land,
-          // so this wrapper translated NOTHING while the directive and the
-          // shell env kept working: `/c/...` reached the file tools untranslated,
-          // `~` was never expanded, `glob.path` and `bash.workdir` went through
-          // raw, and an in-workspace `/c/...` write fell outside the sandbox.
-          // One stale read site, five symptoms.
-          const dialect = liveSettings.dialect()
-          // v0.27.0: a delegated agent the user excluded keeps the official
-          // semantics for BOTH faces of its calls — arguments go through
-          // untouched and the result metadata is not echoed back in MSYS form.
-          if (dialect.posixPaths && dialectApplies(dialect, exec && exec.agent)) {
-            echo = true
-            const env = dialect.virtualMounts ? buildTranslateEnv(readConfiguredBashPath()) : null
-            echoEnv = env
-            if (exec && exec.arguments && typeof exec.arguments === 'object') {
-              const translated = translateDispatch(exec, dialect, env, programLanguageFor(ctx, exec?.agent))
-              if (translated !== exec.arguments) exec.arguments = translated
-            }
-          }
-        } catch { /* never block a call on translation */ }
-        if (!echo) return next()
-        return next().then((result) => {
-          try {
-            if (!result || typeof result !== 'object' || result.isError !== false) return result
-            if (!result.value || typeof result.value !== 'object') return result
-            const value = rewriteResultPaths(exec && exec.name, result.value, echoEnv)
-            return value === result.value ? result : { ...result, value }
-          } catch { return result }
-        })
-      })
-      debugLog(TAG + ' MSYS path translation active on tool dispatch (arguments and result metadata)')
-    } catch (error) {
-      problemLog(TAG + ' tools/execute wiring failed: ' + (error?.message ?? error))
-    }
-  }
-
-  // ── failure dialect on tools/post-execute (Windows only, gated; v0.17.1) ─
-  // A FAILURE has two faces: `content` (the text the model reads on the failed
-  // call, and what the UI card shows) and `error.message` (what the PTC bridge
-  // hands a running program as its caught ToolCallError, while the durable
-  // record keeps the structured identity). Rewriting only the content left a
-  // program that printed a caught error holding the Windows form while every
-  // other face said MSYS (v0.22.0).
-  //
-  // This listener projects CONTENT ONLY, and that is deliberate (v0.23.0,
-  // issue #2): a decision carrying both `content` and `value` makes the
-  // registry throw, and a replacement value is illegal on a failed result
-  // anyway. The SUCCESS face therefore lives on the tools/execute wrapper
-  // above, and this listener can never collide with any other plugin.
-  //
-  // error.message is rewritten IN PLACE on the result the waterfall was handed:
-  // the registry keeps `result.error` by reference until the final
-  // materialization, so this write reaches the PTC bridge and the record.
-  // A post-execute `block` decision would rebuild the error as a bare message
-  // and drop its structured identity — never do that.
-  if (process.platform === 'win32') {
-    try {
-      ctx.on('tools/post-execute', (exec, result, next) => {
-        if (isRemoteExecution(exec)) return next()
-        let contentPatch
-        try {
-          const dialect = liveSettings.dialect()
-          // Same agent gate as the dispatch wrapper: one call, one dialect.
-          // RETURN the downstream promise: a waterfall listener that swallows
-          // it would hand the caller `undefined` instead of the decision.
-          if (!dialectApplies(dialect, exec && exec.agent)) return next()
-          if (dialect.posixPaths && dialect.errorDialect && exec && result && typeof result === 'object'
-            && result.isError === true && Array.isArray(result.content)) {
-            const env = dialect.virtualMounts ? buildTranslateEnv(readConfiguredBashPath()) : null
-            if (exec.name === 'run_code') {
-              // paths only — the /dev/null hint is for file tools
-              const content = rewriteErrorContent(result.content, { nulHint: false, env })
-              if (content !== result.content) contentPatch = content
-              rewriteFailureMessage(result, env)
-            } else if (ERROR_CONTENT_TOOLS.has(exec.name)) {
-              const content = rewriteErrorContent(result.content, { env })
-              if (content !== result.content) contentPatch = content
-              rewriteFailureMessage(result, env)
-            }
-          }
-        } catch { /* never block a result */ }
-        const chain = next()
-        if (contentPatch === undefined) return chain
-        return chain.then((decision) => {
-          try {
-            if (decision && decision.kind === 'accept') return { ...decision, content: contentPatch }
-          } catch { /* keep the downstream decision */ }
-          return decision
-        })
-      })
-      debugLog(TAG + ' failure dialect active on tools/post-execute (content + error.message)')
-    } catch (error) {
-      problemLog(TAG + ' tools/post-execute wiring failed: ' + (error?.message ?? error))
-    }
-  }
-
-  // ── Unified POSIX path directive (Windows Git Bash, EVERY session) ─────
-  // ONE path style for every tool: MSYS drive roots (/c/Users/...). Bash
-  // digests them natively; the file tools receive the drive-letter form
-  // through the translation wrapper above, so the model never has to switch
-  // dialects. The directive also pins the rewrite rules that neutralize the
-  // Windows-form facts the harness injects elsewhere (backslash cwd strings,
-  // tool results printing drive-letter paths). Same channel as dsh-agent-lang;
-  // order 126 sits after the official CONTEXT_ORDERS 110/115/120 and beside
-  // the 125 free slot. Non-Windows mounts inject nothing.
-  if (process.platform === 'win32') {
-    try {
-      ctx.inject(['systemPrompt'], (pctx) => {
-        try {
-          pctx.effect(() => pctx.systemPrompt.context({
-            name: 'gitbash-shell:posix-paths',
-            order: 126,
-            text: (assembleContext) => {
-              try {
-                const dialect = liveSettings.dialect()
-                if (dialect.posixPaths !== true) return ''
-                // A delegated agent whose dialect the user turned off meets the
-                // official shell semantics: no directive, the same way no
-                // translation happens for its calls.
-                if (!dialectApplies(dialect, assembleContext && assembleContext.agent)) return ''
-                return dialect.virtualMounts === false ? POSIX_DIRECTIVE_TEXT_STRICT : POSIX_DIRECTIVE_TEXT
-              } catch {
-                return ''
-              }
-            },
-          }), 'dsh-gitbash-shell: posix-path context')
-          debugLog(TAG + ' unified POSIX-path directive context active (win32, gated by the posixPaths setting)')
-        } catch (error) {
-          problemLog(TAG + ' context registration failed: ' + (error?.message ?? error))
-        }
-      })
-    } catch (error) {
-      problemLog(TAG + ' systemPrompt inject wiring failed: ' + (error?.message ?? error))
-    }
-  }
+  mountDialect(ctx, { liveSettings, readConfiguredBashPath })
 
   // ── fail-loud bash report + the client-visible status route (v0.28.0) ──
   // issue #11: the old failure mode was "every command dies with
@@ -1692,52 +972,7 @@ export async function apply(ctx, config = {}) {
     }
   }
 
-  // ── OFFICIAL sidebar terminal adoption (v0.29.0, task-25) ──────────────
-  // User report: dsh's own "new terminal" started WSL, because
-  // `terminal-controller` falls back to the execution environment's default
-  // shell and on that machine PATH's `bash` is the System32 WSL launcher.
-  // The settings service CANNOT be used here (measured: `shell` is not a
-  // volatile field, and there is no `terminal` configurable entry), so this
-  // goes through `configEditor.edit()` — the API the official settings UI
-  // persists through — and it only ever writes when the terminal has no shell
-  // of its own. See src/terminal-shell.js for the full rationale.
-  if (process.platform === 'win32') {
-    try {
-      ctx.inject(['configEditor'], (editorCtx) => {
-        // The terminal row may activate after this plugin; retry a few times
-        // (bounded) instead of silently giving up, and never spam the log.
-        let attempts = 0
-        const run = async () => {
-          attempts += 1
-          let result
-          try {
-            // LAZY re-read per attempt (issue #13): the first try may run
-            // before the loader store holds the executor row, when the
-            // resolution legitimately still reads ''.
-            const resolution = readBashResolution()
-            result = await adoptTerminalShell(editorCtx.configEditor, {
-              platform: process.platform,
-              enabled: liveSettings.autoTerminalShell(),
-              resolved: resolution.ok ? resolution.path : '',
-            })
-          } catch (error) {
-            // adoptTerminalShell reports expected conditions itself; reaching
-            // here means something unexpected — say so instead of swallowing it.
-            problemLog(`${TAG} official sidebar terminal adoption crashed: ${error?.message ?? error}`)
-            return
-          }
-          if (result.status === 'skip-row-absent' && attempts < 6) {
-            setTimeout(() => { run().catch((error) => problemLog(`${TAG} official sidebar terminal adoption retry failed: ${error?.message ?? error}`)) }, 3000)
-            return
-          }
-          debugLog(`${TAG} ${terminalAdoptReport(result)}`)
-        }
-        run().catch((error) => problemLog(`${TAG} official sidebar terminal adoption failed: ${error?.message ?? error}`))
-      })
-    } catch (error) {
-      problemLog(`${TAG} official sidebar terminal adoption wiring failed: ${error?.message ?? error}`)
-    }
-  }
+  mountTerminalEditor(ctx, liveSettings, readBashResolution)
 
   // ── dsh-ops bash removal from the agent face (dsh-ops 0.5.0) ──────────
   // ops_bash registers in each agent's OWN layer; the host restrict() only
@@ -1784,68 +1019,8 @@ export async function apply(ctx, config = {}) {
     }
   }
 
-  // ── OFFICIAL persistent-terminal bundle adoption (v0.41.0) ─────────────
-  // The experimental terminal bundle mounts its shell backends behind a
-  // bundle patch that on Windows enables the pwsh backend and disables the
-  // bash one — exactly backwards for a Git Bash house. The fix is a
-  // PROFILE-PATCH row edit (the host patch algorithm addresses group
-  // children by id, and bundle patches are read before the profile patch
-  // file) because configEditor can neither see bundle children nor write a
-  // row-level `disabled`. See src/terminal-bundle.js for the full
-  // rationale and safety rails. The terminal_* dialect sentence rides the
-  // existing routing block once terminalDialect.gitBash turns true.
-  if (process.platform === 'win32') {
-    try {
-      ctx.inject(['profileContext'], (patchCtx) => {
-        const run = async () => {
-          const patchPath = patchCtx.get('profileContext')?.patchPath
-          if (typeof patchPath !== 'string' || patchPath.trim() === '') {
-            problemLog(`${TAG} persistent terminal: no profile patch path — nothing to adopt`)
-            return
-          }
-          let mounted = false
-          let panel = 'absent'
-          try {
-            mounted = await detectTerminalBundle(ctx)
-            panel = await detectTerminalPanelState(ctx)
-          } catch (error) {
-            problemLog(`${TAG} persistent terminal: bundle detection failed: ${error?.message ?? error}`)
-            return
-          }
-          const resolution = readBashResolution()
-          const atomic = await resolveHostModule(ctx, '@deepseek-ai/dsh-atomic-write')
-          if (typeof atomic?.withFileLock !== 'function' || typeof atomic?.writeFileAtomic !== 'function') {
-            throw new Error('current host atomic profile-edit capability unavailable')
-          }
-          const update = () => adoptTerminalBundlePatch(
-            {
-              readFile: (file) => readFileSync(file, 'utf8'),
-              writeFileAtomic: (file, data) => atomic.writeFileAtomic(file, data, { mode: 0o600 }),
-              yaml: () => resolveHostModule(ctx, 'yaml'),
-            },
-            {
-              platform: process.platform,
-              enabled: liveSettings.autoTerminalShell(),
-              mounted,
-              panel,
-              resolved: resolution.ok ? resolution.path : '',
-              patchPath,
-            },
-          )
-          const result = await atomic.withFileLock(join(dirname(patchPath), 'package.json'), update)
-          // panelBash is the writer's proof that the terminal will try a bash
-          // executable first; a cleanup-only run does not imply it.
-          if (result.panelBash === true) {
-            terminalDialect.gitBash = true
-          }
-          debugLog(`${TAG} ${terminalBundleReport(result)}`)
-        }
-        run().catch((error) => problemLog(`${TAG} persistent terminal adoption failed: ${error?.message ?? error}`))
-      })
-    } catch (error) {
-      problemLog(`${TAG} persistent terminal adoption wiring failed: ${error?.message ?? error}`)
-    }
-  }
+  // OFFICIAL persistent-terminal bundle adoption
+  mountTerminalBundle(ctx, liveSettings, readBashResolution)
 
   // ── GLOBAL PTC SDK (row switch, default OFF) ───────────────────────────
   // `globalPtcSdk` asks for the root executor to be PTC for every agent that
@@ -1881,14 +1056,13 @@ export async function apply(ctx, config = {}) {
       }
       const run = async () => {
         // Both adoption and removal need to know which pair is active.
-        const tools = ptcPatchCtx.get('tools')
-        if (typeof tools?.setRoot !== 'function') {
-          if (typeof tools?.setExecutor === 'function') legacyExecutor = true
-          else {
-            const { toolRegistryPtc, toolExecutorPtc } = await probeHostExtras(ctx)
-            if (toolRegistryPtc === toolExecutorPtc) throw new Error('unknown PTC host generation, keeping the profile unchanged')
-            legacyExecutor = toolExecutorPtc
-          }
+        const api = rootInterface(ptcPatchCtx.get('tools'))
+        if (api === undefined) {
+          const { toolRegistryPtc, toolExecutorPtc } = await probeHostExtras(ctx)
+          if (toolRegistryPtc === toolExecutorPtc) throw new Error('unknown PTC host generation, keeping the profile unchanged')
+          legacyExecutor = toolExecutorPtc
+        } else {
+          legacyExecutor = api === 'executor'
         }
         patchPath = ptcPatchCtx.get('profileContext')?.patchPath
         if (typeof patchPath !== 'string' || patchPath.trim() === '') {
@@ -1920,24 +1094,7 @@ export async function apply(ctx, config = {}) {
     problemLog(`${TAG} global PTC SDK wiring failed: ${error?.message ?? error}`)
   }
 
-  // ── dsh-better-sidebar terminal adoption (Windows only) ────────────────
-  // The sidebar resolves its terminal shell through the settings seam per
-  // open; adopt it through that seam (see adoptSidebarShell for rationale).
-  // Rides the settle notification (issue #13): a boot-time failure with an
-  // empty explicit tier may still settle into a success once the loader rows
-  // mount, and the adoption then happens without a restart.
-  if (process.platform === 'win32') {
-    let sidebarAdopted = false
-    onBashSettled((resolution) => {
-      if (resolution.ok) {
-        if (sidebarAdopted) return
-        sidebarAdopted = true
-        adoptSidebarShell(ctx, resolution.path, () => liveSettings.adoptSidebar())
-        return
-      }
-      problemLog(TAG + ' sidebar terminal adoption skipped: no Git Bash resolved (nothing is substituted)')
-    })
-  }
+  mountSidebar(ctx, liveSettings, onBashSettled)
 
   // ── inline tool patch (v0.35.0; route B since v0.39.0) ──────────────────
   // The official preset rows compose `tool-bash` as win32-disabled, and the
@@ -1975,7 +1132,7 @@ export async function apply(ctx, config = {}) {
       problemLog(TAG + ' eager native slot unavailable; gitbash_native stays on the late registration path: ' + (error?.message ?? error))
     }
     try {
-      mountInlineTools(ctx, {
+      readAgents = mountInlineTools(ctx, {
         tools: (c) => { try { return c.get('tools') } catch { return undefined } },
         agents: (c) => { try { return c.get('agents') } catch { return undefined } },
         createScope: (agentCtx) => {
@@ -1997,21 +1154,19 @@ export async function apply(ctx, config = {}) {
         experimentalEnabled: () => liveSettings.experimentalNative(),
         pathToolEnabled: () => liveSettings.pathTool(),
         nativeContract,
-        routingOptions: (agent) => ({
-          msys: liveSettings.posix() && dialectApplies(liveSettings.dialect(), agent),
-          terminalGitBash: terminalDialect.gitBash === true,
-        }),
+        routingOptions: (agent) => {
+          const dialect = liveSettings.dialect()
+          return {
+            msys: dialect.posixPaths && dialectApplies(dialect, agent),
+            legacy: dialect.programPathMode === 'legacy',
+            terminalGitBash: terminalDialect.gitBash === true,
+          }
+        },
         // Explicit conversion does not rewrite source or change auto-dialect
         // settings. The same lazy, verified mount facts are used each call.
         translatePath: (value) => translateMsysPath(value, buildTranslateEnv(readConfiguredBashPath())),
-        // Trusted host-owned output storage, invoked only after the native
-        // executor's actual policy/argument/capability gate. Never model cwd.
-        // Completed bounded artifacts remain readable like Core spill files;
-        // this does not claim a cross-task quota or automatic retention purge.
-        createArtifactDirectory: (_request, _exec, signal) => {
-          signal?.throwIfAborted()
-          return mkdtempSync(join(tmpdir(), 'dsh-gitbash-native-'))
-        },
+        // Shared across agents. Only the authorized spawn can reserve space.
+        artifactStore,
         log: (m) => debugLog(TAG + ' ' + m),
         warn: (m) => problemLog(TAG + ' ' + m),
       })
@@ -2020,6 +1175,8 @@ export async function apply(ctx, config = {}) {
       problemLog(TAG + ' inline tool patch wiring failed: ' + (error?.message ?? error))
     }
   }
+
+  mountDiagnostics(ctx, { readBashResolution, readAgents: () => readAgents?.(), readStorage: artifactStore.preview })
 
   // ── default-preset migration (v0.35.0, user request) ─────────────────────
   // A session records its preset by ID (`agent-preset/selected`), and the

@@ -18,6 +18,39 @@
  * @module dsh-gitbash-shell/tool-face
  */
 
+// Read capabilities independently. A service may expose a compatibility view
+// without the corresponding setter. Do not infer either from a package version.
+function methodOf(registry, key) {
+  try {
+    const method = registry?.[key]
+    return typeof method === 'function' ? method : undefined
+  } catch { return undefined }
+}
+
+export function usesBindingView(registry) {
+  return !methodOf(registry, 'getAll') && !!methodOf(registry, 'definitions')
+}
+
+/** A program entry proves neither the SDK transport nor the need for Bash. */
+export function hasProgramEntry(names) {
+  return names.includes('run_code') || names.includes('code_run')
+}
+
+export function rootInterface(registry) {
+  if (methodOf(registry, 'setRoot')) return 'root'
+  if (methodOf(registry, 'setExecutor')) return 'executor'
+  return undefined
+}
+
+/** An explicit remote binding, even malformed, must never select local execution. */
+export function remoteBinding(exec) {
+  const host = exec?.host
+  if (host !== undefined) return { kind: 'host', target: host }
+  const environment = exec?.environment
+  if (environment !== undefined) return { kind: 'environment', target: environment }
+  return undefined
+}
+
 /**
  * List the definitions visible to `scope`.
  * @param {object|undefined} registry - the host ToolsService.
@@ -30,9 +63,10 @@ export function listedTools(registry, scope, { definitionsOnly = false } = {}) {
   // Schema projection can call description getters, which in turn read the
   // registry. Those readers must never fall back to schemas, even on a throw.
   for (const method of definitionsOnly ? ['getAll', 'definitions'] : ['getAll', 'definitions', 'schemas']) {
-    if (typeof registry[method] !== 'function') continue
+    const read = methodOf(registry, method)
+    if (!read) continue
     try {
-      const listed = registry[method](scope)
+      const listed = read.call(registry, scope)
       if (Array.isArray(listed)) return listed
     } catch {
       // A throwing view is "cannot observe"; try the next generation's API.

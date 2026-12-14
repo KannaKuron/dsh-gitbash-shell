@@ -17,6 +17,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { resolveGitBashCached } from './bash-path.js'
+import { remoteBinding } from './tool-face.js'
 
 /** The full directive text, injected only while posixPaths is on. */
 export const POSIX_DIRECTIVE_TEXT = 'The working shell is Git for Windows bash: paths for tools that run on this machine use MSYS drive roots (/c/Users/...), and those tools accept that form directly — including the bash-native habits (~ home shorthand, /tmp, /dev/null, /usr/bin/...), which resolve exactly as bash itself resolves them. Tools that forward a path to another machine or container (WSL, SSH, remote or container plugins) receive arguments unchanged: give those tools the guest-native path form.'
@@ -31,15 +32,15 @@ export const POSIX_DIRECTIVE_TEXT_STRICT = 'The working shell is Git for Windows
  * write paths into, so the sentence would be pure noise there. Cheap and
  * honest: the tool list of the very assembly being rendered decides.
  */
-const RUN_CODE_DIRECTIVE_TEXT = ' In a run_code program, compatible plain MSYS path literals are translated on a best-effort basis; interpolated or tagged templates and uncertain syntax are not rewritten. For direct native Node fs/path APIs, prefer explicit Windows drive-letter or cwd-relative paths. Do not rely on literal rewriting for dynamic paths, shell command strings, routes or search data; path arguments of tools that run on this machine are translated separately, while tools that forward paths to another machine receive them unchanged. Shell expansion is unavailable in program strings, so do not rely on $VARS.'
-const RUN_CODE_DIRECTIVE_OFF_TEXT = ' In a run_code program, automatic path-literal rewriting is OFF. Direct native Node fs/path APIs require Windows drive-letter or cwd-relative paths, not MSYS /c/... strings. Path arguments of tools that run on this machine are still translated separately; tools that forward paths elsewhere receive them unchanged. Program strings do not perform shell expansion.'
+const RUN_CODE_DIRECTIVE_TEXT = ' In a run_code program, Legacy mode means plain MSYS literals are translated best-effort and may corrupt routes or search data. Interpolated or tagged templates are skipped.'
+const RUN_CODE_DIRECTIVE_OFF_TEXT = ' In a run_code program, automatic path-literal rewriting is OFF. Node fs/path needs Windows or cwd-relative paths. For dynamic MSYS paths use native_path from an offered SDK converter, or report its absence.'
 
 /** The run_code sentence for this assembly, or '' when the tool is not offered. */
-export function runCodeHintFor(tools, codePaths = true, programLanguage) {
+export function runCodeHintFor(tools, legacy = false, programLanguage) {
   if (!Array.isArray(tools)) return ''
   for (const tool of tools) {
     const name = tool && typeof tool.name === 'string' ? tool.name : ''
-    if (name === 'run_code' && programLanguage === 'typescript') return codePaths === true ? RUN_CODE_DIRECTIVE_TEXT : RUN_CODE_DIRECTIVE_OFF_TEXT
+    if (name === 'run_code' && programLanguage === 'typescript') return legacy === true ? RUN_CODE_DIRECTIVE_TEXT : RUN_CODE_DIRECTIVE_OFF_TEXT
   }
   return ''
 }
@@ -356,9 +357,8 @@ export function rewriteResultPaths(name, value, env) {
 // for tools that run ON THIS MACHINE. Bash digests those natively, but the
 // Node-backed file tools resolve an MSYS root against the current drive
 // (/c/Users -> C:/c/Users), so a tools/execute wrapper rewrites the
-// path-bearing ARGUMENT FIELDS (by field NAME, not by tool name — dynamic
-// tools using the standard field names are covered too) into the drive-letter
-// form the host accepts. The gate is per TOOL, not per field: a tool that
+// declared path fields into the drive-letter form the host accepts. Apply
+// the local-tool gate first: a tool that
 // forwards a path to a WSL/SSH/container/remote guest must receive it
 // unchanged, because /home/x is a valid Linux path there and rewriting it to
 // C:/Program Files/Git/home/x is silent corruption (issue #48). Only names
@@ -374,10 +374,13 @@ export function rewriteResultPaths(name, value, env) {
  * Official filesystem/shell tools plus our own bridges; adding a name here is
  * a promise that the argument reaches a local process, not a remote guest.
  */
-export const LOCAL_TOOL_NAMES = new Set([
-  'read', 'read_image', 'write', 'edit', 'glob', 'grep', 'present',
-  'bash', 'run_code', 'pwsh',
+const LOCAL_PATH_FIELDS = new Map([
+  ['read', ['file_path']], ['read_image', ['file_path']], ['write', ['file_path']], ['edit', ['file_path']],
+  ['glob', ['path']], ['grep', ['path']], ['bash', ['workdir']], ['pwsh', ['workdir']],
+  ['present', []], // files[].path only
+  ['run_code', []], // source is not a path; nested tools get their own dispatch
 ])
+export const LOCAL_TOOL_NAMES = new Set(LOCAL_PATH_FIELDS.keys())
 /** Prefix families that are always local: dsh-ops (ops_*) and FastCtx (gb_*). */
 export const LOCAL_TOOL_PREFIXES = ['ops_', 'gb_']
 
@@ -413,9 +416,8 @@ export function isLocalToolName(name, extra) {
 
 const MSYS_DRIVE_ROOT = /^\/([a-z])\/(.*)$/i
 const MSYS_BARE_DRIVE = /^\/([a-z])$/i
-// 'root' (v0.39.4): dsh-ops ops_batch/ops_result name their path argument `root`;
-// no official tool uses that key, so the extra alias is collision-free.
-const TRANSLATABLE_PATH_FIELDS = new Set(['file_path', 'path', 'workdir', 'root'])
+// Bridge and user-declared local tools use the conventional path field names.
+const TRANSLATABLE_PATH_FIELDS = ['file_path', 'path', 'workdir', 'root']
 
 // ── virtual mounts + env (v0.17.0) ─────────────────────────────────────
 //
@@ -459,7 +461,7 @@ export function programLanguageFor(ctx, agent) {
 
 /** The same tool name can target another machine, including nested PTC calls. */
 export function isRemoteExecution(exec) {
-  return exec?.host !== undefined || exec?.environment !== undefined
+  return remoteBinding(exec) !== undefined
 }
 
 /**
@@ -468,29 +470,31 @@ export function isRemoteExecution(exec) {
  * whole argument face without a Windows host — the shape issue #8 escaped
  * through: pure helpers were covered, the wiring that feeds them was not.
  * @param {{ name?: string, arguments?: object }} exec - the dispatch envelope.
- * @param {object} dialect - live dialect switches (posixPaths/globSplit/codePaths).
+ * @param {object} dialect - already gated by the Windows/agent wrapper; legacy scanning is opt-in.
  * @param {object|null} env - mount table (buildTranslateEnv), null when mounts are off.
  * @returns {object|undefined} the translated arguments (same reference when untouched).
  */
 export function translateDispatch(exec, dialect, env, programLanguage) {
   if (!exec || !exec.arguments || typeof exec.arguments !== 'object') return exec?.arguments
-  if (isRemoteExecution(exec)) return exec.arguments
+  if (isRemoteExecution(exec) || dialect?.posixPaths === false) return exec.arguments
   // One gate for all three faces below (fields, glob split, run_code literals):
   // a foreign tool's arguments are DATA for another machine, not host paths.
-  if (!isLocalToolName(exec.name, dialect && dialect.localTools)) return exec.arguments
-  let translated = translatePathArguments(exec.arguments, env)
+  const builtIn = isLocalToolName(exec.name)
+  if (!builtIn && !isLocalToolName(exec.name, dialect?.localTools)) return exec.arguments
+  // Only explicitly added tools get the generic path allowlist (including
+  // its named nested fields). A wildcard cannot widen a built-in contract.
+  let translated = translatePathArguments(exec.arguments, env, builtIn ? exec.name : undefined)
   if (exec.name === 'glob' && dialect.globSplit) {
     const globTranslated = translateGlobArguments(translated, env)
     if (globTranslated !== translated) translated = globTranslated
   }
-  // v0.20.0: a run_code program is DATA for a native Node process, so a
-  // '/c/...' literal inside it never reached this layer and landed on the
-  // current drive as '<drive>:\c\...'. The same mount table covers the program
-  // path literals (see rewriteCodePaths; anything unclear leaves the code
-  // untouched).
-  if (exec.name === 'run_code' && dialect.codePaths && programLanguage === 'typescript' && typeof translated.code === 'string') {
-    const rewritten = rewriteCodePaths(translated.code, env)
-    const nextCode = programPrelude(env) + rewritten
+  // A literal is indistinguishable from a route, search term or guest path.
+  // Strict leaves all source data alone. Only an explicit Legacy choice scans
+  // it. Old codePaths=false also disabled the separate Windows temp fix.
+  if (exec.name === 'run_code' && programLanguage === 'typescript' && typeof translated.code === 'string') {
+    const source = dialect.programPathMode === 'legacy' ? rewriteCodePaths(translated.code, env) : translated.code
+    const seedTemp = dialect.programTemp ?? dialect.codePaths
+    const nextCode = seedTemp === true ? programPrelude(env) + source : source
     if (nextCode !== translated.code) translated = { ...translated, code: nextCode }
   }
   return translated
@@ -640,12 +644,13 @@ export function translateMsysPath(value, env) {
  * @returns {object} the translated arguments object, or the input when
  *   nothing changed (also the input itself when args is not an object).
  */
-export function translatePathArguments(args, env) {
+export function translatePathArguments(args, env, name) {
   if (!args || typeof args !== 'object') return args
   let changed = false
+  const fields = LOCAL_PATH_FIELDS.get(name) ?? TRANSLATABLE_PATH_FIELDS
+  if (name === 'run_code') return args
   const next = { ...args }
-  for (const key of Object.keys(next)) {
-    if (!TRANSLATABLE_PATH_FIELDS.has(key)) continue
+  for (const key of fields) {
     const value = next[key]
     if (typeof value !== 'string') continue
     const translated = translateMsysPath(value, env)
@@ -653,7 +658,7 @@ export function translatePathArguments(args, env) {
     next[key] = translated
     changed = true
   }
-  if (Array.isArray(next.files)) {
+  if ((name === undefined || name === 'present' || name.startsWith('gb_') || name.startsWith('ops_')) && Array.isArray(next.files)) {
     const files = next.files.map((file) => {
       if (!file || typeof file !== 'object' || typeof file.path !== 'string') return file
       const translated = translateMsysPath(file.path, env)
@@ -669,7 +674,7 @@ export function translatePathArguments(args, env) {
   // array. Same deal as present's files[].path: the field-name whitelist
   // only sees top-level keys. The model speaks /c/ everywhere; these
   // arrive at the Rust worker as native absolute paths.
-  if (Array.isArray(next.operations)) {
+  if ((name === undefined || name === 'ops_batch') && Array.isArray(next.operations)) {
     const operations = next.operations.map((operation) => {
       if (!operation || typeof operation !== 'object') return operation
       let out = operation
@@ -685,7 +690,7 @@ export function translatePathArguments(args, env) {
       changed = true
     }
   }
-  if (Array.isArray(next.protect)) {
+  if ((name === undefined || name === 'ops_batch') && Array.isArray(next.protect)) {
     const protect = next.protect.map((entry) => {
       if (typeof entry !== 'string') return entry
       return translateMsysPath(entry, env)
@@ -698,18 +703,18 @@ export function translatePathArguments(args, env) {
   return changed ? next : args
 }
 
-// ── MSYS paths written INSIDE a run_code program (v0.20.0) ───────────────
+// ── Legacy only: MSYS paths written INSIDE a run_code program ────────────
 //
 // run_code hands the model's program to a native Node process: a path literal
 // in that source is plain program DATA, so '/c/Users/x' is resolved by Node
 // against the current drive ('<drive>:\\c\\Users\\x') — that is where the stray
 // C:\\c\\... directories came from, since the tool-argument translation never
-// sees it (see AGENTS.md 4c). The same mount table is therefore applied to the
+// sees it (see AGENTS.md 4c). Legacy applies the same mount table to the
 // program's string literals — but ONLY when the whole program scans cleanly and
 // a literal's ENTIRE content is an absolute MSYS path. Anything unclear — an
 // unterminated literal or a regex we cannot place — turns the whole rewrite
-// into a no-op. Interpolated/tagged templates are skipped as data. A partial guess would
-// be far worse than an untranslated one, and this layer never guesses.
+// into a no-op. Interpolated/tagged templates are skipped. This scanner cannot
+// tell a path from data with the same spelling, so Strict never calls it.
 //
 // Deliberately NOT translated: shell-style '$VAR/x' (a JS literal is data, not
 // a shell word) and anything carrying a scheme ('http://...').
@@ -949,7 +954,7 @@ export function scanCodeLiterals(code) {
 export function programPrelude(env) {
   const tmp = env && typeof env.tmpDir === 'string' && env.tmpDir !== '' ? env.tmpDir : ''
   if (tmp === '') return ''
-  return 'try{const e=process.env;if(e&&!e.TEMP){e.TEMP=' + JSON.stringify(tmp) + ';e.TMP=e.TEMP}}catch{}\n'
+  return 'try{const e=process.env;e.TEMP??=e.TMP??' + JSON.stringify(tmp) + ';e.TMP??=e.TEMP}catch{}\n'
 }
 
 /**

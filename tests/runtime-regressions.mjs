@@ -4,6 +4,8 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { mountInlineTools } from '../src/inline-tools.js'
 import { createBashToolModule } from '../src/bash-tool.js'
 import { registerExperimentalTool } from '../src/experimental-tools.js'
+import { mountProgramRouting } from '../src/tool-routing.js'
+import { AgentMount, registerForMount } from '../src/agent-mount.js'
 
 function inlineFixture({ visible = false, names = ['bash', 'pwsh'], externalDeny = [] } = {}) {
   const listeners = new Map()
@@ -148,22 +150,12 @@ async function toolFixture(t, { jobs, executor, sandboxModule } = {}) {
 
 test('runtime: a host without the private executor projection omits PTC routing instead of throwing', () => {
   const sections = []
-  const module = createBashToolModule({
-    executor: { resolve: request => request, execute() {} },
-    toolsModule: { defineTool: options => options },
-    log() {},
-  })
   const apply = (getAll) => {
     sections.length = 0
-    module.apply({
-      tools: {
-        register: () => () => {},
-        ...(getAll === undefined ? {} : { getAll }),
-      },
+    mountProgramRouting({
+      tools: { getAll },
       systemPrompt: { section: section => sections.push(section), getSectionOrder: () => 100 },
-      get: () => undefined,
-      inject() {},
-    }, { enableRunInBackground: false, routing: { scope: {}, options: () => ({}) } })
+    }, () => ({}))
     return sections.find(section => section.name === 'gitbash-shell:program-routing')
   }
   assert.equal(apply(undefined).text({ scope: {} }), '')
@@ -226,6 +218,20 @@ test('runtime: missing approval helper still passes the agent\'s standing mode a
   assert.deepEqual(requests[0].sandboxPolicy, { mode: 'read-only', workspaceRoot: 'D:/child-workspace' })
   assert.equal(value.sandbox.mode, 'read-only')
   await assert.rejects(() => definition.execute({ command: 'echo ok', description: 'Reject unavailable escalation', sandbox_permissions: 'danger-full-access', justification: 'Need broader mode.' }, exec), /no sandbox helper/)
+})
+
+test('P2-05 cancellation attempts each registration exactly once despite a throwing disposer', async () => {
+  const state = new AgentMount(), releases = [], warnings = []
+  const warn = message => warnings.push(message)
+  const tools = { register: ({ name }) => () => { releases.push(name); if (name === 'bash') throw Error('listener failed') } }
+  const first = registerForMount(tools, { name: 'bash' }, state.controller.signal, warn)
+  const second = registerForMount(tools, { name: 'path' }, state.controller.signal, warn)
+  await state.dispose(warn)
+  first(); second()
+  await state.dispose(warn)
+  assert.deepEqual(releases, ['bash', 'path'])
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /listener failed/)
 })
 
 test('runtime: foreground Bash never replays a producer if Jobs throws after invoking run', async t => {

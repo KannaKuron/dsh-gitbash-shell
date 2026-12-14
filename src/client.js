@@ -60,6 +60,11 @@ window.__ModuleLoader__.load({
 		// carry zh's exact key set: a missing key falls back to English at lookup
 		// time, which reads as a half-translated card (smoke-enforced).
 
+		// Keep all data in one loader factory. Only the live lookup and the
+		// registration method cross the boundary to the React components.
+		var copy = createLocaleCatalog();
+		var translatorOf = copy.translatorOf;
+		function createLocaleCatalog() {
 		var zh = {
 			"title": "Git Bash 路径方言",
 			"cardDesc": "运行在本机的工具统一 /c/ POSIX 路径形式(默认开启)",
@@ -83,7 +88,11 @@ window.__ModuleLoader__.load({
 			"split.label": "glob 绝对路径拆分",
 			"split.hint": "glob 的绝对 pattern(/c/.../*.md)自动拆为 path + 相对 pattern;关闭则原样传递。",
 			"code.label": "run_code 程序内路径",
-			"code.hint": "run_code 程序里写的 /c/... 等路径字面量在执行前按同一张挂载表翻译;注释、插值模板、$VAR 与非路径字符串不动,扫描有任何不确定就整份不改。 并给程序补 TEMP/TMP:空 env 下 Windows 的 os.tmpdir() 会得到 undefined\\temp,程序会静默写错地方。",
+			"code.strict": "严格（Strict）",
+			"code.legacy": "旧版（Legacy）",
+			"code.hint": "Strict（默认）保留 TypeScript 中的字符串。⚠ Legacy 会把形似 MSYS 路径的字符串转为本机路径，可能误改路由或搜索词。",
+			"temp.label": "run_code 临时目录",
+			"temp.hint": "仅补齐缺失的 TEMP/TMP。未单独设置时沿用旧开关 codePaths，默认启用。要完全保留源码，请选择 Strict 并停用此项。",
 			"bashmiss.title": "找不到 Git Bash —— 命令无法执行",
 			"bashmiss.body": "本插件只用 Git for Windows 自带的 bash(不接受 WSL、MSYS2、Cygwin 的 bash),也不会回退到 PowerShell/cmd —— 所以这里只报错,不偷偷换一个能跑的顶上。请在下面填写 bash.exe 的完整路径,或先安装 Git for Windows。",
 			"bashmiss.tried": "按顺序探测过这些位置(都被拒绝):",
@@ -110,6 +119,21 @@ window.__ModuleLoader__.load({
 			"sec.dedupe": "与 PTC 创造模式去重",
 			"dedupe.label": "「创造模式 · Git Bash」重复项",
 			"dedupe.hint": "dsh-ptc-cordis-preset 同装时,它的「PTC 创造模式」在联动下已是 Git Bash 版,与本插件的「创造模式 · Git Bash」指向同一件事。开启去重后本插件不再注册那一条(名录少一项);默认关闭,保持四个变体不变。此开关就是对方设置卡上的同一个开关——两侧共享同一份状态,任一侧改动另一侧立即同步。仅在已安装 dsh-ptc-cordis-preset 时显示。",
+			"sec.diag": "诊断与临时输出",
+			"diag.unknown": "未知",
+			"diag.access": "权限",
+			"diag.tools": "注册数 / 根工具可见数（按 Agent）",
+			"diag.jobs": "任务（运行 / 结束）",
+			"diag.space": "临时输出（已写 / 预留 / 配额）",
+			"diag.writers": "写入任务 / 受限次数",
+			"diag.preview": "清理预览（受保护 / 已过期 / 可回收）",
+			"diag.copy": "复制脱敏报告",
+			"diag.copied": "已复制",
+			"diag.failed": "复制失败",
+			"diag.quota": "配额（MiB）",
+			"diag.hours": "保留期（小时）",
+			"diag.all": "同时保存短输出",
+			"diag.note": "只统计本次挂载。配额为 0 时不保存文件。过期只作提示，未读或回放可能仍需文件，不自动删除。",
 			"sec.tools": "终端工具",
 			"tools.hint": "从 winget 官方源安装常用命令行工具。已经存在的(无论什么来源)一律不重复安装;由 LLVM、WinLibs 等提供的工具链也不会被升级,只如实显示来源。",
 			"tools.refresh": "刷新状态",
@@ -171,7 +195,11 @@ window.__ModuleLoader__.load({
 			"split.label": "Glob absolute-pattern split",
 			"split.hint": "An absolute glob pattern (/c/.../*.md) splits into path + relative pattern; off passes it through verbatim.",
 			"code.label": "run_code program paths",
-			"code.hint": "Path literals inside a run_code program are translated through the same mount table before it runs; comments, interpolated templates, $VARs and non-path strings stay untouched, and any uncertainty leaves the whole program as written. It also seeds TEMP/TMP for the program: with an empty env Windows' os.tmpdir() returns undefined\\temp and writes land in a bogus folder.",
+			"code.strict": "Strict",
+			"code.legacy": "Legacy",
+			"code.hint": "Strict (default) preserves TypeScript strings. ⚠ Legacy converts strings that look like MSYS paths and may change routes or search terms by mistake.",
+			"temp.label": "run_code temporary directory",
+			"temp.hint": "Only sets missing TEMP/TMP values. Inherits the old codePaths setting (on by default) until you choose. Select Strict and disable this option to leave source code untouched.",
 			"bashmiss.title": "Git Bash not found — commands cannot run",
 			"bashmiss.body": "This plugin only accepts the bash shipped with Git for Windows (WSL, MSYS2 and Cygwin bash are refused) and never falls back to PowerShell/cmd — so it reports the failure instead of quietly swapping in something runnable. Enter the full path to bash.exe below, or install Git for Windows first.",
 			"bashmiss.tried": "Probed these locations in order (all rejected):",
@@ -198,6 +226,21 @@ window.__ModuleLoader__.load({
 			"sec.dedupe": "Dedupe with PTC creation mode",
 			"dedupe.label": "\"Creation mode · Git Bash\" duplicate",
 			"dedupe.hint": "With dsh-ptc-cordis-preset installed alongside, its \"PTC creation mode\" is already the Git Bash variant under the link-up, so it and this plugin's \"creation mode · Git Bash\" point at the same thing. With dedupe on, this plugin stops registering that entry (one fewer in the roster); off by default, which keeps the four variants unchanged. This switch is the very same switch on the peer's settings card — both sides share one state, so a change on either side syncs to the other immediately. Shown only while dsh-ptc-cordis-preset is installed.",
+			"sec.diag": "Diagnostics and temporary output",
+			"diag.unknown": "Unknown",
+			"diag.access": "Access",
+			"diag.tools": "Registered / visible at root (agent counts)",
+			"diag.jobs": "Jobs (running / finished)",
+			"diag.space": "Temporary output (stored / reserved / quota)",
+			"diag.writers": "Active writers / times limited",
+			"diag.preview": "Cleanup preview (protected / expired / reclaimable)",
+			"diag.copy": "Copy redacted report",
+			"diag.copied": "Copied",
+			"diag.failed": "Copy failed",
+			"diag.quota": "Quota (MiB)",
+			"diag.hours": "Retention (hours)",
+			"diag.all": "Save short output too",
+			"diag.note": "This activation only. A zero quota disables files. Expiry is advisory. Unread or replayed output may still need these files, so nothing is deleted automatically.",
 			"sec.tools": "Terminal tools",
 			"tools.hint": "Installs common command-line tools from the official winget source. Anything already present is never re-installed, and a toolchain provided by LLVM, WinLibs or similar is never upgraded — its origin is simply shown.",
 			"tools.refresh": "Refresh",
@@ -269,7 +312,11 @@ window.__ModuleLoader__.load({
 				"split.label": "تقسيم نمط glob المطلق",
 				"split.hint": "نمط glob المطلق يُقسم إلى path + نمط نسبي؛ الإيقاف يمرره كما هو.",
 				"code.label": "مسارات برامج run_code",
-				"code.hint": "تُترجم السلاسل النصية للمسارات المكتوبة داخل برنامج run_code عبر جدول التحميل نفسه قبل التشغيل؛ وتبقى التعليقات والقوالب ذات الإدراج و$VAR والسلاسل غير المسارية كما هي، وأي التباس يُبقي البرنامج كاملًا دون تغيير. وتُهيَّأ أيضًا TEMP/TMP للبرنامج: مع بيئة فارغة يعيد os.tmpdir() على ويندوز القيمة undefined\\temp فيُكتب في مكان خاطئ.",
+				"code.strict": "صارم (Strict)",
+				"code.legacy": "قديم (Legacy)",
+				"code.hint": "يحافظ وضع Strict الافتراضي على نصوص TypeScript. ⚠ يحوّل وضع Legacy النصوص التي تشبه مسارات MSYS وقد يغيّر مسارات عناوين URL أو عبارات البحث بالخطأ.",
+				"temp.label": "مجلد run_code المؤقت",
+				"temp.hint": "يُعيّن فقط قيم TEMP/TMP المفقودة. يتبع إعداد codePaths السابق (مفعّل افتراضيًا) حتى تغيّره. لإبقاء الشفرة كما هي اختر Strict وعطّل هذا الخيار.",
 				"bashmiss.title": "لم يُعثر على Git Bash — لا يمكن تنفيذ الأوامر",
 				"bashmiss.body": "هذه الإضافة تقبل فقط bash المرفق مع Git for Windows (ولا تقبل bash الخاص بـ WSL أو MSYS2 أو Cygwin)، ولا ترجع أبدًا إلى PowerShell/cmd — لذلك تُبلغ عن الفشل بدل استبداله بصمت. أدخل المسار الكامل لـ bash.exe أدناه أو ثبّت Git for Windows أولًا.",
 				"bashmiss.tried": "تم فحص هذه المواقع بالترتيب (ورُفضت جميعها):",
@@ -296,6 +343,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "إزالة التكرار مع وضع PTC الإبداعي",
 				"dedupe.label": "عنصر «وضع الإبداع · Git Bash» المكرر",
 				"dedupe.hint": "عند تثبيت dsh-ptc-cordis-preset معًا، يكون «وضع PTC الإبداعي» لديه بالفعل نسخة Git Bash في إطار الربط، فيشير هو و«وضع الإبداع · Git Bash» في هذه الإضافة إلى الشيء نفسه. عند تفعيل إزالة التكرار تتوقف هذه الإضافة عن تسجيل ذلك العنصر (عنصر أقل في القائمة)؛ والمعطَّل افتراضيًا يُبقي المتغيّرات الأربعة كما هي. هذا المفتاح هو نفسه المفتاح الموجود على بطاقة إعدادات الطرف الآخر — الجانبان يتشاركان الحالة نفسها، وأي تغيير في أحد الجانبين يُزامَن فورًا مع الآخر. يظهر فقط عندما يكون dsh-ptc-cordis-preset مثبَّتًا.",
+				"sec.diag": "التشخيص والمخرجات المؤقتة",
+				"diag.unknown": "غير معروف",
+				"diag.access": "الصلاحيات",
+				"diag.tools": "المسجّل / الظاهر في الجذر (عدد الوكلاء)",
+				"diag.jobs": "المهام (جارية / منتهية)",
+				"diag.space": "المخرجات المؤقتة (محفوظ / محجوز / حصة)",
+				"diag.writers": "كتابة نشطة / مرات التقييد",
+				"diag.preview": "معاينة التنظيف (محمي / منتهي الصلاحية / قابل للاسترداد)",
+				"diag.copy": "نسخ التقرير المنقّح",
+				"diag.copied": "تم النسخ",
+				"diag.failed": "تعذّر النسخ",
+				"diag.quota": "الحصة (MiB)",
+				"diag.hours": "الاحتفاظ (ساعات)",
+				"diag.all": "حفظ المخرجات القصيرة أيضًا",
+				"diag.note": "هذا التفعيل فقط. الحصة صفر تمنع حفظ الملفات. انتهاء المدة للتنبيه فقط ولا حذف تلقائيًا لأن القراءة أو إعادة العرض قد تتطلب الملفات.",
 				"sec.tools": "أدوات الطرفية",
 				"tools.hint": "يثبّت أدوات سطر أوامر شائعة من مصدر winget الرسمي. لا يُعاد تثبيت أي أداة موجودة أصلًا، ولا تُرقّى سلسلة أدوات يوفّرها LLVM أو WinLibs أو ما شابه — يُعرض مصدرها فقط.",
 				"tools.refresh": "تحديث الحالة",
@@ -357,7 +419,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Glob-Absolutmuster-Split",
 				"split.hint": "Ein absolutes Glob-Muster zerfällt in Pfad + relatives Muster; aus übergibt es unverändert.",
 				"code.label": "Pfade in run_code-Programmen",
-				"code.hint": "Pfadliterale in einem run_code-Programm werden vor dem Start über dieselbe Mount-Tabelle übersetzt; Kommentare, interpolierte Templates, $VARs und Nicht-Pfad-Strings bleiben unangetastet, und bei Unklarheit bleibt das ganze Programm unverändert. Zusätzlich werden TEMP/TMP für das Programm gesetzt: bei leerer Umgebung liefert os.tmpdir() unter Windows undefined\\temp und schreibt an einen falschen Ort.",
+				"code.strict": "Strikt (Strict)",
+				"code.legacy": "Bisherig (Legacy)",
+				"code.hint": "Strict (Standard) lässt TypeScript-Zeichenketten unverändert. ⚠ Legacy wandelt Zeichenketten um, die wie MSYS-Pfade aussehen, und kann dabei Routen oder Suchbegriffe verfälschen.",
+				"temp.label": "Temporärer Ordner für run_code",
+				"temp.hint": "Ergänzt nur fehlende TEMP/TMP-Werte. Ohne eigene Auswahl gilt die alte Einstellung codePaths (standardmäßig an). Für unveränderten Quellcode Strict wählen und diese Option ausschalten.",
 				"bashmiss.title": "Git Bash nicht gefunden — Befehle können nicht laufen",
 				"bashmiss.body": "Dieses Plugin akzeptiert nur die mit Git for Windows gelieferte bash (WSL-, MSYS2- und Cygwin-bash werden abgelehnt) und fällt nie auf PowerShell/cmd zurück — es meldet den Fehler, statt still etwas Lauffähiges einzusetzen. Trage unten den vollständigen Pfad zu bash.exe ein oder installiere zuerst Git for Windows.",
 				"bashmiss.tried": "Der Reihe nach geprüft (alle abgelehnt):",
@@ -384,6 +450,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Deduplizierung mit dem PTC-Kreativmodus",
 				"dedupe.label": "Doppelter Eintrag „Kreativmodus · Git Bash“",
 				"dedupe.hint": "Ist dsh-ptc-cordis-preset mitinstalliert, ist dessen „PTC-Kreativmodus“ durch die Verknüpfung bereits die Git-Bash-Fassung und zeigt damit auf dasselbe wie der „Kreativmodus · Git Bash“ dieses Plugins. Mit aktiver Deduplizierung registriert dieses Plugin den eigenen Eintrag nicht mehr (ein Eintrag weniger im Verzeichnis); standardmäßig aus, die vier Varianten bleiben unverändert. Dieser Schalter ist derselbe Schalter auf der Einstellungskarte der Gegenseite — beide Seiten teilen einen Zustand, eine Änderung auf einer Seite erreicht die andere sofort. Nur sichtbar, solange dsh-ptc-cordis-preset installiert ist.",
+				"sec.diag": "Diagnose und temporäre Ausgaben",
+				"diag.unknown": "Unbekannt",
+				"diag.access": "Zugriff",
+				"diag.tools": "Registriert / auf oberster Ebene sichtbar (Agenten)",
+				"diag.jobs": "Aufträge (laufend / beendet)",
+				"diag.space": "Temporär (gespeichert / reserviert / Limit)",
+				"diag.writers": "Aktive Schreiber / Begrenzungen",
+				"diag.preview": "Bereinigungsvorschau (geschützt / abgelaufen / freigebbar)",
+				"diag.copy": "Bereinigten Bericht kopieren",
+				"diag.copied": "Kopiert",
+				"diag.failed": "Kopieren fehlgeschlagen",
+				"diag.quota": "Limit (MiB)",
+				"diag.hours": "Aufbewahrung (Stunden)",
+				"diag.all": "Auch kurze Ausgaben speichern",
+				"diag.note": "Nur diese Aktivierung. Bei Limit 0 werden keine Dateien gespeichert. Ablauf ist ein Hinweis. Für spätere Lesezugriffe und Wiedergaben bleibt alles erhalten.",
 				"sec.tools": "Terminal-Werkzeuge",
 				"tools.hint": "Installiert gängige Kommandozeilen-Werkzeuge aus der offiziellen winget-Quelle. Bereits Vorhandenes wird nie erneut installiert, und eine Toolchain von LLVM, WinLibs o. Ä. wird nie aktualisiert — ihre Herkunft wird nur angezeigt.",
 				"tools.refresh": "Status aktualisieren",
@@ -445,7 +526,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Découpage des motifs glob absolus",
 				"split.hint": "Un motif glob absolu se scinde en chemin + motif relatif ; désactivé le passe tel quel.",
 				"code.label": "chemins dans les programmes run_code",
-				"code.hint": "Les littéraux de chemin écrits dans un programme run_code sont traduits via la même table de montage avant exécution; commentaires, gabarits interpolés, $VAR et chaînes non-chemin restent intacts, et la moindre incertitude laisse le programme tel quel. TEMP/TMP sont aussi fournis au programme : avec un env vide, os.tmpdir() sous Windows renvoie undefined\\temp et écrit au mauvais endroit.",
+				"code.strict": "Strict",
+				"code.legacy": "Ancien mode (Legacy)",
+				"code.hint": "Strict (par défaut) préserve les chaînes TypeScript. ⚠ Legacy convertit celles qui ressemblent à des chemins MSYS et risque de modifier des routes ou des termes de recherche par erreur.",
+				"temp.label": "Dossier temporaire de run_code",
+				"temp.hint": "Définit uniquement les valeurs TEMP/TMP manquantes. Sans choix explicite, l’ancien réglage codePaths s’applique (activé par défaut). Pour garder le code source intact, choisissez Strict et désactivez cette option.",
 				"bashmiss.title": "Git Bash introuvable — les commandes ne peuvent pas s'exécuter",
 				"bashmiss.body": "Ce plugin n'accepte que le bash fourni avec Git for Windows (les bash WSL, MSYS2 et Cygwin sont refusés) et ne retombe jamais sur PowerShell/cmd : il signale la panne au lieu de substituer discrètement un shell utilisable. Saisissez ci-dessous le chemin complet de bash.exe, ou installez d'abord Git for Windows.",
 				"bashmiss.tried": "Emplacements testés dans l'ordre (tous refusés) :",
@@ -472,6 +557,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Dédoublonnage avec le mode création PTC",
 				"dedupe.label": "Entrée en double « mode création · Git Bash »",
 				"dedupe.hint": "Lorsque dsh-ptc-cordis-preset est installé en même temps, son « mode création PTC » est déjà la version Git Bash grâce à l'appairage : lui et le « mode création · Git Bash » de ce plugin désignent la même chose. Une fois le dédoublonnage activé, ce plugin n'enregistre plus sa propre entrée (une entrée de moins dans le catalogue) ; désactivé par défaut, ce qui laisse les quatre variantes intactes. Cet interrupteur est exactement le même que sur la carte de réglages d'en face — les deux côtés partagent un seul état, toute modification d'un côté est synchronisée immédiatement de l'autre. Affiché uniquement lorsque dsh-ptc-cordis-preset est installé.",
+				"sec.diag": "Diagnostic et sorties temporaires",
+				"diag.unknown": "Inconnu",
+				"diag.access": "Accès",
+				"diag.tools": "Enregistrés / visibles à la racine (agents)",
+				"diag.jobs": "Tâches (en cours / terminées)",
+				"diag.space": "Stockage temporaire (écrit / réservé / quota)",
+				"diag.writers": "Écritures actives / limitations",
+				"diag.preview": "Aperçu du nettoyage (protégés / expirés / récupérable)",
+				"diag.copy": "Copier le rapport expurgé",
+				"diag.copied": "Copié",
+				"diag.failed": "Échec de la copie",
+				"diag.quota": "Quota (MiB)",
+				"diag.hours": "Conservation (heures)",
+				"diag.all": "Enregistrer aussi les sorties courtes",
+				"diag.note": "Activation actuelle uniquement. Un quota nul désactive les fichiers. L’expiration est indicative. Aucun fichier n’est supprimé automatiquement pour permettre les lectures ultérieures et la relecture.",
 				"sec.tools": "Outils de terminal",
 				"tools.hint": "Installe des outils en ligne de commande courants depuis la source winget officielle. Ce qui est déjà présent n'est jamais réinstallé, et une chaîne d'outils fournie par LLVM, WinLibs ou similaire n'est jamais mise à jour — son origine est simplement affichée.",
 				"tools.refresh": "Actualiser",
@@ -533,7 +633,11 @@ window.__ModuleLoader__.load({
 				"split.label": "glob एब्सोल्यूट-पैटर्न विभाजन",
 				"split.hint": "एब्सोल्यूट glob पैटर्न path + रिलेटिव पैटर्न में विभाजित होता है; बंद इसे वैसे ही पास करता है।",
 				"code.label": "run_code प्रोग्राम पथ",
-				"code.hint": "run_code प्रोग्राम में लिखे पथ लिटरल चलने से पहले उसी माउंट तालिका से अनूदित होते हैं; टिप्पणियाँ, इंटरपोलेटेड टेम्पलेट, $VAR और गैर-पथ स्ट्रिंग अछूते रहते हैं, और किसी भी अनिश्चितता पर पूरा प्रोग्राम अपरिवर्तित रहता है। साथ ही प्रोग्राम के लिए TEMP/TMP भर दिए जाते हैं: खाली env में Windows पर os.tmpdir() undefined\\temp देता है और गलत जगह लिखता है।",
+				"code.strict": "सख्त (Strict)",
+				"code.legacy": "पुराना (Legacy)",
+				"code.hint": "Strict (डिफ़ॉल्ट) TypeScript स्ट्रिंग को जस का तस रखता है। ⚠ Legacy उन स्ट्रिंग को बदलता है जो MSYS पथ जैसी दिखती हैं। इससे रूट या खोज शब्द गलती से बदल सकते हैं।",
+				"temp.label": "run_code की अस्थायी डायरेक्टरी",
+				"temp.hint": "केवल TEMP/TMP के अनुपलब्ध मान भरता है। अलग से चुनने तक पुरानी codePaths सेटिंग लागू होती है (डिफ़ॉल्ट रूप से चालू)। स्रोत कोड जस का तस रखने के लिए Strict चुनें और यह विकल्प बंद करें।",
 				"bashmiss.title": "Git Bash नहीं मिला — कमांड नहीं चल सकतीं",
 				"bashmiss.body": "यह प्लगइन केवल Git for Windows के साथ आने वाले bash को स्वीकार करता है (WSL, MSYS2 और Cygwin का bash अस्वीकार है) और कभी PowerShell/cmd पर नहीं लौटता — इसलिए यह विफलता बताता है, चुपचाप कोई चलने वाला शेल नहीं लगाता। नीचे bash.exe का पूरा पाथ भरें, या पहले Git for Windows इंस्टॉल करें।",
 				"bashmiss.tried": "इन स्थानों को क्रम से जाँचा गया (सभी अस्वीकृत):",
@@ -560,6 +664,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "PTC क्रिएशन मोड के साथ डुप्लीकेट हटाना",
 				"dedupe.label": "«क्रिएशन मोड · Git Bash» की डुप्लीकेट प्रविष्टि",
 				"dedupe.hint": "जब dsh-ptc-cordis-preset साथ में इंस्टॉल होता है, तो लिंक-अप के कारण उसका «PTC क्रिएशन मोड» पहले से Git Bash रूप है, और वह इस प्लगइन के «क्रिएशन मोड · Git Bash» के साथ एक ही चीज़ दर्शाता है। डुप्लीकेट हटाना चालू करने पर यह प्लगइन अपनी वह प्रविष्टि पंजीकृत नहीं करता (सूची में एक कम); डिफ़ॉल्ट रूप से बंद, जिससे चारों वेरिएंट अपरिवर्तित रहते हैं। यह स्विच सामने वाले की सेटिंग कार्ड पर मौजूद ठीक वही स्विच है — दोनों ओर एक ही स्थिति साझा होती है, किसी एक ओर बदलाव तुरंत दूसरी ओर सिंक होता है। यह केवल तभी दिखता है जब dsh-ptc-cordis-preset इंस्टॉल हो।",
+				"sec.diag": "निदान और अस्थायी आउटपुट",
+				"diag.unknown": "अज्ञात",
+				"diag.access": "अनुमति",
+				"diag.tools": "पंजीकृत / रूट पर दिखाई देने वाले (एजेंट संख्या)",
+				"diag.jobs": "कार्य (चल रहे / समाप्त)",
+				"diag.space": "अस्थायी आउटपुट (सहेजा / आरक्षित / कोटा)",
+				"diag.writers": "सक्रिय लेखक / सीमित बार",
+				"diag.preview": "सफ़ाई पूर्वावलोकन (सुरक्षित / अवधि समाप्त / खाली करने योग्य)",
+				"diag.copy": "संवेदनशील डेटा रहित रिपोर्ट कॉपी करें",
+				"diag.copied": "कॉपी किया",
+				"diag.failed": "कॉपी विफल",
+				"diag.quota": "कोटा (MiB)",
+				"diag.hours": "अवधि (घंटे)",
+				"diag.all": "छोटे आउटपुट भी सहेजें",
+				"diag.note": "केवल मौजूदा सक्रियण। शून्य कोटे पर फ़ाइलें नहीं बनतीं। अवधि समाप्ति सिर्फ़ सूचना है। बाद में पढ़ने या दोबारा देखने के लिए फ़ाइलें अपने आप नहीं हटतीं।",
 				"sec.tools": "टर्मिनल टूल",
 				"tools.hint": "आधिकारिक winget स्रोत से सामान्य कमांड-लाइन टूल इंस्टॉल करता है। जो पहले से मौजूद है उसे दोबारा इंस्टॉल नहीं किया जाता, और LLVM, WinLibs आदि द्वारा दी गई टूलचेन को कभी अपग्रेड नहीं किया जाता — केवल उसका स्रोत दिखाया जाता है।",
 				"tools.refresh": "स्थिति ताज़ा करें",
@@ -621,7 +740,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Pemisahan pattern glob absolut",
 				"split.hint": "Pattern glob absolut dipecah menjadi path + pattern relatif; nonaktif meneruskannya apa adanya.",
 				"code.label": "jalur dalam program run_code",
-				"code.hint": "Literal jalur yang ditulis di program run_code diterjemahkan lewat tabel mount yang sama sebelum dijalankan; komentar, template berinterpolasi, $VAR, dan string non-jalur dibiarkan, dan bila ada keraguan seluruh program tidak diubah. TEMP/TMP juga diisi untuk program: dengan env kosong, os.tmpdir() di Windows mengembalikan undefined\\temp dan menulis ke lokasi salah.",
+				"code.strict": "Ketat (Strict)",
+				"code.legacy": "Lama (Legacy)",
+				"code.hint": "Strict (bawaan) mempertahankan string TypeScript. ⚠ Legacy mengonversi string yang menyerupai jalur MSYS dan dapat keliru mengubah rute atau kata pencarian.",
+				"temp.label": "Direktori sementara run_code",
+				"temp.hint": "Hanya mengisi nilai TEMP/TMP yang belum diatur. Pengaturan lama codePaths berlaku sampai Anda memilih (aktif secara bawaan). Pilih Strict dan nonaktifkan opsi ini agar kode sumber tetap utuh.",
 				"bashmiss.title": "Git Bash tidak ditemukan — perintah tidak bisa jalan",
 				"bashmiss.body": "Plugin ini hanya menerima bash bawaan Git for Windows (bash WSL, MSYS2 dan Cygwin ditolak) dan tidak pernah mundur ke PowerShell/cmd — jadi ia melaporkan kegagalan alih-alih diam-diam memasang shell lain. Isi path lengkap bash.exe di bawah, atau pasang Git for Windows dulu.",
 				"bashmiss.tried": "Diperiksa berurutan (semua ditolak):",
@@ -648,6 +771,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Deduplikasi dengan mode kreatif PTC",
 				"dedupe.label": "Entri duplikat «mode kreatif · Git Bash»",
 				"dedupe.hint": "Saat dsh-ptc-cordis-preset terpasang bersama, «mode kreatif PTC» miliknya sudah menjadi versi Git Bash berkat keterkaitan, sehingga ia dan «mode kreatif · Git Bash» plugin ini menunjuk hal yang sama. Dengan deduplikasi aktif, plugin ini berhenti mendaftarkan entrinya sendiri (berkurang satu di daftar); nonaktif secara bawaan, sehingga keempat varian tetap utuh. Sakelar ini adalah sakelar yang sama di kartu setelan pihak lain — kedua sisi berbagi satu status, perubahan di salah satu sisi langsung tersinkron ke sisi lain. Hanya tampil saat dsh-ptc-cordis-preset terpasang.",
+				"sec.diag": "Diagnostik dan keluaran sementara",
+				"diag.unknown": "Tidak diketahui",
+				"diag.access": "Akses",
+				"diag.tools": "Terdaftar / terlihat di akar (jumlah agen)",
+				"diag.jobs": "Tugas (berjalan / selesai)",
+				"diag.space": "Sementara (tersimpan / dicadangkan / kuota)",
+				"diag.writers": "Penulis aktif / pembatasan",
+				"diag.preview": "Pratinjau pembersihan (dilindungi / kedaluwarsa / dapat dibebaskan)",
+				"diag.copy": "Salin laporan tersaring",
+				"diag.copied": "Disalin",
+				"diag.failed": "Gagal menyalin",
+				"diag.quota": "Kuota (MiB)",
+				"diag.hours": "Retensi (jam)",
+				"diag.all": "Simpan juga keluaran pendek",
+				"diag.note": "Hanya aktivasi ini. Kuota nol menonaktifkan berkas. Kedaluwarsa hanya pengingat. Tidak ada penghapusan otomatis agar berkas dapat dibaca atau diputar ulang.",
 				"sec.tools": "Alat terminal",
 				"tools.hint": "Memasang alat baris perintah umum dari sumber winget resmi. Yang sudah ada tidak pernah dipasang ulang, dan toolchain dari LLVM, WinLibs, dan sejenisnya tidak pernah ditingkatkan — asalnya hanya ditampilkan.",
 				"tools.refresh": "Segarkan status",
@@ -709,7 +847,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Suddivisione pattern glob assoluti",
 				"split.hint": "Un pattern glob assoluto si divide in percorso + pattern relativo; off lo passa invariato.",
 				"code.label": "percorsi nei programmi run_code",
-				"code.hint": "I letterali di percorso scritti in un programma run_code vengono tradotti con la stessa tabella di mount prima dell'esecuzione; commenti, template interpolati, $VAR e stringhe non di percorso restano intatti e qualsiasi incertezza lascia il programma invariato. Inoltre TEMP/TMP vengono forniti al programma: con env vuoto, os.tmpdir() su Windows restituisce undefined\\temp e scrive nel posto sbagliato.",
+				"code.strict": "Rigoroso (Strict)",
+				"code.legacy": "Precedente (Legacy)",
+				"code.hint": "Strict (predefinito) conserva le stringhe TypeScript. ⚠ Legacy converte le stringhe che sembrano percorsi MSYS e può modificare per errore le rotte o i termini di ricerca.",
+				"temp.label": "Cartella temporanea di run_code",
+				"temp.hint": "Imposta solo i valori TEMP/TMP mancanti. Fino alla tua scelta vale la vecchia impostazione codePaths (attiva per impostazione predefinita). Per mantenere intatto il codice sorgente, scegli Strict e disattiva questa opzione.",
 				"bashmiss.title": "Git Bash non trovato — i comandi non possono partire",
 				"bashmiss.body": "Questo plugin accetta solo la bash fornita con Git for Windows (le bash WSL, MSYS2 e Cygwin sono rifiutate) e non ripiega mai su PowerShell/cmd: segnala il guasto invece di sostituire in silenzio una shell utilizzabile. Inserisci sotto il percorso completo di bash.exe, oppure installa prima Git for Windows.",
 				"bashmiss.tried": "Posizioni provate in ordine (tutte rifiutate):",
@@ -736,6 +878,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Deduplicazione con la modalità creazione PTC",
 				"dedupe.label": "Voce duplicata «modalità creazione · Git Bash»",
 				"dedupe.hint": "Quando dsh-ptc-cordis-preset è installato insieme, la sua «modalità creazione PTC» è già la versione Git Bash grazie al collegamento: essa e la «modalità creazione · Git Bash» di questo plugin indicano la stessa cosa. Attivando la deduplicazione questo plugin non registra più la propria voce (una in meno nell'elenco); disattivata per impostazione predefinita, lascia intatte le quattro varianti. Questo interruttore è lo stesso presente sulla scheda impostazioni dell'altra parte — entrambe le parti condividono un unico stato, una modifica su un lato si sincronizza subito sull'altro. Visibile solo quando dsh-ptc-cordis-preset è installato.",
+				"sec.diag": "Diagnostica e output temporaneo",
+				"diag.unknown": "Sconosciuto",
+				"diag.access": "Accesso",
+				"diag.tools": "Registrati / visibili alla radice (agenti)",
+				"diag.jobs": "Attività (in corso / concluse)",
+				"diag.space": "Temporaneo (salvato / riservato / quota)",
+				"diag.writers": "Scritture attive / limitazioni",
+				"diag.preview": "Anteprima pulizia (protetti / scaduti / recuperabile)",
+				"diag.copy": "Copia rapporto anonimizzato",
+				"diag.copied": "Copiato",
+				"diag.failed": "Copia non riuscita",
+				"diag.quota": "Quota (MiB)",
+				"diag.hours": "Conservazione (ore)",
+				"diag.all": "Salva anche gli output brevi",
+				"diag.note": "Solo per questa attivazione. Quota zero disattiva i file. La scadenza è indicativa. Nessuna eliminazione automatica per consentire letture successive e riproduzioni.",
 				"sec.tools": "Strumenti da terminale",
 				"tools.hint": "Installa strumenti da riga di comando comuni dalla fonte winget ufficiale. Ciò che è già presente non viene mai reinstallato, e una toolchain fornita da LLVM, WinLibs o simili non viene mai aggiornata — ne viene solo mostrata l'origine.",
 				"tools.refresh": "Aggiorna stato",
@@ -797,7 +954,11 @@ window.__ModuleLoader__.load({
 				"split.label": "glob 絶対パターン分割",
 				"split.hint": "絶対 glob パターンを path + 相対パターンに分割;オフならそのまま渡します。",
 				"code.label": "run_code プログラム内のパス",
-				"code.hint": "run_code プログラム内に書いた /c/... などのパスリテラルは実行前に同じマウント表で変換されます。コメント・補間テンプレート・$VAR・パス以外の文字列は変更せず、解析に不確かさがあればプログラム全体をそのまま実行します。 さらにプログラムに TEMP/TMP を渡します: 空の env では Windows の os.tmpdir() が undefined\\temp を返し、誤った場所に書き込みます。",
+				"code.strict": "厳密（Strict）",
+				"code.legacy": "従来（Legacy）",
+				"code.hint": "Strict（既定）では TypeScript の文字列をそのまま保持します。⚠ Legacy では MSYS パスに見える文字列を変換するため、ルートや検索語を誤って変更する場合があります。",
+				"temp.label": "run_code の一時フォルダー",
+				"temp.hint": "未設定の TEMP/TMP だけを補います。個別に設定するまでは以前の codePaths 設定（既定は有効）を引き継ぎます。ソースコードを一切変更しない場合は Strict を選び、この項目を無効にしてください。",
 				"bashmiss.title": "Git Bash が見つかりません — コマンドを実行できません",
 				"bashmiss.body": "本プラグインは Git for Windows 付属の bash のみを受け付け(WSL・MSYS2・Cygwin の bash は拒否)、PowerShell/cmd へフォールバックしません —— 動くシェルを黙って差し替えるのではなく、失敗として報告します。下に bash.exe のフルパスを入力するか、先に Git for Windows をインストールしてください。",
 				"bashmiss.tried": "順に確認した場所(すべて拒否):",
@@ -824,6 +985,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "PTC 創造モードとの重複排除",
 				"dedupe.label": "「創造モード · Git Bash」の重複項目",
 				"dedupe.hint": "dsh-ptc-cordis-preset を併用している場合、連携により相手の「PTC 創造モード」はすでに Git Bash 版であり、本プラグインの「創造モード · Git Bash」と同じものを指します。重複排除を有効にすると本プラグインは自前の項目を登録しなくなります(名簿が 1 件減ります)。既定は無効で、4 つのバリアントは変わりません。このスイッチは相手の設定カードにあるものと同一で、両側が同じ状態を共有し、どちらかで変更すればもう一方へ即座に同期されます。dsh-ptc-cordis-preset がインストールされているときだけ表示されます。",
+				"sec.diag": "診断と一時出力",
+				"diag.unknown": "不明",
+				"diag.access": "権限",
+				"diag.tools": "登録数 / ルートでの表示数（エージェント別）",
+				"diag.jobs": "ジョブ（実行中 / 終了）",
+				"diag.space": "一時出力（保存済み / 予約済み / 上限）",
+				"diag.writers": "書き込み中 / 制限回数",
+				"diag.preview": "削除プレビュー（保護中 / 期限切れ / 回収可能）",
+				"diag.copy": "機密情報を除いたレポートをコピー",
+				"diag.copied": "コピーしました",
+				"diag.failed": "コピー失敗",
+				"diag.quota": "上限（MiB）",
+				"diag.hours": "保持期間（時間）",
+				"diag.all": "短い出力も保存",
+				"diag.note": "今回の有効化以降のみ。上限が 0 の場合はファイルを保存しません。期限は目安です。未読や再生に備えて自動削除は行いません。",
 				"sec.tools": "ターミナルツール",
 				"tools.hint": "winget の公式ソースから定番のコマンドラインツールを導入します。すでに入っているものは再インストールせず、LLVM や WinLibs などが提供するツールチェーンは更新しません(入手元を表示するだけです)。",
 				"tools.refresh": "状態を更新",
@@ -885,7 +1061,11 @@ window.__ModuleLoader__.load({
 				"split.label": "glob 절대 패턴 분할",
 				"split.hint": "절대 glob 패턴을 path + 상대 패턴으로 분할; 끄면 그대로 전달.",
 				"code.label": "run_code 프로그램 경로",
-				"code.hint": "run_code 프로그램에 쓴 /c/... 경로 리터럴은 실행 전에 같은 마운트 표로 변환됩니다. 주석, 보간 템플릿, $VAR, 경로가 아닌 문자열은 그대로 두고, 스캔이 불확실하면 프로그램 전체를 그대로 둡니다. 또한 프로그램에 TEMP/TMP를 채워 줍니다: 빈 env에서 Windows의 os.tmpdir()는 undefined\\temp를 반환해 엉뚱한 곳에 씁니다.",
+				"code.strict": "엄격 모드(Strict)",
+				"code.legacy": "이전 방식(Legacy)",
+				"code.hint": "Strict(기본값)는 TypeScript 문자열을 그대로 유지합니다. ⚠ Legacy는 MSYS 경로처럼 보이는 문자열을 변환하므로 라우트나 검색어를 잘못 바꿀 수 있습니다.",
+				"temp.label": "run_code 임시 폴더",
+				"temp.hint": "설정되지 않은 TEMP/TMP 값만 채웁니다. 직접 선택하기 전에는 기존 codePaths 설정(기본값은 켜짐)을 따릅니다. 소스 코드를 그대로 유지하려면 Strict를 선택하고 이 옵션을 끄세요.",
 				"bashmiss.title": "Git Bash를 찾을 수 없음 — 명령을 실행할 수 없습니다",
 				"bashmiss.body": "이 플러그인은 Git for Windows에 포함된 bash만 허용하며(WSL·MSYS2·Cygwin bash는 거부), PowerShell/cmd로 되돌아가지 않습니다 — 실행 가능한 셸을 조용히 바꿔치기하지 않고 실패를 그대로 알립니다. 아래에 bash.exe 전체 경로를 입력하거나 먼저 Git for Windows를 설치하세요.",
 				"bashmiss.tried": "순서대로 확인한 위치(모두 거부):",
@@ -912,6 +1092,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "PTC 창조 모드와 중복 제거",
 				"dedupe.label": "«창조 모드 · Git Bash» 중복 항목",
 				"dedupe.hint": "dsh-ptc-cordis-preset을 함께 설치하면 연동으로 인해 상대의 «PTC 창조 모드»가 이미 Git Bash 버전이므로, 그것과 이 플러그인의 «창조 모드 · Git Bash»는 같은 것을 가리킵니다. 중복 제거를 켜면 이 플러그인은 자기 항목을 더 이상 등록하지 않습니다(명부에서 하나 줄어듦). 기본값은 꺼짐이며 네 가지 변형은 그대로 유지됩니다. 이 스위치는 상대 설정 카드에 있는 바로 그 스위치입니다 — 양쪽이 같은 상태를 공유하므로 어느 쪽에서 바꾸든 다른 쪽에 즉시 동기화됩니다. dsh-ptc-cordis-preset이 설치되어 있을 때만 표시됩니다.",
+				"sec.diag": "진단 및 임시 출력",
+				"diag.unknown": "알 수 없음",
+				"diag.access": "권한",
+				"diag.tools": "등록 / 루트에서 표시 (에이전트 수)",
+				"diag.jobs": "작업 (실행 중 / 종료)",
+				"diag.space": "임시 출력 (저장 / 예약 / 한도)",
+				"diag.writers": "쓰기 작업 / 제한 횟수",
+				"diag.preview": "정리 미리 보기 (보호 / 만료 / 회수 가능)",
+				"diag.copy": "민감 정보가 제거된 보고서 복사",
+				"diag.copied": "복사됨",
+				"diag.failed": "복사 실패",
+				"diag.quota": "한도 (MiB)",
+				"diag.hours": "보관 기간 (시간)",
+				"diag.all": "짧은 출력도 저장",
+				"diag.note": "현재 활성화 이후만 집계합니다. 한도가 0이면 파일을 저장하지 않습니다. 만료는 안내용이며 나중에 읽거나 재생할 수 있도록 자동 삭제하지 않습니다.",
 				"sec.tools": "터미널 도구",
 				"tools.hint": "공식 winget 소스에서 자주 쓰는 명령줄 도구를 설치합니다. 이미 있는 것은 다시 설치하지 않고, LLVM·WinLibs 등이 제공하는 툴체인은 업그레이드하지 않습니다(출처만 표시합니다).",
 				"tools.refresh": "상태 새로 고침",
@@ -973,7 +1168,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Glob absoluut-patroon-splitsing",
 				"split.hint": "Een absoluut glob-patroon splitst in pad + relatief patroon; uit geeft het ongewijzigd door.",
 				"code.label": "paden in run_code-programma's",
-				"code.hint": "Pad-literalen in een run_code-programma worden vóór uitvoering via dezelfde mounttabel vertaald; opmerkingen, geïnterpoleerde templates, $VAR's en niet-pad-strings blijven ongemoeid, en bij twijfel blijft het hele programma ongewijzigd. Ook worden TEMP/TMP voor het programma gezet: met een lege env geeft os.tmpdir() op Windows undefined\\temp en schrijft het op de verkeerde plek.",
+				"code.strict": "Strikt (Strict)",
+				"code.legacy": "Oude modus (Legacy)",
+				"code.hint": "Strict (standaard) laat TypeScript-teksten intact. ⚠ Legacy zet teksten om die op MSYS-paden lijken en kan zo per ongeluk routes of zoektermen wijzigen.",
+				"temp.label": "Tijdelijke map voor run_code",
+				"temp.hint": "Vult alleen ontbrekende TEMP/TMP-waarden in. Tot je zelf kiest, geldt de oude instelling codePaths (standaard aan). Kies Strict en schakel deze optie uit om de broncode intact te laten.",
 				"bashmiss.title": "Git Bash niet gevonden — opdrachten kunnen niet lopen",
 				"bashmiss.body": "Deze plugin accepteert alleen de bash van Git for Windows (bash van WSL, MSYS2 en Cygwin wordt geweigerd) en valt nooit terug op PowerShell/cmd — hij meldt de storing in plaats van stil iets werkends in te zetten. Vul hieronder het volledige pad naar bash.exe in, of installeer eerst Git for Windows.",
 				"bashmiss.tried": "In volgorde geprobeerd (alle geweigerd):",
@@ -1000,6 +1199,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Deduplicatie met de PTC-creatiemodus",
 				"dedupe.label": "Dubbele vermelding ‘creatiemodus · Git Bash’",
 				"dedupe.hint": "Als dsh-ptc-cordis-preset meegaat, is zijn ‘PTC-creatiemodus’ door de koppeling al de Git Bash-variant, dus die en de ‘creatiemodus · Git Bash’ van deze plugin wijzen op hetzelfde. Met deduplicatie aan registreert deze plugin die eigen vermelding niet meer (één minder in de lijst); standaard uit, waardoor de vier varianten ongewijzigd blijven. Deze schakelaar is dezelfde als op de instellingenkaart van de andere kant — beide kanten delen één status, een wijziging aan één kant synct direct naar de andere. Alleen zichtbaar zolang dsh-ptc-cordis-preset is geïnstalleerd.",
+				"sec.diag": "Diagnose en tijdelijke uitvoer",
+				"diag.unknown": "Onbekend",
+				"diag.access": "Toegang",
+				"diag.tools": "Geregistreerd / zichtbaar op hoofdniveau (agenten)",
+				"diag.jobs": "Taken (actief / afgerond)",
+				"diag.space": "Tijdelijk (opgeslagen / gereserveerd / limiet)",
+				"diag.writers": "Actieve schrijvers / beperkingen",
+				"diag.preview": "Opschoningsvoorbeeld (beschermd / verlopen / vrij te maken)",
+				"diag.copy": "Geanonimiseerd rapport kopiëren",
+				"diag.copied": "Gekopieerd",
+				"diag.failed": "Kopiëren mislukt",
+				"diag.quota": "Limiet (MiB)",
+				"diag.hours": "Bewaartermijn (uren)",
+				"diag.all": "Ook korte uitvoer opslaan",
+				"diag.note": "Alleen deze activering. Bij limiet nul worden geen bestanden bewaard. Verloop is indicatief. Geen automatische verwijdering zodat later lezen en afspelen mogelijk blijven.",
 				"sec.tools": "Terminalhulpmiddelen",
 				"tools.hint": "Installeert gangbare opdrachtregelprogramma’s uit de officiële winget-bron. Wat al aanwezig is wordt nooit opnieuw geïnstalleerd, en een toolchain van LLVM, WinLibs en dergelijke wordt nooit bijgewerkt — de herkomst wordt alleen getoond.",
 				"tools.refresh": "Status vernieuwen",
@@ -1061,7 +1275,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Podział wzorców glob absolutnych",
 				"split.hint": "Absolutny wzorzec glob dzieli się na ścieżkę + wzorzec względny; wył. przekazuje bez zmian.",
 				"code.label": "ścieżki w programach run_code",
-				"code.hint": "Literały ścieżek w programie run_code są tłumaczone przez tę samą tabelę montowania przed uruchomieniem; komentarze, szablony z interpolacją, $VAR i ciągi niebędące ścieżkami pozostają nietknięte, a każda niepewność pozostawia program bez zmian. Dodatkowo ustawiane są TEMP/TMP dla programu: przy pustym env Windows zwraca z os.tmpdir() undefined\\temp i zapisuje w złym miejscu.",
+				"code.strict": "Ścisły (Strict)",
+				"code.legacy": "Poprzedni (Legacy)",
+				"code.hint": "Tryb Strict (domyślny) zachowuje ciągi znaków w TypeScript. ⚠ Tryb Legacy konwertuje ciągi przypominające ścieżki MSYS i może omyłkowo zmienić trasy lub wyszukiwane frazy.",
+				"temp.label": "Katalog tymczasowy run_code",
+				"temp.hint": "Uzupełnia tylko brakujące wartości TEMP/TMP. Do czasu dokonania wyboru obowiązuje stare ustawienie codePaths (domyślnie włączone). Aby zachować kod źródłowy bez zmian, wybierz Strict i wyłącz tę opcję.",
 				"bashmiss.title": "Nie znaleziono Git Bash — polecenia nie mogą działać",
 				"bashmiss.body": "Ta wtyczka akceptuje wyłącznie bash dołączony do Git for Windows (bash z WSL, MSYS2 i Cygwin jest odrzucany) i nigdy nie cofa się do PowerShell/cmd — zgłasza awarię zamiast po cichu podstawić działającą powłokę. Wpisz poniżej pełną ścieżkę do bash.exe albo najpierw zainstaluj Git for Windows.",
 				"bashmiss.tried": "Sprawdzone po kolei (wszystkie odrzucone):",
@@ -1088,6 +1306,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Deduplikacja z trybem tworzenia PTC",
 				"dedupe.label": "Zduplikowany wpis „tryb tworzenia · Git Bash”",
 				"dedupe.hint": "Gdy dsh-ptc-cordis-preset jest zainstalowany razem, jego „tryb tworzenia PTC” jest już dzięki powiązaniu wersją Git Bash, więc on i „tryb tworzenia · Git Bash” tej wtyczki oznaczają to samo. Po włączeniu deduplikacji ta wtyczka nie rejestruje już własnego wpisu (o jeden mniej w wykazie); domyślnie wyłączona, dzięki czemu cztery warianty pozostają bez zmian. Ten przełącznik to ten sam przełącznik na karcie ustawień drugiej strony — obie strony dzielą jeden stan, zmiana po jednej stronie natychmiast synchronizuje się z drugą. Widoczny tylko, gdy dsh-ptc-cordis-preset jest zainstalowany.",
+				"sec.diag": "Diagnostyka i dane tymczasowe",
+				"diag.unknown": "Nieznane",
+				"diag.access": "Uprawnienia",
+				"diag.tools": "Zarejestrowane / widoczne na poziomie głównym (liczba agentów)",
+				"diag.jobs": "Zadania (aktywne / zakończone)",
+				"diag.space": "Dane tymczasowe (zapisane / zarezerwowane / limit)",
+				"diag.writers": "Aktywne zapisy / ograniczenia",
+				"diag.preview": "Podgląd czyszczenia (chronione / wygasłe / do odzyskania)",
+				"diag.copy": "Kopiuj zanonimizowany raport",
+				"diag.copied": "Skopiowano",
+				"diag.failed": "Kopiowanie nie powiodło się",
+				"diag.quota": "Limit (MiB)",
+				"diag.hours": "Okres przechowywania (godziny)",
+				"diag.all": "Zapisuj też krótkie wyniki",
+				"diag.note": "Tylko bieżąca aktywacja. Zerowy limit wyłącza zapis plików. Wygaśnięcie ma charakter informacyjny. Pliki pozostają do późniejszego odczytu i odtwarzania.",
 				"sec.tools": "Narzędzia terminala",
 				"tools.hint": "Instaluje popularne narzędzia wiersza poleceń z oficjalnego źródła winget. To, co już jest, nie jest instalowane ponownie, a łańcuch narzędzi dostarczany przez LLVM, WinLibs itp. nie jest aktualizowany — pokazujemy tylko jego pochodzenie.",
 				"tools.refresh": "Odśwież stan",
@@ -1149,7 +1382,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Divisão de padrão glob absoluto",
 				"split.hint": "Um padrão glob absoluto divide em caminho + padrão relativo; desligado passa-o inalterado.",
 				"code.label": "caminhos em programas run_code",
-				"code.hint": "Literais de caminho escritos num programa run_code são traduzidos pela mesma tabela de montagem antes da execução; comentários, modelos interpolados, $VAR e strings que não são caminhos ficam intactos, e qualquer incerteza deixa o programa como está. Também são definidos TEMP/TMP para o programa: com env vazio, os.tmpdir() no Windows devolve undefined\\temp e grava no lugar errado.",
+				"code.strict": "Rigoroso (Strict)",
+				"code.legacy": "Anterior (Legacy)",
+				"code.hint": "Strict (predefinido) mantém as cadeias de texto em TypeScript. ⚠ Legacy converte textos que parecem caminhos MSYS e pode alterar rotas ou termos de pesquisa por engano.",
+				"temp.label": "Pasta temporária de run_code",
+				"temp.hint": "Preenche apenas os valores de TEMP/TMP em falta. Até escolher, aplica-se a definição anterior de codePaths (ativa por predefinição). Para manter o código-fonte intacto, escolha Strict e desative esta opção.",
 				"bashmiss.title": "Git Bash não encontrado — os comandos não podem correr",
 				"bashmiss.body": "Este plugin só aceita o bash incluído no Git for Windows (bash do WSL, MSYS2 e Cygwin são recusados) e nunca recorre ao PowerShell/cmd — reporta a falha em vez de substituir silenciosamente por algo executável. Introduza abaixo o caminho completo do bash.exe, ou instale primeiro o Git for Windows.",
 				"bashmiss.tried": "Locais testados por ordem (todos recusados):",
@@ -1176,6 +1413,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Desduplicação com o modo de criação PTC",
 				"dedupe.label": "Entrada duplicada «modo de criação · Git Bash»",
 				"dedupe.hint": "Quando o dsh-ptc-cordis-preset está instalado em conjunto, o «modo de criação PTC» dele já é a versão Git Bash graças à integração, então ele e o «modo de criação · Git Bash» deste plugin apontam para a mesma coisa. Com a desduplicação ligada, este plugin deixa de registar a sua própria entrada (uma a menos na lista); desligada por padrão, mantendo as quatro variantes inalteradas. Este interruptor é o mesmo do cartão de definições do outro lado — os dois lados partilham um único estado, e uma alteração de um lado sincroniza imediatamente com o outro. Só aparece quando o dsh-ptc-cordis-preset está instalado.",
+				"sec.diag": "Diagnóstico e saída temporária",
+				"diag.unknown": "Desconhecido",
+				"diag.access": "Permissão",
+				"diag.tools": "Registrados / visíveis na raiz (agentes)",
+				"diag.jobs": "Tarefas (em execução / concluídas)",
+				"diag.space": "Temporário (gravado / reservado / cota)",
+				"diag.writers": "Gravações ativas / limitações",
+				"diag.preview": "Prévia da limpeza (protegidos / expirados / recuperável)",
+				"diag.copy": "Copiar relatório sem dados sensíveis",
+				"diag.copied": "Copiado",
+				"diag.failed": "Falha ao copiar",
+				"diag.quota": "Cota (MiB)",
+				"diag.hours": "Retenção (horas)",
+				"diag.all": "Salvar também saídas curtas",
+				"diag.note": "Somente esta ativação. Cota zero desativa os arquivos. A expiração é apenas um aviso. Nenhum arquivo é excluído automaticamente para permitir leitura e reprodução posteriores.",
 				"sec.tools": "Ferramentas de terminal",
 				"tools.hint": "Instala ferramentas de linha de comando comuns a partir da fonte oficial winget. O que já existe nunca é reinstalado, e uma toolchain fornecida por LLVM, WinLibs ou similar nunca é atualizada — apenas mostramos a origem.",
 				"tools.refresh": "Atualizar estado",
@@ -1237,7 +1489,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Разбор абсолютного glob-шаблона",
 				"split.hint": "Абсолютный glob-шаблон разбивается на path + относительный шаблон; выкл передаёт как есть.",
 				"code.label": "пути в программах run_code",
-				"code.hint": "Строковые литералы путей в программе run_code переводятся по той же таблице монтирования до запуска; комментарии, шаблоны с интерполяцией, $VAR и строки-не-пути не трогаются, а при любой неопределённости программа остаётся без изменений. Также программе задаются TEMP/TMP: при пустом env в Windows os.tmpdir() возвращает undefined\\temp и запись идёт не туда.",
+				"code.strict": "Строгий (Strict)",
+				"code.legacy": "Прежний (Legacy)",
+				"code.hint": "Режим Strict (по умолчанию) сохраняет строки TypeScript без изменений. ⚠ Legacy преобразует строки, похожие на пути MSYS, и может по ошибке изменить маршруты или поисковые запросы.",
+				"temp.label": "Временная папка run_code",
+				"temp.hint": "Задаёт только недостающие значения TEMP/TMP. До вашего выбора действует прежняя настройка codePaths (по умолчанию включена). Чтобы сохранить исходный код без изменений, выберите Strict и отключите эту опцию.",
 				"bashmiss.title": "Git Bash не найден — команды не выполняются",
 				"bashmiss.body": "Плагин принимает только bash из состава Git for Windows (bash из WSL, MSYS2 и Cygwin отклоняется) и никогда не откатывается к PowerShell/cmd — он сообщает об ошибке, а не подменяет оболочку молча. Укажите ниже полный путь к bash.exe или сначала установите Git for Windows.",
 				"bashmiss.tried": "Проверены по порядку (все отклонены):",
@@ -1264,6 +1520,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Удаление дубликата с творческим режимом PTC",
 				"dedupe.label": "Дублирующая запись «творческий режим · Git Bash»",
 				"dedupe.hint": "Если dsh-ptc-cordis-preset установлен вместе, его «творческий режим PTC» благодаря связке уже является версией Git Bash, поэтому он и «творческий режим · Git Bash» этого плагина указывают на одно и то же. При включённом удалении дубликатов плагин больше не регистрирует свою запись (в списке на одну меньше); по умолчанию выключено, четыре варианта остаются без изменений. Этот переключатель — тот же самый на карточке настроек у второй стороны: обе стороны делят одно состояние, изменение с любой стороны сразу синхронизируется с другой. Показывается только когда установлен dsh-ptc-cordis-preset.",
+				"sec.diag": "Диагностика и временный вывод",
+				"diag.unknown": "Неизвестно",
+				"diag.access": "Доступ",
+				"diag.tools": "Зарегистрировано / видно на корневом уровне (агенты)",
+				"diag.jobs": "Задачи (выполняются / завершены)",
+				"diag.space": "Временные данные (записано / зарезервировано / квота)",
+				"diag.writers": "Активные записи / ограничения",
+				"diag.preview": "Предпросмотр очистки (защищено / истекло / можно освободить)",
+				"diag.copy": "Копировать обезличенный отчёт",
+				"diag.copied": "Скопировано",
+				"diag.failed": "Ошибка копирования",
+				"diag.quota": "Квота (МиБ)",
+				"diag.hours": "Срок хранения (часы)",
+				"diag.all": "Сохранять и короткий вывод",
+				"diag.note": "Только текущее подключение. При нулевой квоте файлы не сохраняются. Срок справочный. Для последующего чтения и воспроизведения файлы автоматически не удаляются.",
 				"sec.tools": "Терминальные инструменты",
 				"tools.hint": "Устанавливает распространённые консольные утилиты из официального источника winget. Уже имеющееся никогда не переустанавливается, а инструментарий от LLVM, WinLibs и подобных никогда не обновляется — показывается только его источник.",
 				"tools.refresh": "Обновить состояние",
@@ -1325,7 +1596,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Glob absolut mönsterdelning",
 				"split.hint": "Ett absolut glob-mönster delas i sökväg + relativt mönster; av skickar det oförändrat.",
 				"code.label": "sökvägar i run_code-program",
-				"code.hint": "Sökvägslitteraler i ett run_code-program översätts via samma monteringstabell före körning; kommentarer, interpolerade mallar, $VAR och strängar som inte är sökvägar lämnas orörda, och vid minsta osäkerhet lämnas hela programmet oförändrat. Dessutom sätts TEMP/TMP för programmet: med tom env ger os.tmpdir() i Windows undefined\\temp och skriver på fel ställe.",
+				"code.strict": "Strikt (Strict)",
+				"code.legacy": "Äldre läge (Legacy)",
+				"code.hint": "Strict (standard) bevarar TypeScript-strängar. ⚠ Legacy konverterar strängar som liknar MSYS-sökvägar och kan av misstag ändra rutter eller sökord.",
+				"temp.label": "Tillfällig mapp för run_code",
+				"temp.hint": "Fyller bara i saknade TEMP/TMP. Ärver codePaths (på som standard) tills du väljer själv. Välj Strict och stäng av detta för att lämna källkoden orörd.",
 				"bashmiss.title": "Git Bash hittades inte — kommandon kan inte köras",
 				"bashmiss.body": "Insticksmodulen accepterar bara bash som följer med Git for Windows (bash från WSL, MSYS2 och Cygwin avvisas) och faller aldrig tillbaka på PowerShell/cmd — den rapporterar felet i stället för att tyst byta in något körbart. Ange hela sökvägen till bash.exe nedan, eller installera Git for Windows först.",
 				"bashmiss.tried": "Provat i ordning (alla avvisade):",
@@ -1352,6 +1627,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Deduplicering med PTC-skaparläget",
 				"dedupe.label": "Dubblerad post ”skaparläge · Git Bash”",
 				"dedupe.hint": "När dsh-ptc-cordis-preset är installerat samtidigt är dess ”PTC-skaparläge” redan Git Bash-versionen tack vare kopplingen, så det och det här pluginets ”skaparläge · Git Bash” pekar på samma sak. Med deduplicering på registrerar pluginet inte längre sin egen post (en färre i listan); av som standard, vilket lämnar de fyra varianterna oförändrade. Den här växeln är samma växel som på motpartens inställningskort — båda sidor delar ett tillstånd, en ändring på ena sidan synkas direkt till den andra. Visas bara när dsh-ptc-cordis-preset är installerat.",
+				"sec.diag": "Diagnostik och tillfällig utdata",
+				"diag.unknown": "Okänt",
+				"diag.access": "Åtkomst",
+				"diag.tools": "Registrerade / synliga på rotnivå (agenter)",
+				"diag.jobs": "Jobb (pågående / avslutade)",
+				"diag.space": "Tillfälligt (sparat / reserverat / kvot)",
+				"diag.writers": "Aktiva skrivningar / begränsningar",
+				"diag.preview": "Förhandsgranska rensning (skyddade / utgångna / frigörbart)",
+				"diag.copy": "Kopiera avidentifierad rapport",
+				"diag.copied": "Kopierad",
+				"diag.failed": "Kopiering misslyckades",
+				"diag.quota": "Kvot (MiB)",
+				"diag.hours": "Lagringstid (timmar)",
+				"diag.all": "Spara även korta utdata",
+				"diag.note": "Endast denna aktivering. Kvoten noll stänger av filer. Utgången tid är bara en påminnelse. Inget raderas automatiskt för att möjliggöra senare läsning och uppspelning.",
 				"sec.tools": "Terminalverktyg",
 				"tools.hint": "Installerar vanliga kommandoradsverktyg från den officiella winget-källan. Det som redan finns installeras aldrig om, och en verktygskedja från LLVM, WinLibs eller liknande uppgraderas aldrig — bara dess ursprung visas.",
 				"tools.refresh": "Uppdatera status",
@@ -1413,7 +1703,11 @@ window.__ModuleLoader__.load({
 				"split.label": "การแยก pattern glob แบบสัมบูรณ์",
 				"split.hint": "pattern glob สัมบูรณ์แยกเป็น path + pattern สัมพัทธ์; ปิดส่งต่อตามเดิม",
 				"code.label": "พาธในโปรแกรม run_code",
-				"code.hint": "สตริงพาธที่เขียนในโปรแกรม run_code จะถูกแปลผ่านตาราง mount เดียวกันก่อนรัน ความคิดเห็น เทมเพลตที่มีการแทรก $VAR และสตริงที่ไม่ใช่พาธจะไม่ถูกแตะ และหากไม่แน่ใจทั้งโปรแกรมจะไม่ถูกแก้ไข และเติม TEMP/TMP ให้โปรแกรมด้วย: เมื่อ env ว่าง os.tmpdir() บน Windows จะคืน undefined\\temp แล้วเขียนผิดที่",
+				"code.strict": "เข้มงวด (Strict)",
+				"code.legacy": "แบบเดิม (Legacy)",
+				"code.hint": "Strict (ค่าเริ่มต้น) คงสตริง TypeScript ไว้ ⚠ Legacy จะแปลงสตริงที่คล้ายพาธ MSYS ซึ่งอาจแก้ไขเส้นทาง URL หรือคำค้นโดยไม่ตั้งใจ",
+				"temp.label": "โฟลเดอร์ชั่วคราวของ run_code",
+				"temp.hint": "เติมเฉพาะค่า TEMP/TMP ที่ขาดไป ใช้ค่าเดิมของ codePaths (เปิดโดยค่าเริ่มต้น) จนกว่าจะตั้งค่า หากต้องการคงซอร์สโค้ดเดิม ให้เลือก Strict และปิดตัวเลือกนี้",
 				"bashmiss.title": "ไม่พบ Git Bash — คำสั่งรันไม่ได้",
 				"bashmiss.body": "ปลั๊กอินนี้รับเฉพาะ bash ที่มากับ Git for Windows (ไม่รับ bash ของ WSL, MSYS2 และ Cygwin) และไม่ถอยไปใช้ PowerShell/cmd — จึงรายงานความล้มเหลวแทนการสลับเชลล์ที่รันได้อย่างเงียบ ๆ กรอกพาธเต็มของ bash.exe ด้านล่าง หรือติดตั้ง Git for Windows ก่อน",
 				"bashmiss.tried": "ตรวจตามลำดับแล้ว (ถูกปฏิเสธทั้งหมด):",
@@ -1440,6 +1734,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "ตัดรายการซ้ำกับโหมดสร้างสรรค์ PTC",
 				"dedupe.label": "รายการซ้ำ «โหมดสร้างสรรค์ · Git Bash»",
 				"dedupe.hint": "เมื่อติดตั้ง dsh-ptc-cordis-preset ควบคู่กัน «โหมดสร้างสรรค์ PTC» ของมันเป็นเวอร์ชัน Git Bash อยู่แล้วจากการเชื่อมโยง จึงชี้ไปที่สิ่งเดียวกันกับ «โหมดสร้างสรรค์ · Git Bash» ของปลั๊กอินนี้ เมื่อเปิดการตัดรายการซ้ำ ปลั๊กอินนี้จะไม่ลงทะเบียนรายการของตัวเองอีก (รายการในสารบบลดลงหนึ่งรายการ); ปิดไว้เป็นค่าเริ่มต้น จึงคงสี่รูปแบบไว้เหมือนเดิม สวิตช์นี้คือสวิตช์เดียวกันกับบนการ์ดตั้งค่าของอีกฝ่าย — ทั้งสองฝั่งใช้สถานะเดียวกัน แก้ที่ฝั่งใดอีกฝั่งจะซิงก์ทันที แสดงเฉพาะเมื่อติดตั้ง dsh-ptc-cordis-preset แล้วเท่านั้น",
+				"sec.diag": "การวินิจฉัยและผลลัพธ์ชั่วคราว",
+				"diag.unknown": "ไม่ทราบ",
+				"diag.access": "สิทธิ์",
+				"diag.tools": "ลงทะเบียน / มองเห็นที่ระดับรูท (จำนวนเอเจนต์)",
+				"diag.jobs": "งาน (กำลังทำ / เสร็จแล้ว)",
+				"diag.space": "ชั่วคราว (บันทึก / จอง / โควตา)",
+				"diag.writers": "กำลังเขียน / ครั้งที่ถูกจำกัด",
+				"diag.preview": "ตัวอย่างการล้าง (ป้องกัน / หมดอายุ / เรียกคืนได้)",
+				"diag.copy": "คัดลอกรายงานที่ลบข้อมูลสำคัญแล้ว",
+				"diag.copied": "คัดลอกแล้ว",
+				"diag.failed": "คัดลอกไม่สำเร็จ",
+				"diag.quota": "โควตา (MiB)",
+				"diag.hours": "เก็บไว้ (ชั่วโมง)",
+				"diag.all": "บันทึกผลลัพธ์สั้นด้วย",
+				"diag.note": "เฉพาะการเปิดใช้งานครั้งนี้ โควตาศูนย์จะไม่บันทึกไฟล์ การหมดอายุเป็นเพียงการแจ้งเตือน ไม่มีการลบอัตโนมัติเพื่อให้อ่านหรือเล่นซ้ำได้",
 				"sec.tools": "เครื่องมือเทอร์มินัล",
 				"tools.hint": "ติดตั้งเครื่องมือบรรทัดคำสั่งที่ใช้บ่อยจากแหล่ง winget อย่างเป็นทางการ สิ่งที่มีอยู่แล้วจะไม่ติดตั้งซ้ำ และ toolchain ที่มาจาก LLVM, WinLibs หรืออื่น ๆ จะไม่ถูกอัปเกรด เพียงแสดงแหล่งที่มาเท่านั้น",
 				"tools.refresh": "รีเฟรชสถานะ",
@@ -1501,7 +1810,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Glob mutlak örüntü ayrıştırma",
 				"split.hint": "Mutlak glob örüntüsü path + göreli örüntüye ayrılır; kapalı olduğu gibi geçirir.",
 				"code.label": "run_code program yolları",
-				"code.hint": "Bir run_code programında yazılan yol dizeleri çalıştırılmadan önce aynı bağlama tablosuyla çevrilir; yorumlar, enterpolasyonlu şablonlar, $VAR ve yol olmayan dizeler olduğu gibi kalır, herhangi bir belirsizlikte programın tamamı değişmeden bırakılır. Ayrıca programa TEMP/TMP verilir: boş env ile Windows'ta os.tmpdir() undefined\\temp döner ve yanlış yere yazar.",
+				"code.strict": "Katı (Strict)",
+				"code.legacy": "Eski (Legacy)",
+				"code.hint": "Strict (varsayılan) TypeScript dizelerini korur. ⚠ Legacy, MSYS yollarına benzeyen dizeleri dönüştürür ve yanlışlıkla rotaları veya arama terimlerini değiştirebilir.",
+				"temp.label": "run_code geçici dizini",
+				"temp.hint": "Yalnızca eksik TEMP/TMP değerlerini tamamlar. Ayarlanana kadar codePaths değerini (varsayılan olarak açık) kullanır. Kaynak kodunu korumak için Strict seçip bu seçeneği kapatın.",
 				"bashmiss.title": "Git Bash bulunamadı — komutlar çalışamaz",
 				"bashmiss.body": "Bu eklenti yalnızca Git for Windows ile gelen bash'i kabul eder (WSL, MSYS2 ve Cygwin bash'i reddedilir) ve asla PowerShell/cmd'ye dönmez — çalışan bir kabuğu sessizce koymak yerine hatayı bildirir. Aşağıya bash.exe'nin tam yolunu yazın veya önce Git for Windows'u kurun.",
 				"bashmiss.tried": "Sırayla denenen konumlar (hepsi reddedildi):",
@@ -1528,6 +1841,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "PTC yaratma moduyla yinelenen kaydı kaldırma",
 				"dedupe.label": "«Yaratma modu · Git Bash» yinelenen kaydı",
 				"dedupe.hint": "dsh-ptc-cordis-preset birlikte kuruluysa, bağlantı sayesinde onun «PTC yaratma modu» zaten Git Bash sürümüdür; dolayısıyla o ve bu eklentinin «Yaratma modu · Git Bash» kaydı aynı şeyi gösterir. Yinelenen kaydı kaldırma açıkken bu eklenti kendi kaydını artık kaydetmez (listede bir eksik); varsayılan olarak kapalıdır ve dört varyant değişmeden kalır. Bu anahtar, karşı tarafın ayar kartındaki anahtarın ta kendisidir — iki taraf aynı durumu paylaşır, bir taraftaki değişiklik anında diğerine eşitlenir. Yalnızca dsh-ptc-cordis-preset kurulu olduğunda görünür.",
+				"sec.diag": "Tanılama ve geçici çıktı",
+				"diag.unknown": "Bilinmiyor",
+				"diag.access": "Erişim",
+				"diag.tools": "Kayıtlı / kökte görünür (ajan sayısı)",
+				"diag.jobs": "İşler (çalışan / biten)",
+				"diag.space": "Geçici (kaydedilen / ayrılan / kota)",
+				"diag.writers": "Etkin yazma / sınırlama sayısı",
+				"diag.preview": "Temizleme önizlemesi (korunan / süresi dolan / geri alınabilir)",
+				"diag.copy": "Hassas verileri çıkarılmış raporu kopyala",
+				"diag.copied": "Kopyalandı",
+				"diag.failed": "Kopyalanamadı",
+				"diag.quota": "Kota (MiB)",
+				"diag.hours": "Saklama süresi (saat)",
+				"diag.all": "Kısa çıktıları da kaydet",
+				"diag.note": "Yalnızca bu etkinleştirme. Sıfır kota dosya kaydını kapatır. Süre sonu bilgilendirme amaçlıdır. Daha sonra okuma veya yeniden oynatma için otomatik silme yapılmaz.",
 				"sec.tools": "Terminal araçları",
 				"tools.hint": "Resmî winget kaynağından yaygın komut satırı araçlarını kurar. Zaten var olanlar asla yeniden kurulmaz ve LLVM, WinLibs vb. tarafından sağlanan bir araç zinciri asla yükseltilmez — yalnızca kaynağı gösterilir.",
 				"tools.refresh": "Durumu yenile",
@@ -1589,7 +1917,11 @@ window.__ModuleLoader__.load({
 				"split.label": "Tách pattern glob tuyệt đối",
 				"split.hint": "Pattern glob tuyệt đối tách thành path + pattern tương đối; tắt truyền nguyên văn.",
 				"code.label": "đường dẫn trong chương trình run_code",
-				"code.hint": "Chuỗi đường dẫn viết trong chương trình run_code được dịch qua cùng bảng mount trước khi chạy; chú thích, template nội suy, $VAR và chuỗi không phải đường dẫn được giữ nguyên, và mọi điểm không chắc chắn sẽ khiến cả chương trình không bị sửa. Đồng thời nạp TEMP/TMP cho chương trình: với env rỗng, os.tmpdir() trên Windows trả về undefined\\temp và ghi sai chỗ.",
+				"code.strict": "Nghiêm ngặt (Strict)",
+				"code.legacy": "Kiểu cũ (Legacy)",
+				"code.hint": "Strict (mặc định) giữ nguyên chuỗi TypeScript. ⚠ Legacy chuyển đổi chuỗi giống đường dẫn MSYS nên có thể sửa nhầm tuyến URL hoặc từ khóa tìm kiếm.",
+				"temp.label": "Thư mục tạm của run_code",
+				"temp.hint": "Chỉ điền các giá trị TEMP/TMP còn thiếu. Kế thừa codePaths (mặc định bật) cho đến khi bạn chọn. Chọn Strict và tắt tùy chọn này để giữ nguyên mã nguồn.",
 				"bashmiss.title": "Không tìm thấy Git Bash — không thể chạy lệnh",
 				"bashmiss.body": "Plugin này chỉ chấp nhận bash đi kèm Git for Windows (bash của WSL, MSYS2 và Cygwin bị từ chối) và không bao giờ lùi về PowerShell/cmd — nó báo lỗi thay vì âm thầm thay bằng shell chạy được. Hãy nhập đường dẫn đầy đủ tới bash.exe bên dưới, hoặc cài Git for Windows trước.",
 				"bashmiss.tried": "Đã dò theo thứ tự (tất cả bị từ chối):",
@@ -1616,6 +1948,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "Loại bỏ trùng lặp với chế độ sáng tạo PTC",
 				"dedupe.label": "Mục trùng lặp «chế độ sáng tạo · Git Bash»",
 				"dedupe.hint": "Khi cài chung dsh-ptc-cordis-preset, nhờ liên kết mà «chế độ sáng tạo PTC» của nó đã là bản Git Bash, nên nó và «chế độ sáng tạo · Git Bash» của plugin này cùng chỉ một thứ. Khi bật loại bỏ trùng lặp, plugin này không đăng ký mục của riêng nó nữa (danh mục bớt một mục); mặc định tắt, giữ nguyên bốn biến thể. Công tắc này chính là công tắc trên thẻ cài đặt của bên kia — hai bên dùng chung một trạng thái, thay đổi ở bên nào cũng đồng bộ ngay sang bên kia. Chỉ hiện khi đã cài dsh-ptc-cordis-preset.",
+				"sec.diag": "Chẩn đoán và đầu ra tạm thời",
+				"diag.unknown": "Không rõ",
+				"diag.access": "Quyền",
+				"diag.tools": "Đã đăng ký / hiển thị ở gốc (số tác nhân)",
+				"diag.jobs": "Tác vụ (đang chạy / đã xong)",
+				"diag.space": "Tạm thời (đã lưu / đã đặt trước / hạn mức)",
+				"diag.writers": "Đang ghi / số lần bị giới hạn",
+				"diag.preview": "Xem trước dọn dẹp (được bảo vệ / hết hạn / có thể thu hồi)",
+				"diag.copy": "Sao chép báo cáo đã ẩn dữ liệu nhạy cảm",
+				"diag.copied": "Đã sao chép",
+				"diag.failed": "Sao chép thất bại",
+				"diag.quota": "Hạn mức (MiB)",
+				"diag.hours": "Thời gian lưu (giờ)",
+				"diag.all": "Lưu cả đầu ra ngắn",
+				"diag.note": "Chỉ lần kích hoạt này. Hạn mức 0 tắt lưu tệp. Hết hạn chỉ là thông báo. Không tự động xóa để có thể đọc hoặc phát lại sau.",
 				"sec.tools": "Công cụ terminal",
 				"tools.hint": "Cài các công cụ dòng lệnh phổ biến từ nguồn winget chính thức. Thứ đã có sẽ không bao giờ được cài lại, và bộ công cụ do LLVM, WinLibs… cung cấp sẽ không bao giờ bị nâng cấp — chỉ hiển thị nguồn gốc.",
 				"tools.refresh": "Làm mới trạng thái",
@@ -1677,7 +2024,11 @@ window.__ModuleLoader__.load({
 				"split.label": "glob 絕對路徑拆分",
 				"split.hint": "glob 嘅絕對 pattern 自動拆做 path + 相對 pattern;關閉就原樣傳遞。",
 				"code.label": "run_code 程式內路徑",
-				"code.hint": "run_code 程式內寫的 /c/... 路徑字面量會在執行前按同一張掛載表翻譯;註解、插值模板、$VAR 與非路徑字串不動,掃描有任何不確定就整份不改。 並為程式補上 TEMP/TMP:空 env 下 Windows 的 os.tmpdir() 會得到 undefined\\temp,程式會靜默寫錯位置。",
+				"code.strict": "嚴格（Strict）",
+				"code.legacy": "舊版（Legacy）",
+				"code.hint": "Strict（預設）保留 TypeScript 字串。⚠ Legacy 會轉換看似 MSYS 路徑的字串，可能誤改路由或搜尋詞。",
+				"temp.label": "run_code 暫存目錄",
+				"temp.hint": "只補上缺少的 TEMP/TMP。未設定時沿用舊開關 codePaths，預設啟用。若要保留完整原始碼，請選 Strict 並停用此項。",
 				"bashmiss.title": "搵唔到 Git Bash —— 命令行唔到",
 				"bashmiss.body": "本插件淨係用 Git for Windows 跟機嘅 bash(WSL、MSYS2、Cygwin 嘅 bash 一律唔收),亦都唔會退返去 PowerShell/cmd —— 所以呢度只會報錯,唔會偷偷換個行得嘅頂上。喺下面填 bash.exe 嘅完整路徑,或者先裝 Git for Windows。",
 				"bashmiss.tried": "按次序探過呢啲位置(全部拒絕):",
@@ -1704,6 +2055,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "與 PTC 創造模式去重",
 				"dedupe.label": "「創造模式 · Git Bash」重複項",
 				"dedupe.hint": "裝埋 dsh-ptc-cordis-preset 嗰陣,佢嘅「PTC 創造模式」喺聯動下已經係 Git Bash 版,同本插件嘅「創造模式 · Git Bash」指向同一件事。開咗去重之後本插件唔再註冊嗰一條(名錄少一項);預設關閉,保持四個變體不變。呢個開關就係對方設定卡上面同一個開關——兩邊共享同一份狀態,任一邊改動另一邊即刻同步。只喺已安裝 dsh-ptc-cordis-preset 時顯示。",
+				"sec.diag": "診斷與暫存輸出",
+				"diag.unknown": "未知",
+				"diag.access": "權限",
+				"diag.tools": "註冊數 / 根工具可見數（按 Agent）",
+				"diag.jobs": "工作（執行中 / 結束）",
+				"diag.space": "暫存輸出（已寫入 / 預留 / 配額）",
+				"diag.writers": "寫入工作 / 受限次數",
+				"diag.preview": "清理預覽（受保護 / 已過期 / 可回收）",
+				"diag.copy": "複製已去識別的報告",
+				"diag.copied": "已複製",
+				"diag.failed": "複製失敗",
+				"diag.quota": "配額（MiB）",
+				"diag.hours": "保留期（小時）",
+				"diag.all": "同時儲存簡短輸出",
+				"diag.note": "只統計本次載入。配額為 0 時不儲存檔案。過期只作提示，未讀或重播可能仍需要檔案，不會自動刪除。",
 				"sec.tools": "終端工具",
 				"tools.hint": "由 winget 官方源安裝常用命令列工具。已經有嘅(唔理乜來源)一律唔會重複安裝;LLVM、WinLibs 等提供嘅工具鏈亦都唔會升級,只會照實顯示來源。",
 				"tools.refresh": "更新狀態",
@@ -1765,7 +2131,11 @@ window.__ModuleLoader__.load({
 				"split.label": "glob 絕對路徑拆分",
 				"split.hint": "glob 嘅絕對 pattern 自動拆做 path + 相對 pattern;關閉就原樣傳遞。",
 				"code.label": "run_code 程式內路徑",
-				"code.hint": "run_code 程式內寫的 /c/... 路徑字面量會在執行前按同一張掛載表翻譯;註解、插值模板、$VAR 與非路徑字串不動,掃描有任何不確定就整份不改。 並為程式補上 TEMP/TMP:空 env 下 Windows 的 os.tmpdir() 會得到 undefined\\temp,程式會靜默寫錯位置。",
+				"code.strict": "嚴格（Strict）",
+				"code.legacy": "舊版（Legacy）",
+				"code.hint": "Strict（預設）保留 TypeScript 字串。⚠ Legacy 會轉換看似 MSYS 路徑的字串，可能誤改路由或搜尋詞。",
+				"temp.label": "run_code 暫存目錄",
+				"temp.hint": "只補上缺少的 TEMP/TMP。未設定時沿用舊開關 codePaths，預設啟用。若要保留完整原始碼，請選 Strict 並停用此項。",
 				"bashmiss.title": "搵唔到 Git Bash —— 命令行唔到",
 				"bashmiss.body": "本插件淨係用 Git for Windows 跟機嘅 bash(WSL、MSYS2、Cygwin 嘅 bash 一律唔收),亦都唔會退返去 PowerShell/cmd —— 所以呢度只會報錯,唔會偷偷換個行得嘅頂上。喺下面填 bash.exe 嘅完整路徑,或者先裝 Git for Windows。",
 				"bashmiss.tried": "按次序探過呢啲位置(全部拒絕):",
@@ -1792,6 +2162,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "與 PTC 創造模式去重",
 				"dedupe.label": "「創造模式 · Git Bash」重複項",
 				"dedupe.hint": "裝埋 dsh-ptc-cordis-preset 嗰陣,佢嘅「PTC 創造模式」喺聯動下已經係 Git Bash 版,同本插件嘅「創造模式 · Git Bash」指向同一件事。開咗去重之後本插件唔再註冊嗰一條(名錄少一項);預設關閉,保持四個變體不變。呢個開關就係對方設定卡上面同一個開關——兩邊共享同一份狀態,任一邊改動另一邊即刻同步。只喺已安裝 dsh-ptc-cordis-preset 時顯示。",
+				"sec.diag": "診斷與暫存輸出",
+				"diag.unknown": "未知",
+				"diag.access": "權限",
+				"diag.tools": "註冊數 / 根工具可見數（按 Agent）",
+				"diag.jobs": "工作（執行中 / 結束）",
+				"diag.space": "暫存輸出（已寫入 / 預留 / 配額）",
+				"diag.writers": "寫入工作 / 受限次數",
+				"diag.preview": "清理預覽（受保護 / 已過期 / 可回收）",
+				"diag.copy": "複製已去識別的報告",
+				"diag.copied": "已複製",
+				"diag.failed": "複製失敗",
+				"diag.quota": "配額（MiB）",
+				"diag.hours": "保留期（小時）",
+				"diag.all": "同時儲存簡短輸出",
+				"diag.note": "只統計本次載入。配額為 0 時不儲存檔案。過期只作提示，未讀或重播可能仍需要檔案，不會自動刪除。",
 				"sec.tools": "終端工具",
 				"tools.hint": "由 winget 官方源安裝常用命令列工具。已經有嘅(唔理乜來源)一律唔會重複安裝;LLVM、WinLibs 等提供嘅工具鏈亦都唔會升級,只會照實顯示來源。",
 				"tools.refresh": "更新狀態",
@@ -1853,7 +2238,11 @@ window.__ModuleLoader__.load({
 				"split.label": "glob 絕對路徑拆分",
 				"split.hint": "glob 的絕對 pattern 自動拆為 path + 相對 pattern;關閉則原樣傳遞。",
 				"code.label": "run_code 程式內路徑",
-				"code.hint": "run_code 程式內寫的 /c/... 路徑字面量會在執行前按同一張掛載表翻譯;註解、插值模板、$VAR 與非路徑字串不動,掃描有任何不確定就整份不改。 並為程式補上 TEMP/TMP:空 env 下 Windows 的 os.tmpdir() 會得到 undefined\\temp,程式會靜默寫錯位置。",
+				"code.strict": "嚴格（Strict）",
+				"code.legacy": "舊版（Legacy）",
+				"code.hint": "Strict（預設）保留 TypeScript 字串。⚠ Legacy 會轉換看似 MSYS 路徑的字串，可能誤改路由或搜尋詞。",
+				"temp.label": "run_code 暫存目錄",
+				"temp.hint": "只補上缺少的 TEMP/TMP。未設定時沿用舊開關 codePaths，預設啟用。若要保留完整原始碼，請選 Strict 並停用此項。",
 				"bashmiss.title": "找不到 Git Bash —— 命令無法執行",
 				"bashmiss.body": "本外掛只採用 Git for Windows 隨附的 bash(不接受 WSL、MSYS2、Cygwin 的 bash),也不會退回 PowerShell/cmd —— 因此這裡只回報錯誤,不會偷偷換一個能跑的頂上。請在下方填寫 bash.exe 的完整路徑,或先安裝 Git for Windows。",
 				"bashmiss.tried": "已依序探測這些位置(全部拒絕):",
@@ -1880,6 +2269,21 @@ window.__ModuleLoader__.load({
 				"sec.dedupe": "與 PTC 創造模式去重",
 				"dedupe.label": "「創造模式 · Git Bash」重複項目",
 				"dedupe.hint": "同時安裝 dsh-ptc-cordis-preset 時,它的「PTC 創造模式」在聯動下已是 Git Bash 版,與本插件的「創造模式 · Git Bash」指向同一件事。開啟去重後本插件不再註冊那一條(清單少一項);預設關閉,保持四個變體不變。這個開關就是對方設定卡上的同一個開關——兩側共享同一份狀態,任一側改動另一側立即同步。僅在已安裝 dsh-ptc-cordis-preset 時顯示。",
+				"sec.diag": "診斷與暫存輸出",
+				"diag.unknown": "未知",
+				"diag.access": "權限",
+				"diag.tools": "註冊數 / 根工具可見數（按 Agent）",
+				"diag.jobs": "工作（執行中 / 結束）",
+				"diag.space": "暫存輸出（已寫入 / 預留 / 配額）",
+				"diag.writers": "寫入工作 / 受限次數",
+				"diag.preview": "清理預覽（受保護 / 已過期 / 可回收）",
+				"diag.copy": "複製已去識別的報告",
+				"diag.copied": "已複製",
+				"diag.failed": "複製失敗",
+				"diag.quota": "配額（MiB）",
+				"diag.hours": "保留期（小時）",
+				"diag.all": "同時儲存簡短輸出",
+				"diag.note": "只統計本次載入。配額為 0 時不儲存檔案。過期只作提示，未讀或重播可能仍需要檔案，不會自動刪除。",
 				"sec.tools": "終端工具",
 				"tools.hint": "從 winget 官方來源安裝常用命令列工具。已經存在的(不論來源)一律不重複安裝;由 LLVM、WinLibs 等提供的工具鏈也不會被升級,只會如實顯示來源。",
 				"tools.refresh": "重新整理狀態",
@@ -1923,15 +2327,6 @@ window.__ModuleLoader__.load({
 
 		function hasOwnKey(bag, key) {
 			return Object.prototype.hasOwnProperty.call(bag, key);
-		}
-
-		/* Issue #35: how long the entry in flight has been running, in the
-		   locale-neutral "2m13s" / "47s" form — a duration needs no words. */
-		function formatElapsed(ms) {
-			var total = Math.max(0, Math.round(ms / 1000));
-			var m = Math.floor(total / 60);
-			var s = total % 60;
-			return m > 0 ? m + "m" + (s < 10 ? "0" + s : "" + s) + "s" : s + "s";
 		}
 
 		/* Resolve one locale tag against what this plugin ships: the exact tag,
@@ -1983,6 +2378,18 @@ window.__ModuleLoader__.load({
 				if (hasOwnKey(cachedDict, key)) return cachedDict[key];
 				return hasOwnKey(en, key) ? en[key] : key;
 			};
+		}
+		return {
+			translatorOf: translatorOf,
+			register: function (ctx) { return ctx.locale.register(NS, Object.assign({ zh: zh, en: en }, LOCALES)); },
+		};
+		}
+
+		function formatElapsed(ms) {
+			var total = Math.max(0, Math.round(ms / 1000));
+			var m = Math.floor(total / 60);
+			var s = total % 60;
+			return m > 0 ? m + "m" + (s < 10 ? "0" + s : "" + s) + "s" : s + "s";
 		}
 
 		// ── styles (gb- prefixed; tokens mirror PluginCard.module.css) ─────────
@@ -2159,6 +2566,114 @@ window.__ModuleLoader__.load({
 		 */
 		/** Host route serving the winget toolchain status and job control. */
 		var TOOLS_URL = "dsh-gitbash-shell/api/tools";
+		// Only a typed projection reaches React state or the clipboard. Never
+		// include the response object, status route, error text or form values.
+		function diagnosticSnapshot(data) {
+			function version(v) { return typeof v === "string" && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v) ? v : null; }
+			function count(n) { return Number.isSafeInteger(n) && n >= 0 ? n : null; }
+			function counts(source, keys) {
+				var result = {};
+				keys.forEach(function (key) { result[key] = source && typeof source === "object" ? count(source[key]) : null; });
+				return result;
+			}
+			var tools = ["bash", "gitbash_native", "gitbash_to_native_path"];
+			return {
+				version: version(data.version), node: version(data.node),
+				bashAvailable: typeof data.bashAvailable === "boolean" ? data.bashAvailable : null,
+				agents: count(data.agents), ptc: count(data.ptc),
+				policy: ["read-only", "workspace-write", "danger-full-access", "mixed"].includes(data.policy) ? data.policy : null,
+				registered: counts(data.registered, tools), visible: counts(data.visible, tools.concat("pwsh")),
+				jobs: counts(data.jobs, ["running", "finished"]),
+				storage: counts(data.storage, ["active", "reservedBytes", "storedBytes", "quotaBytes", "retentionHours", "protected", "expired", "reclaimableBytes", "limited"]),
+			};
+		}
+
+		// Only mounted inside the open fold. Request once per explicit refresh
+		// or accepted configuration change, with no timer or background polling.
+		function Diagnostics(props) {
+			var t = props.t, value = props.value;
+			var snapshot = useState(null), refresh = useState(0), notice = useState("");
+			var current = React.useRef(null);
+			var quota = value.nativeQuotaMiB === undefined ? 256 : value.nativeQuotaMiB;
+			if (!Number.isSafeInteger(quota) || quota < 0 || quota > 4096) quota = 0;
+			var hours = value.nativeRetentionHours;
+			if (!Number.isSafeInteger(hours) || hours < 1 || hours > 8760) hours = 24;
+			var saveAll = value.nativeSaveAll === true;
+			useEffect(function () {
+				var alive = true;
+				var abort = typeof AbortController === "function" ? new AbortController() : null;
+				snapshot[1](null);
+				notice[1]("");
+				async function load() {
+					try {
+						var res = await fetch("dsh-gitbash-shell/api/diagnostics", {
+							cache: "no-store", signal: abort ? abort.signal : undefined, headers: { accept: "application/json" },
+						});
+						if (!res.ok) throw new Error();
+						var data = await res.json();
+						if (alive) {
+							current.current = diagnosticSnapshot(data);
+							snapshot[1](current.current);
+						}
+					} catch (_) { if (alive) snapshot[1](false); }
+				}
+				load();
+				return function () { alive = false; current.current = null; if (abort) abort.abort(); };
+			}, [refresh[0], quota, hours, saveAll]);
+			var report = snapshot[0];
+			var unknown = t("diag.unknown");
+			function show(n) { return n === null ? unknown : String(n); }
+			function size(n) { return n === null ? unknown : n < 1048576 ? n + " B" : (n / 1048576).toFixed(2) + " MiB"; }
+			function line(label, text) {
+				return E("div", { className: "gb-row", style: { flexWrap: "wrap", justifyContent: "space-between", overflowWrap: "anywhere" } },
+					E("span", null, label), E("strong", null, text));
+			}
+			function summary(d) {
+				var s = d.storage;
+				function tool(name) { return line(name, show(d.registered[name]) + " / " + show(d.visible[name])); }
+				return E("div", { className: "gb-stack" },
+					line("dsh-gitbash-shell · Node.js", show(d.version) + " · " + show(d.node)),
+					line("Git Bash", d.bashAvailable === null ? unknown : d.bashAvailable ? "✓" : "✗"),
+					line(t("diag.access"), show(d.policy)),
+					line("PTC (run_code) / Agent", show(d.ptc) + " / " + show(d.agents)),
+					E("p", { className: "gb-hint" }, t("diag.tools")),
+					tool("bash"), tool("gitbash_native"), tool("gitbash_to_native_path"), line("pwsh", "— / " + show(d.visible.pwsh)),
+					line(t("diag.jobs"), show(d.jobs.running) + " / " + show(d.jobs.finished)),
+					line(t("diag.space"), [s.storedBytes, s.reservedBytes, s.quotaBytes].map(size).join(" / ")),
+					line(t("diag.writers"), show(s.active) + " / " + show(s.limited)),
+					line(t("diag.preview"), [show(s.protected), show(s.expired), size(s.reclaimableBytes)].join(" / ")),
+				);
+			}
+			async function copyReport() {
+				if (!report || current.current !== report) return;
+				var message;
+				try {
+					await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+					message = "diag.copied";
+				} catch (_) { message = "diag.failed"; }
+				if (current.current === report) notice[1](message);
+			}
+			function choice(key, label, selected, choices) {
+				if (!choices.includes(selected)) choices.push(selected);
+				return E("label", { className: "gb-row" }, t(label),
+					E("select", { className: "gb-input", value: selected, onChange: function (event) {
+						var next = Number(event.target.value);
+						if (choices.includes(next) && next !== selected) props.writeField(key, next);
+					} }, choices.map(function (n) { return E("option", { key: n, value: n }, String(n)); })));
+			}
+			return E("div", { className: "gb-stack" },
+				report ? summary(report) : E("p", { className: "gb-hint", role: "status" }, report === null ? t("tools.loading") : unknown),
+				E("div", { className: "gb-row", style: { flexWrap: "wrap" } },
+					E("button", { type: "button", className: "gb-saveBtn", onClick: function () { refresh[1](refresh[0] + 1); } }, t("tools.refresh")),
+					E("button", { type: "button", className: "gb-saveBtn", disabled: !report, onClick: copyReport }, t("diag.copy")),
+					E("span", { role: "status" }, notice[0] ? t(notice[0]) : "")),
+				choice("nativeQuotaMiB", "diag.quota", quota, [0, 16, 64, 128, 256, 512, 1024, 4096]),
+				choice("nativeRetentionHours", "diag.hours", hours, [1, 6, 24, 72, 168, 720, 8760]),
+				E("label", { className: "gb-row" }, E("input", { type: "checkbox", checked: saveAll,
+					onChange: function (event) { props.writeField("nativeSaveAll", event.target.checked); } }), t("diag.all")),
+				E("p", { className: "gb-hint" }, t("diag.note")),
+			);
+		}
 
 		function GitBashCard(props) {
 			var t = typeof props.t === "function" ? props.t : function (key) { return key; };
@@ -2297,8 +2812,8 @@ window.__ModuleLoader__.load({
 				return String(text || "").split(/[,\s]+/).map(function (entry) { return entry.trim(); }).filter(function (entry) { return entry.length > 0; });
 			}
 
-			/* v0.38.0: the card's sections are FOLDERS. All seven stay collapsed
-			   by default — the user scans seven labelled header rows, expands the
+			/* The card's sections are FOLDERS. All stay collapsed
+			   by default — the user scans labelled header rows, expands the
 			   one theme they recognise, and finds the switch inside it (user
 			   request verbatim: "内部可以折叠,这样我找的时候就只需要去展开我大概
 			   知道的某个设置主题"). State must sit before the early return. */
@@ -2399,7 +2914,7 @@ window.__ModuleLoader__.load({
 			   comes back null there), so every section silently degraded to a
 			   static title+stack pile. Self-drawing costs one button + one
 			   conditional: header row visible at all times, body only while
-			   open. All sections stay collapsed by default — seven labelled
+			   open. All sections stay collapsed by default — labelled
 			   header rows to scan. */
 			function fold(titleKey) {
 				var body = [];
@@ -2426,7 +2941,10 @@ window.__ModuleLoader__.load({
 			var mounts = snap.value.virtualMounts !== false;
 			var errs = snap.value.errorDialect !== false;
 			var splits = snap.value.globSplit !== false;
-			var codes = snap.value.codePaths !== false;
+			// Only an explicit Legacy selection scans source. The previous switch
+			// supplies the initial TEMP/TMP preference until the user sets it here.
+			var legacy = value.programPathMode === "legacy";
+			var seedTemp = typeof value.programTemp === "boolean" ? value.programTemp : value.codePaths !== false;
 			// v0.27.0: delegated agents (subagents / team members / nested
 			// children) participate in the dialect unless this is switched off.
 			var subagents = snap.value.subagentDialect !== false;
@@ -2488,13 +3006,22 @@ window.__ModuleLoader__.load({
 				E("p", { className: "gb-hint" }, t("split.hint")),
 				E("div", { className: "gb-row" },
 					E("span", { className: "gb-rowLabel" }, t("code.label") + ":"),
-					E("span", { className: "gb-rowValue" }, codes ? t("state.on") : t("state.off")),
+					E("span", { className: "gb-rowValue" }, legacy ? t("code.legacy") : t("code.strict")),
 				),
-				E("div", { className: "gb-seg" },
-					E("button", { type: "button", className: "gb-segBtn" + (codes ? " gb-segActive" : ""), onClick: function () { if (!codes) writeField("codePaths", true); } }, t("switch.on")),
-					E("button", { type: "button", className: "gb-segBtn" + (!codes ? " gb-segActive" : ""), onClick: function () { if (codes) writeField("codePaths", false); } }, t("switch.off")),
+				E("div", { className: "gb-seg", role: "group", "aria-label": t("code.label") },
+					E("button", { type: "button", "aria-pressed": !legacy, className: "gb-segBtn" + (!legacy ? " gb-segActive" : ""), onClick: function () { if (legacy) writeField("programPathMode", "strict"); } }, t("code.strict")),
+					E("button", { type: "button", "aria-pressed": legacy, className: "gb-segBtn" + (legacy ? " gb-segActive" : ""), onClick: function () { if (!legacy) writeField("programPathMode", "legacy"); } }, t("code.legacy")),
 				),
 				E("p", { className: "gb-hint" }, t("code.hint")),
+				E("div", { className: "gb-row" },
+					E("span", { className: "gb-rowLabel" }, t("temp.label") + ":"),
+					E("span", { className: "gb-rowValue" }, seedTemp ? t("state.on") : t("state.off")),
+				),
+				E("div", { className: "gb-seg", role: "group", "aria-label": t("temp.label") },
+					E("button", { type: "button", "aria-pressed": seedTemp, className: "gb-segBtn" + (seedTemp ? " gb-segActive" : ""), onClick: function () { if (!seedTemp) writeField("programTemp", true); } }, t("switch.on")),
+					E("button", { type: "button", "aria-pressed": !seedTemp, className: "gb-segBtn" + (!seedTemp ? " gb-segActive" : ""), onClick: function () { if (seedTemp) writeField("programTemp", false); } }, t("switch.off")),
+				),
+				E("p", { className: "gb-hint" }, t("temp.hint")),
 				E("div", { className: "gb-row" },
 					E("span", { className: "gb-rowLabel" }, t("sub.label") + ":"),
 					E("span", { className: "gb-rowValue" }, subagents ? t("state.on") : t("state.off")),
@@ -2879,6 +3406,7 @@ window.__ModuleLoader__.load({
 					E("p", { className: "gb-hint" }, t("tools.hint")),
 			);
 
+			var diagnosticsSection = fold("sec.diag", E(Diagnostics, { t: t, value: value, writeField: writeField }));
 			var bodyContent = E("div", { className: "gb-body" },
 				modeSection,
 				inlineSection,
@@ -2886,6 +3414,7 @@ window.__ModuleLoader__.load({
 				executorSection,
 				terminalSection,
 				toolsSection,
+				diagnosticsSection,
 				peerSection,
 				error ? E("p", { className: "gb-error" }, error) : null,
 			);
@@ -3347,7 +3876,7 @@ window.__ModuleLoader__.load({
 					/* Every shipped dictionary rides the DSH locale registry, so host-side
 					   consumers read the same copy the card does; a missing service simply
 					   means the card is the only reader. */
-					var disposeDict = ctx.locale.register(NS, Object.assign({ zh: zh, en: en }, LOCALES));
+					var disposeDict = copy.register(ctx);
 					if (typeof disposeDict === "function") disposers.push(disposeDict);
 				} catch (error) {
 					console.warn(TAG + " dictionary registration failed:", error && error.message ? error.message : error);

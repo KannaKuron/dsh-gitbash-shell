@@ -29,3 +29,16 @@ export async function executeTool(tools, { name, callId, arguments: args, ...inp
 export function sdkSchemas(tools, scope) {
   return listedTools(tools, scope).map(tool => ({ name: tool.name, output: tool.output.schema }))
 }
+
+export async function captureContext(tools, agent) {
+  const { ToolStep } = await import('@deepseek-ai/dsh-tools/pipeline')
+  const context = { agent, scope: agent }
+  if (ToolStep) context.toolStep = ToolStep.capture(tools, agent)
+  else context.toolSet = await tools.resolve({ agent, signal: new AbortController().signal })
+  return context
+}
+
+export function bashAdvice(prompt) {
+  return [prompt.tools.find(tool => tool.name === 'bash')?.description,
+    ...prompt.contexts.filter(row => row.name === 'gitbash-shell:step-routing').map(row => row.text)].join('\n')
+}

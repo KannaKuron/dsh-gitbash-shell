@@ -216,8 +216,8 @@ test('path-tool: typed author-schema data (captured defineTool)', () => {
   assert.equal(typeof captured.output.render, 'function')
   assert.equal(captured.isConcurrencySafe, true)
   assert.equal(captured.description, pathToolDescription())
-  assert.match(captured.description, /Call this ONLY when the full value is already known to be a single filesystem path/)
-  assert.match(captured.description, /REJECTED with an explicit error/)
+  assert.match(captured.description, /convert a complete caller-declared MSYS filesystem path/)
+  assert.match(captured.description, /unknown roots or missing mount facts reject/)
   assert.match(captured.description, /no filesystem I\/O/)
 })
 

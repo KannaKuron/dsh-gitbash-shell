@@ -1,16 +1,109 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { terminalDialect } from '../src/terminal-bundle.js'
+import { programRoutingFor, stepRoutingHintFor } from '../src/tool-routing.js'
 import { readFileSync } from 'node:fs'
-import { rewriteCodePaths, scanCodeLiterals, runCodeHintFor, translateDispatch, dialectApplies, windowsToMsys, rewriteResultPaths, rewriteErrorContent, rewriteErrorMessage } from '../src/index.js'
+import { rewriteCodePaths, scanCodeLiterals, runCodeHintFor, translateDispatch, dialectApplies, rewriteResultPaths, rewriteErrorContent, rewriteErrorMessage } from '../src/index.js'
 import { bashDescription, createBashToolModule } from '../src/bash-tool.js'
 import { applyToolRouting, toolRoutingHintFor } from '../src/inline-tools.js'
 import { pathToolDescription } from '../src/path-tool.js'
+import { listedToolNames, remoteBinding, rootInterface, usesBindingView } from '../src/tool-face.js'
+import { createExecHostBashRunners } from '../src/exec-host-bash.js'
+import { createEnvironmentBashRunners } from '../src/environment-bash.js'
 import { renderResult, renderBackground, renderJobRead, renderPromoted, processOutcome, bashPresentationMeta, terminalResult } from '../src/bash-render.js'
 
 const env = { home: 'C:/Users/审计', tmpDir: 'C:/Temp', gitRoot: 'C:/Program Files/Git' }
 const sandbox = { mode: 'workspace-write', denied: false, enforcement: 'unconfined' }
 const result = { stdout: { text: '', truncated: false }, stderr: { text: '', truncated: false }, exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 1000, sandbox }
+
+test('tool-face: independent view and root capabilities respect the supplied scope', () => {
+  const child = {}
+  const legacy = {
+    get getAll() { throw new Error('unavailable') },
+    definitions(scope) { assert.equal(this, legacy); return scope === child ? [] : [{ name: 'bash' }] },
+    setExecutor() { assert.fail('observation must not mutate the root') },
+  }
+  assert.equal(usesBindingView(legacy), true)
+  assert.equal(rootInterface(legacy), 'executor')
+  assert.deepEqual(listedToolNames(legacy, child), [])
+  assert.deepEqual(listedToolNames(legacy), ['bash'])
+  const both = { getAll: () => [{ name: 'run_code' }], definitions: legacy.definitions, setExecutor() {}, setRoot() {} }
+  assert.equal(rootInterface(both), 'root')
+  assert.equal(usesBindingView(both), false)
+  assert.deepEqual(listedToolNames(both), ['run_code'])
+  assert.equal(rootInterface({}), undefined)
+  assert.equal(listedToolNames({ schemas() { assert.fail() } }, child, { definitionsOnly: true }), undefined)
+})
+
+test('tool-face: host and environment binding precedence also protects remote path data', () => {
+  const environment = { id: 'old' }
+  const host = { id: 'new' }
+  assert.equal(remoteBinding({}), undefined)
+  assert.deepEqual(remoteBinding({ environment }), { kind: 'environment', target: environment })
+  assert.deepEqual(remoteBinding({ host, environment }), { kind: 'host', target: host })
+  for (const remote of [{ host }, { environment }, { host: null }]) {
+    const args = { file_path: '/c/order' }
+    assert.equal(translateDispatch({ ...remote, name: 'read', arguments: args }, { posixPaths: true }, env), args)
+  }
+})
+
+for (const [create, service, key, prefix, label] of [
+  [createExecHostBashRunners, 'execHosts', 'escalationHost', 'EXEC_HOST', 'host'],
+  [createEnvironmentBashRunners, 'environments', 'escalationEnvironment', 'ENVIRONMENT', 'environment'],
+]) {
+  test(`remote contract: ${label} identity, validation, interruption and cancellation`, async () => {
+    let validate, answer, cleanup
+    const target = { id: 'box', cwd: '/mnt/src' }
+    const call = { command: 'fixture', workdir: '../out', maxBytes: 20, timeoutMs: 20 }
+    const registry = {
+      handle(id) { assert.equal(id, 'box'); return 8 },
+      get(handle) { assert.equal(handle, 8); return { displayName: 'remote box' } },
+      define(fn, options) {
+        validate = options.result.safeParse
+        return async (handle, args, options) => {
+          assert.equal(handle, 8)
+          assert.equal(args.workdir, '../out')
+          return answer(options)
+        }
+      },
+    }
+    const runner = create({ ctx: { inject([name], apply) {
+      assert.equal(name, service)
+      apply({ [service]: registry, effect: install => { cleanup = install() } })
+    } }, escalationModes: [], sandboxModule: { remoteSandboxPolicy() {} }, warn: assert.fail })
+    const signal = new AbortController().signal
+    assert.deepEqual(await runner[key](target, signal), { name: 'remote box', directory: '/mnt/src' })
+    const body = { kind: 'exited', cwd: '/mnt/out', stdout: result.stdout, stderr: result.stderr, exitCode: 7, signal: null }
+    assert.equal(validate(body).success, true)
+    for (const bad of [false, {}, { ...body, exitCode: '7' }, { ...body, stderr: {} }, { ...body, sandbox }]) {
+      assert.equal(validate(bad).success, false)
+    }
+    answer = () => ({ kind: 'workdir', cwd: '/mnt/out' })
+    await assert.rejects(runner.run(target, signal, call), new RegExp(`not a directory .*${label} "box"`))
+    answer = () => ({ kind: 'platform', platform: 'win32' })
+    await assert.rejects(runner.run(target, signal, call), { code: 'REMOTE_SHELL_UNSUPPORTED' })
+    answer = ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    const timeout = await runner.run(target, signal, call)
+    assert.equal(timeout.timedOut, true)
+    assert.equal(timeout.cwd, '/mnt/out')
+    assert.equal(timeout.exitCode, null)
+    for (const [code, cancel, status, detail] of [
+      ['RUN_STOPPED', true, 'killed', /stopped/], ['OUTCOME_UNKNOWN', false, 'failed', /before the command finished.*unknown/],
+      ['OUTCOME_UNKNOWN', true, 'failed', /before it confirmed.*unknown/],
+    ]) {
+      answer = ({ awaitStop }) => { assert.equal(awaitStop, true); throw Object.assign(new Error('lost'), { code: `${prefix}_${code}` }) }
+      const started = runner.start(target, call)
+      assert.equal(started.cwd, '/mnt/out')
+      const job = started.run({ append: assert.fail })
+      if (cancel) job.cancel()
+      const finished = await job.done
+      assert.equal(finished.status, status)
+      assert.match(finished.detail, detail)
+      assert.ok(finished.detail.includes(`${label} "box"`))
+    }
+    cleanup()
+    await assert.rejects(runner.run(target, signal, call), { code: `${label.toUpperCase()}_UNAVAILABLE` })
+  })
+}
 
 // These programs only compute string values; no filesystem or subprocess calls.
 test('compatibility: complete Unicode paths and hash filenames become native literals', () => {
@@ -60,7 +153,7 @@ test('compatibility: interpolation, escape sequences and ambiguous slash stay co
   assert.equal(rewriteCodePaths(unsafe, { home: "C:/user's" }), unsafe, 'translation cannot introduce the closing quote')
 })
 
-test('compatibility: run_code hints truthfully distinguish codePaths ON and OFF', () => {
+test('compatibility: run_code hints truthfully distinguish Legacy and Strict', () => {
   const tools = [{ name: 'run_code' }]
   assert.match(runCodeHintFor(tools, true, 'typescript'), /best-effort/)
   assert.match(runCodeHintFor(tools, true, 'typescript'), /tagged templates/)
@@ -69,49 +162,25 @@ test('compatibility: run_code hints truthfully distinguish codePaths ON and OFF'
   assert.match(off, /rewriting is OFF/)
   assert.doesNotMatch(off, /are translated.*before the program/)
   assert.equal(runCodeHintFor([{ name: 'bash' }], false), '')
-  const args = { code: "return '/c/a'", file_path: '/c/tool-path.txt' }
-  const out = translateDispatch({ name: 'run_code', arguments: args }, { codePaths: false }, env)
-  assert.equal(out.code, args.code)
+  const program = { code: "return '/c/a'" }
+  assert.equal(translateDispatch({ name: 'run_code', arguments: program }, { codePaths: false }, env, 'typescript'), program)
+  const args = { file_path: '/c/tool-path.txt' }
+  const out = translateDispatch({ name: 'read', arguments: args }, { codePaths: false }, env)
   assert.equal(out.file_path, 'C:/tool-path.txt', 'codePaths does not disable typed tool arguments')
   assert.equal(args.file_path, '/c/tool-path.txt', 'caller input is not mutated')
 })
 
-test('compatibility: actual prompt listener reads the live codePaths gate', () => {
-  const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
-  const start = source.indexOf("ctx.on('system-prompt/assemble',")
-  const end = source.indexOf("      debugLog(TAG + ' prompt-assembly path dialect active", start)
-  assert.ok(start >= 0 && end > start)
-  let handler
-  let dialect = { posixPaths: true, codePaths: true, subagentDialect: true }
-  let toolsService = { getAll: () => [{ name: 'run_code' }] }
-  const ctx = {
-    on(name, fn) { assert.equal(name, 'system-prompt/assemble'); handler = fn },
-    get(name) { if (name === 'ptcRuntime') return { language: 'typescript' }; assert.equal(name, 'tools'); return toolsService },
-  }
-  // The listener reads the step's admitted tool set through the shared
-  // dual-generation observer (getAll on 0.3.0-rc.1, definitions on 0.2.2-rc.5).
-  const listedToolNames = (registry, scope) => (typeof registry?.getAll === 'function'
-    ? (registry.getAll(scope) ?? []).map(tool => tool?.name)
-    : undefined)
-  new Function('ctx', 'liveSettings', 'dialectApplies', 'windowsToMsys', 'runCodeHintFor', 'applyToolRouting', 'terminalDialect', 'programLanguageFor', 'listedToolNames', source.slice(start, end))(
-    ctx, { dialect: () => dialect, pwshTool: () => false }, dialectApplies, windowsToMsys, runCodeHintFor, applyToolRouting, terminalDialect, () => 'typescript', listedToolNames)
-  const assemble = agent => {
-    const assembly = { contexts: [{ name: 'gitbash-shell:posix-paths', text: 'BASE' }], sections: [] }
-    handler(assembly, { agent, toolSet: {} }, () => {})
-    return assembly.contexts[0].text
-  }
-  assert.match(assemble(), /best-effort/)
-  dialect = { ...dialect, codePaths: false }
-  assert.match(assemble(), /rewriting is OFF/)
-  dialect = { ...dialect, posixPaths: false }
-  assert.equal(assemble(), 'BASE')
-  dialect = { ...dialect, posixPaths: true, subagentDialect: false }
-  assert.equal(assemble({ session: { header: { origin: 'subagent' } } }), 'BASE')
-  // A host without the private executor projection keeps the base section and
-  // never fails prompt assembly; run_code is then simply not advertised.
-  toolsService = {}
-  dialect = { ...dialect, subagentDialect: true, codePaths: true }
-  assert.equal(assemble(), 'BASE')
+test('compatibility: program routing follows the admitted tools, language and dialect', () => {
+  const tools = Object.freeze([Object.freeze({ name: 'run_code' })])
+  const child = { session: { header: { origin: 'subagent' } } }
+  const base = programRoutingFor(tools, { msys: false }, 'typescript')
+  assert.match(base, /denial is a stop condition/)
+  assert.doesNotMatch(base, /In a run_code program/)
+  assert.match(programRoutingFor(tools, { msys: true, legacy: true }, 'typescript'), /best-effort/)
+  assert.match(programRoutingFor(tools, { msys: true }, 'typescript'), /rewriting is OFF/)
+  assert.equal(programRoutingFor(tools, { msys: dialectApplies({ subagentDialect: false }, child) }, 'typescript'), base)
+  for (const language of ['python', 'unknown', undefined]) assert.equal(programRoutingFor(tools, { msys: true }, language), base)
+  for (const face of [undefined, [], [{ name: 'bash' }]]) assert.equal(programRoutingFor(face, { msys: true }, 'typescript'), '')
 })
 
 test('routing: offered native/path/pwsh tools have explicit pre-execution decision criteria', () => {
@@ -123,7 +192,7 @@ test('routing: offered native/path/pwsh tools have explicit pre-execution decisi
   assert.match(hint, /raw for unknown\/mixed bytes/)
   assert.match(hint, /gitbash_to_native_path only for a complete caller-declared/)
   assert.match(hint, /runtime-built value/)
-  assert.match(hint, /use the pwsh tool ONLY when PowerShell cmdlets/)
+  assert.match(hint, /Use pwsh only for PowerShell cmdlets/)
   assert.match(hint, /denial is a stop condition/)
   assert.match(hint, /never blindly repeat a side-effecting command/)
   assert.doesNotMatch(hint, /ALL commands/)
@@ -173,15 +242,27 @@ test('routing: PTC-only presentation teaches offered SDK selection without guess
 
 test('routing: path binding explains Node runtime conversion and explicitly disallows denial retries', () => {
   const text = pathToolDescription()
-  assert.match(text, /runtime-built MSYS paths before direct native Node fs\/path/)
-  assert.match(text, /result\.native_path/)
+  assert.match(text, /runtime-built value; read result\.native_path/)
+  assert.match(text, /complete caller-declared MSYS filesystem path for Node fs\/path/)
   assert.match(text, /Never pass routes, search strings, shell commands or program source/)
   assert.match(text, /inside run_code/)
-  assert.match(text, /not a reason to convert the spelling and retry/)
+  assert.match(text, /policy denial is final.*do not retry with Node or another tool/)
 })
 
-test('compatibility: a description getter answers nested names without re-entering getAll (issue #53)', () => {
-  const definitions = new Map(['pwsh', 'gitbash_native', 'gitbash_to_native_path'].map(name => [name, { name, description: name + ' description' }]))
+test('routing: search, terminal state, remote arguments and destructive paths follow visible capabilities', () => {
+  const face = ['bash', 'terminal_open', 'grep'].map(name => ({ name }))
+  const generic = toolRoutingHintFor(face)
+  assert.match(generic, /grep for ordinary searches.*search text unchanged/)
+  assert.match(generic, /guest-native paths for remote targets/)
+  assert.match(generic, /persistent shell state use terminal_open/)
+  assert.doesNotMatch(generic, /It runs Git Bash/)
+  assert.match(toolRoutingHintFor(face, { terminalGitBash: true }), /It runs Git Bash/)
+  assert.doesNotMatch(toolRoutingHintFor([face[0]], { terminalGitBash: true }), /terminal_open|\bgrep\b/)
+  assert.match(bashDescription(), /Before any delete or move, verify the resolved absolute target.*\$\{VAR:\?\}/)
+})
+
+test('compatibility: projecting the bash description never re-enters getAll (issue #53)', () => {
+  const definitions = new Map(['grep', 'pwsh', 'gitbash_native', 'gitbash_to_native_path'].map(name => [name, { name, description: name + ' description' }]))
   let reads = 0
   const tools = {
     register: definition => { definitions.set(definition.name, definition); return () => definitions.delete(definition.name) },
@@ -202,8 +283,6 @@ test('compatibility: a description getter answers nested names without re-enteri
     toolsModule: { defineTool: definition => definition }, log: () => {},
   })
   const routing = {
-    names: () => tools.getAll('agent').map(definition => ({ name: definition.name })),
-    nameSnapshot: () => ['pwsh', 'gitbash_native', 'gitbash_to_native_path'].map(name => ({ name })),
     scope: 'agent', options: () => ({ pwshVisible: true, msys: true }),
   }
   module.apply(ctx, { routing })
@@ -211,15 +290,17 @@ test('compatibility: a description getter answers nested names without re-enteri
   assert.ok(bash, 'the routed bash definition is registered')
   const description = bash.description
   assert.match(description, /\[gitbash tool routing\]/)
-  assert.match(description, /gitbash_native/)
-  assert.match(description, /\bpwsh\b/)
-  assert.equal(reads, 1, 'one names read reaches getAll once')
-  reads = 0
+  assert.doesNotMatch(description, /gitbash_native|gitbash_to_native_path|\bgrep\b/)
+  assert.equal(reads, 0, 'reading the description alone never lists tools')
   const projected = tools.getAll('agent')
-  assert.equal(reads, 2, 'a getter read initiated during schema projection stops after the outer name read')
-  assert.match(projected.find(definition => definition.name === 'bash').description, /gitbash_native/)
-  const inline = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
-  assert.match(inline, /nameSnapshot: \(\) => \(state\.toolFace\?\.names \?\? \[\]\)/)
+  assert.equal(projected.find(definition => definition.name === 'bash').description, description)
+  assert.equal(reads, 1, 'schema projection and subsequent reads cause no nested registry calls')
+  const toolStep = { agent: 'agent', declarations: projected.filter(entry => entry.name !== 'grep') }
+  const hint = stepRoutingHintFor({ scope: 'agent', toolStep }, tools, routing, bash)
+  assert.match(hint, /gitbash_native/)
+  assert.match(hint, /\bpwsh\b/)
+  assert.doesNotMatch(hint, /\bgrep\b/, 'a registered but unoffered tool stays out of the hint')
+  assert.equal(reads, 2, 'one independent visibility check at step assembly')
 })
 
 test('compatibility: the registered bash description always warns about native boundaries', () => {
@@ -371,7 +452,7 @@ test('interop: ops_* arguments translate — root, operations[].path/to, protect
   assert.equal(args.root, '/c/work/proj', 'caller input is not mutated')
   // The posixPaths gate lives in the tools/execute WRAPPER (dialect.posixPaths
   // && dialectApplies), not inside translateDispatch — lock that wiring:
-  const hostSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const hostSource = readFileSync(new URL('../src/dialect-hooks.js', import.meta.url), 'utf8')
   assert.match(hostSource, /if \(dialect\.posixPaths && dialectApplies\(dialect, exec && exec\.agent\)\) \{[\s\S]*?translateDispatch\(exec, dialect, env, programLanguageFor/, 'the wrapper gates the whole argument face on the live posixPaths switch')
 })
 

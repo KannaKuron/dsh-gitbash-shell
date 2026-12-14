@@ -1,13 +1,18 @@
 import { toolNameOccupied } from './tool-ownership.js'
+import { registerForMount } from './agent-mount.js'
 /** Live registration for agent-owned companions; restrict() accepts global names only. */
-export function registerExperimentalTool(ctx, definition, enabled, { scope, log = () => {}, warn = log, watchKeys = ['experimentalNative'] } = {}) {
+export function registerExperimentalTool(ctx, definition, enabled, { scope, log = () => {}, warn = log, watchKeys = ['experimentalNative'], onRegistrationChange, mountSignal } = {}) {
   const watched = Array.isArray(watchKeys) ? watchKeys : ['experimentalNative']
   let unregister
   let closed = false
+  const report = active => {
+    try { onRegistrationChange?.(active) } catch { /* diagnostics cannot affect the registry */ }
+  }
   const refresh = () => {
-    if (closed) return
+    if (closed || mountSignal?.aborted) return
     unregister?.()
     unregister = undefined
+    report(false)
     if (enabled?.() === false) return
     const candidate = definition()
     // Global and ancestor registrations remain owned even when hidden here.
@@ -23,16 +28,17 @@ export function registerExperimentalTool(ctx, definition, enabled, { scope, log 
       return
     }
     try {
-      unregister = ctx.tools.register(candidate)
+      unregister = registerForMount(ctx.tools, candidate, mountSignal, warn)
     } catch (error) {
       // A registration conflict must not abort a volatile update or prevent
       // another companion's refresh. Other failures remain explicit in logs.
       warn(`${candidate.name} registration failed: ${error?.message ?? error}`)
       return
     }
+    report(true)
     log(`${candidate.name} registered in the agent-owned scope`)
   }
-  ctx.effect(() => () => { closed = true; unregister?.(); unregister = undefined })
+  ctx.effect(() => () => { closed = true; unregister?.(); unregister = undefined; report(false) })
   ctx.on('loader/volatile-update', paths => {
     if (Array.isArray(paths) && paths.some(path => Array.isArray(path) && watched.includes(path[0]))) refresh()
   })
