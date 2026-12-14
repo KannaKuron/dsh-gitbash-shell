@@ -21,7 +21,7 @@
 
 Since v0.59.0 the host floor is **dsh >= 0.2.2-rc.1**, and one build serves
 two host generations: **0.2.2-rc.5** (same generation as 0.2.3-alpha.4) and
-**0.3.0-rc.1**. The gate reads `engines.dsh` (ignoring the peer whenever that
+**0.3.0-rc.1 / 0.3.0-rc.2**. The gate reads `engines.dsh` (ignoring the peer whenever that
 field exists; `semver` evaluates with `includePrerelease: true`).
 `peerDependencies` mirrors the same range and stays `optional`.
 Generation differences are always detected at RUNTIME, never by version
@@ -57,7 +57,24 @@ newer PTC root row is `tool-registry-ptc`; the older generation keeps
 `tool-executor-ptc`, `tool-office`, no `tool-cordis` on standard and a
 hard-disabled PTC manager — the probe switches automatically and composition
 tests lock both dialects. `dsh.compatibility.dshReleases` records
-0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1.
+0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2. Isolated Windows tests
+cover rc.5, rc.1 and rc.2. The alpha.4 entry comes from earlier testing.
+The four rc.2 variants use the rc.1 preset layout.
+
+**Guidance and preset selection.** Optional recommendations require a tool visible
+in the current step. An existing Bash provider retains its definition. TypeScript
+`run_code` still gets the applicable Strict or Legacy guidance. Diagnostics count
+mixed roots and `code_run` without inferring SDK bindings or rewriting third-party
+programs. Switching an unused session to Chat removes this plugin's Bash, native
+and path tools from that session only.
+
+**Jobs and output.** Remote background Bash returns the host's job ID. New native
+calls use the current Jobs service; admitted work stays with the original instance.
+A missing service or controller rejects a background request instead of running it
+in the foreground. When either stream needs a file, both streams are considered
+for storage, including a short receipt that ended early. Check per-stream
+completeness and the actual exit code after a quota, write or pipe attachment
+failure. Never automatically repeat a command.
 
 ## Install (public npm package)
 
@@ -147,31 +164,52 @@ Historical unconfined records/rendering remain readable; only the user’s expli
 
 ## Explicit tools
 
-**Runtime switch `experimentalNative` (default true):** Settings > Plugins > dsh-gitbash-shell > Experimental native execution / fail-closed. ON refuses restricted/unresolved Windows Bash and offers available companions. OFF immediately unregisters/disables both tools and restores explicitly `unconfined` Bash, which does not enforce shell file-write restrictions. Changes affect subsequent calls in existing sessions without restart; already running jobs continue. Refusals also guide the user to select `danger-full-access` in the session access-mode control; agents must not relax permissions automatically. This switch is independent of path dialect/codePaths.
+**Runtime switch `experimentalNative` (default true)**  Settings > Plugins > dsh-gitbash-shell > Experimental native execution / fail-closed. ON refuses restricted/unresolved Windows Bash and offers available companions. OFF immediately disables both tools and restores explicitly `unconfined` Bash, which does not enforce shell file-write restrictions. Changes affect subsequent calls in existing sessions without restart. Running jobs continue. Only the user can choose `danger-full-access` in the session access-mode control. Agents must not relax permissions automatically. This switch is independent of path translation settings.
 
 **Path tool switch `pathTool` (default true):** Settings > Plugins > dsh-gitbash-shell > Path tool. It controls `gitbash_to_native_path` only: OFF unregisters the tool from the current session face and immediately refuses execution; `gitbash_native`, the fail-closed safety gate and path dialect are untouched. Changes affect subsequent calls in existing sessions without restart; the new face applies to new sessions or after a restart. It composes with `experimentalNative` — the master switch OFF disables both.
 
 Both companions join the Windows own-bash agent scope without replacing official tools/root providers. Existing names are not overwritten. Missing public native executor/OutputCollector capability skips native without breaking bash/path; minimal's persistent terminal does not use this inline patch.
 
-`gitbash_native` is registered as a stable slot synchronously at `agent/created`: the mount-time preflight resolves the host `defineTool` and native capability, and the slot and the real executor are built by the same `nativeToolDefinition()`; when the real module arrives it only installs its implementation behind that one registration (no remove/add), so the tool name, description and schema stay identical across steps (issue #38). If the host lacks jobs or the preflight fails, no slot is advertised and the late registration path remains; the slot is withdrawn when `experimentalNative` is turned off, the agent is disposed, or the face no longer needs it.
+`gitbash_native` registers a stable slot synchronously at `agent/created`. Preflight resolves the host `defineTool` and native capability. The slot and actual executor share `nativeToolDefinition()`, so the name, description and schema stay identical across steps (issue #38). If the host lacks Jobs or preflight fails, late registration remains available. Turning `experimentalNative` off stops subsequent executions immediately. An existing slot can remain visible until the agent is disposed. A failed mount or a tool set that no longer needs the slot withdraws it.
 
 - **gitbash_to_native_path**: `{ msys_path: completeValue } → { native_path }`, using fresh shared mount facts. Native Windows/cwd-relative values may pass through; unknown MSYS roots/missing facts, URLs, empty/NUL values reject. Independent of automatic dialect/codePaths switches, with no filesystem access or permission grant.
 - **gitbash_native**: description, absolute `executable: {kind:'path',value}`, `argv: [{kind:'literal'|'path',value}]`, optional absolute typed cwd. Literals avoid MSYS conversion; only declared paths translate/normalize. No bare command, model env, implicit scripts, .cmd/.bat or escalation. Known interpreters require explicit `entrypoint:'interpreter'`; this is not executable attestation or a guarantee about arbitrary cmd/non-CRT parsers.
 - Independent stdoutEncoding/stderrEncoding: utf8 (default), gbk, utf16le or raw; errors defaults to replace, strict is opt-in. Unknown mixed bytes require raw rather than guessing. Decoding/storage failures retain actual exit facts; never blindly rerun side effects because display failed.
 - Existing Jobs supports background/promotion when its controller is attached. Missing capability rejects rather than ignoring fields. Without Jobs, foreground uses a kill deadline; preparation also has bounded cancellation. Owner disposal/direct kill marks interrupted output.
-- Host-owned temporary artifacts, not model cwd: default 8MiB combined raw+decoded disk cap and 16MiB adapter-owned payload budget, not OS/RSS or cross-task hard quotas. Completed files remain readable; no automatic purge is promised. sourceComplete, pipeline complete, tail lossy and artifact.complete are distinct facts.
+- Each operation shares an 8 MiB disk cap across raw and decoded output from both streams, within a 16 MiB adapter payload budget. Process RSS and caller copies are outside this budget. Files use a host-owned temporary directory. Check `sourceComplete`, pipeline `complete`, tail `lossy` and `artifact.complete` separately.
+
+**Diagnostics and temporary output**  Open the diagnostics section of the settings card to load one summary. Refreshing or changing storage settings reloads it. Closing it cancels pending requests. There is no polling. The copy action includes only versions, booleans, permission modes and counters. Paths, commands, content, environment values and credentials are excluded. Tool counts show agents with plugin-owned registrations and agents with same-name root declarations. New hosts expose the live root. Older hosts expose the last request header. Missing observations show as unknown. A PTC root can expose only `run_code` while SDK bindings remain usable. Jobs reflect tracked agents and count shared jobs once.
+
+| Row field | Default | Effect |
+|---|---|---|
+| `nativeQuotaMiB` | 256 | Disk allowance shared by agents during this activation, integer 0–4096. Zero disables new files. Existing writers keep their reservations when the limit falls. |
+| `nativeRetentionHours` | 24 | Advisory expiry after 1–8760 hours. Reclaimable bytes remain zero while reader lifetimes are unknown. |
+| `nativeSaveAll` | false | Clean short text stays in memory by default. Enable this to request files for short text too. Raw streams, overflow and decoding errors can require files regardless. |
+
+Incomplete files are reported separately from the producer's exit status. Never retry a command just because storage failed. Unloading or restarting resets the counters and leaves completed files in place. The plugin never scans previous directories or purges files automatically.
 
 **Agent routing:** descriptions distinguish shell syntax/pipelines/redirection/POSIX scripts (bash), exact native .exe argv/known per-stream encoding (offered gitbash_native), complete MSYS runtime values before Node I/O (offered gitbash_to_native_path), and genuine cmdlets/services/WMI (offered, enabled pwsh). Guidance follows actual visibility and replaces its own block on reassembly. Permission denial means stop, not another-tool/mode retry; display failure never authorizes blindly repeating side effects.
 
-PTC directly calls only run_code; invoke the offered `tools.gitbash_to_native_path`/`tools.gitbash_native` inside it. The run_code description explains SDK selection without inventing absent names, while binding descriptions explain their purpose. Actual Core native/PTC prompt delivery is tested; autonomous LLM selection has not been tested or guaranteed. Given an already obtained complete inputPath:
+PTC directly calls only `run_code`. Invoke the offered `tools.gitbash_to_native_path` or `tools.gitbash_native` inside it. The plugin's PTC routing section explains SDK selection, and binding descriptions explain their purpose. Tests cover Core native and PTC prompt delivery. Autonomous model selection remains untested. The example assumes a complete `inputPath`.
 
 ```typescript
 const resolved = await tools.gitbash_to_native_path({ msys_path: inputPath });
 const fs = await import('node:fs/promises');
-return await fs.readFile(resolved.native_path, 'utf8');
+const text = await fs.readFile(resolved.native_path, 'utf8');
+inspect(text); // On older function-body runtimes use return text instead.
 ```
 
-For route/search strings that resemble paths, choose codePaths:false to avoid automatic guessing; typed tool argument translation still works.
+**Migration**　Strict is the default. For Node I/O, replace old literals with native Windows paths, relative paths or the explicit conversion above. If the binding is missing, report that limitation. Choose Legacy explicitly only for programs that require the previous scanner.
+
+| Condition | Declared local path fields | TypeScript strings | Fill missing TEMP/TMP |
+|---|---|---|---|
+| Dialect off, excluded agent or remote target | Unchanged | Unchanged | Off |
+| No mode, old `codePaths` missing or `true` | Translate | Strict, unchanged | On by default |
+| No mode, old `codePaths: false` | Translate | Strict, unchanged | Off by default |
+| `programPathMode: strict` or unknown mode | Translate | Unchanged | Inherit old setting |
+| `programPathMode: legacy` | Translate | Scan literals. Routes and search terms may change | Inherit old setting |
+
+An explicit boolean `programTemp` overrides the old setting. It only fills missing variables in eligible local Windows TypeScript programs when virtual mounts supply a temp directory. Existing values, HOME and PATH are untouched. Select Strict and turn off this option to keep all source unchanged. Old defaults and explicit `true` resolve identically. Neither opts into Legacy. Opening the settings card writes nothing.
 
 ## Native Windows and run_code compatibility boundaries
 
@@ -196,17 +234,8 @@ output encodings.
   Locale variables do not guarantee native UTF-8. Do not decode all Bash output
   as GBK or infer encoding from replacement-character counts: one call can mix
   UTF-8 and GBK, and an already-corrupted string cannot recover the original bytes.
-- **run_code**: `codePaths` defaults ON and follows the total/delegate dialect
-  gates. Complete compatible plain path literals are rewritten best-effort with
-  the shared mount table, including Unicode letters/marks, spaces and `#` names.
-  Legal EOF line comments no longer prevent rewriting; tagged templates (such
-  as String.raw) retain their data and raw semantics. Interpolation, escapes,
-  uncertain regex/division syntax may remain unchanged; uncertainty abandons the
-  entire rewrite. Prefer native drive-letter or cwd-relative paths for direct
-  Node fs/path APIs; typed tool path arguments remain translated separately.
-  Lexical scanning cannot distinguish routes/search data/shell command strings
-  from paths. Do not rely on rewriting those values; disable `codePaths` when
-  needed (the model hint now accurately states OFF).
+- **run_code** preserves data like `/c/orders` or `/tmp/cache` by default. Only Legacy attempts literal conversion. Tagged or interpolated templates may remain unchanged. Smart is unavailable because lexical analysis cannot prove filesystem intent. Declared local fields such as `read.file_path` still translate.
+- **Native results** show output and exit status on success. Stream errors include reasons and available artifact paths. PTC keeps structured `outputFacts`. Background job details remain available via `job_output` after consuming the output.
 - **Security**: Experimental native execution refuses restricted calls before execution while experimentalNative is ON; this is not restored confinement. A file-tool policy denial never authorizes a shell/native retry.
 
 ## Config

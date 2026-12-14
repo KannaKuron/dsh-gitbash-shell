@@ -33,9 +33,9 @@ UTF-8 捕获不等于原生程序输出 UTF-8。locale 变量不保证改变其�
 
 ### 2.3 源码字面量猜测
 
-legacy `codePaths` 无法识别 `/c/users` 是路径还是路由数据，也不能可靠处理所有动态表达式。它的默认值和既有兼容机制没有在本提案中移除。
+旧 `codePaths` 无法识别 `/c/users` 是路径还是路由数据。当前默认 Strict，只有显式 `programPathMode: legacy` 才扫描字面量。`programTemp` 单独控制 TEMP/TMP 补缺，未指定时继承旧开关。
 
-显式 helper 是完整值接口，不是“更聪明的全程序重写器”。处理路径状业务数据时建议关闭 `codePaths`；普通工具路径参数翻译不因此关闭。
+显式 helper 只接收调用者确认的完整路径。程序数据使用 Strict，普通工具路径参数仍按声明翻译。
 
 ### 2.4 真正 Windows confinement
 
@@ -51,12 +51,12 @@ IPC/Token/AppContainer/VM 路线仍需隔离环境的真实正负权限验证；
 | 默认 Shell | Git for Windows Bash | 保持；原生入口是显式补充，不是隐式 fallback |
 | root PowerShell/provider | route B 不替换 | 保持 |
 | 原生参数 | 通过 Bash/MSYS，可能转换 | typed native 入口只转换标明的路径 |
-| Node 路径 | 字面量尽力重写 | 可显式转换运行时完整值；legacy 默认未改 |
+| Node 路径 | 字面量尽力重写 | 默认 Strict，可显式转换运行时完整值 |
 | 编码 | 原有 UTF-8 捕获边界 | 新入口逐流显式编码，默认 utf8/replace |
 | 设置/界面 | 现有 Config/UI | `experimentalNative` volatile 布尔，默认 true，同卡实时编辑 |
 | 同装 dsh-ops 的受限会话 | 本插件 bash fail-closed；ops_bash 只发 full-access | 不是零命令工具：`ops_*` 在场时补位逻辑不遮蔽 pwsh（`inlineNeeds` 的 hidePwsh 短路，宿主 pwsh 故事保留），官方执行器带真围栏可直接跑命令；bash 要回来需切 danger-full-access 或关 experimentalNative（后者同时放开 ops_bash） |
 
-**运行时开关：** 设置 → 插件 → dsh-gitbash-shell →「实验原生执行 / fail-closed」，权威值是 `gitbash-shell` 行 Config 的 `experimentalNative`，默认 true（包括旧配置缺键）。开启时受限/未确定 Windows Bash 拒绝，两个 companions 在能力可用且不冲突时注册。关闭时实时注销两个工具（旧 SDK 引用也拒绝），Bash 恢复旧版明确标注 `enforcement: 'unconfined'` 的受限执行并一次性日志告知；未确定策略保持旧版宿主委派。关闭不提供真实围栏，shell 文件写入限制不执行；官方文件工具策略始终独立。
+**运行时开关**　设置 → 插件 → dsh-gitbash-shell →「实验原生执行 / fail-closed」，权威值是 `gitbash-shell` 行 Config 的 `experimentalNative`，默认 true（包括旧配置缺键）。开启时受限或未确定的 Windows Bash 调用会被拒绝，两个配套工具在能力可用且不冲突时注册。关闭时立即阻止两个工具的执行，包括旧 SDK 引用。现有 Native 预注册槽位可保留到会话结束。Bash 恢复明确标注 `enforcement: 'unconfined'` 的兼容执行并一次性记录日志。未确定策略保持旧版宿主委派。关闭后不执行 shell 文件写入限制，官方文件工具策略始终独立。
 
 变更作用于现有会话后续调用，无需重启，不终止已开始的后台 producer。native 在准备入口、异步准备后、执行入口及最终 spawn 重读开关；已关闭则不得开始新进程。重新开启恢复工具注册与拒绝机制。`posixPaths`、`codePaths`、`subagentDialect` 独立，不改变安全开关。拒绝错误说明设置关闭路径及用户在会话访问模式控件选择 `danger-full-access` 的路径，Agent 不得自行调整。
 
@@ -73,9 +73,9 @@ IPC/Token/AppContainer/VM 路线仍需隔离环境的真实正负权限验证；
 | 权限/访问拒绝 | 停止并说明 | 不自动换模式、解释器、文件工具或 Node I/O |
 | 显示/解码失败 | 核对 producer exit 与输出事实 | 不盲目重复有副作用的命令 |
 
-[路由生成](<../src/inline-tools.js>)在[提示组装](<../src/index.js>)按实际工具面生成，不只看开关意图。自有提示块可替换、幂等；重组后不残留失效建议。方言/子代理方言关闭不关闭安全选路指引。
+[路由规则](<../src/tool-routing.js>)由[自有 Bash 工具](<../src/bash-tool.js>)按实际工具面生成。自有提示块可替换、幂等，重组后不残留失效建议。关闭方言或子代理方言仍保留安全选路指引。
 
-PTC 中直调 schema 可只有 `run_code`：该描述解释如何选择已提供 SDK binding，具体 native/path binding 的描述进入 `tools:sdk`。没有把 SDK 声明误当成可直调工具，也不编造缺失名称。
+PTC 中直调 schema 可只有 `run_code`。插件自有段 `gitbash-shell:program-routing` 解释如何选择已提供的 SDK 绑定，具体 native/path 绑定的描述进入 `tools:sdk`。旧宿主使用 SDK 段确认场景，两代共用同一生成器，避免修改宿主的工具声明。
 
 **已验证提示送达，不等于已验证 LLM 必然正确决策。** 当前没有真实模型自主选工具评测。
 
@@ -130,7 +130,8 @@ PTC 程序示例，假设 `inputPath` 是已经取得的完整路径值：
 ```typescript
 const resolved = await tools.gitbash_to_native_path({ msys_path: inputPath });
 const fs = await import('node:fs/promises');
-return await fs.readFile(resolved.native_path, 'utf8');
+const text = await fs.readFile(resolved.native_path, 'utf8');
+inspect(text); // 脚本式宿主。要求函数体的旧宿主改用 return text
 ```
 
 这不是绕过文件拒绝的方式；已发生拒绝必须停止。
@@ -186,9 +187,11 @@ operation-owned AbortController统一caller cancel、explicit kill、ownerdispos
 
 输出end/error/close/abort/provider failure分别收尾；默认250ms有界drain，不无限等后代持有管道。不保证所有输出在短drain窗口内到达，未完整必须如实标注。
 
-默认两流raw+decoded总磁盘8MiB、自有payload16MiB；含保守tail/copy/scratch预留。**不是OS/RSS、provider buffer、caller副本或跨调用硬quota。**
+每次调用两流 raw 与 decoded 默认共用 8 MiB 磁盘和 16 MiB 载荷预算，已计入 tail、copy、scratch 和每流两块各至多 64 KiB 的缓冲。范围不含进程 RSS、provider 缓冲或调用方副本。短文本可完整留在内存时默认不落盘。raw、溢出、解码异常、非正常结束等触发保存，按完整解码块同步批写。
 
-trusted owner在真实policy/校验后创建自有临时目录，不从model cwd建产物目录。Adapter不创建目录、chmod、删除或授权；文件有限wx创建。完成产物保留供晚reader读取，无自动purge承诺。晚callback结果不续spawn，不武断删除可能仍被引用的目录；归trusted retention owner。
+真实策略校验通过后，插件在 spawn 前同步预留本次挂载的共享余额，首次需要文件时才在宿主临时目录创建专属子目录。文件以 `wx` 打开。等写入端和 provider 均结束才结算，降额不会使在用预留失效。`nativeQuotaMiB` 默认 256，整数 0–4096，非法配额按 0 处理。另限 4096 个目录名额。`nativeSaveAll` 仅显式 true 请求短文本也落盘。超限仍保留解码尾部和真实执行状态，文件状态单独报告。
+
+`nativeRetentionHours` 默认 24，允许 1–8760 的整数。到期仅参与预览。Jobs 消费、Agent 退出和到期都无法证明所有 SDK、回放或迟到读者已释放，因此记录保持受保护，可回收量为 0。统计不跨挂载，不扫描旧目录，不自动删除。设置卡按需读取回环限定的 `GET /dsh-gitbash-shell/api/diagnostics`。宿主和客户端分别投影允许字段，响应禁用缓存。
 
 ## 10. Jobs 与动态装配
 
@@ -211,7 +214,7 @@ Windows own-bash agent scope挂两个companions，各自按 agent 创建注册�
 
 - [x] 接受 fail-closed，新增默认 true 的 volatile 开关，关闭恢复旧行为。
 - [x] Controller 缺失保持明确拒绝，不静默改前台重复执行。
-- [x] Artifact ownership/quota/retention 由插件层自管；跨调用 quota/purge 尚未实现，不宣称已验收。
+- [x] 插件本次挂载内完成跨调用配额、归属登记和保留期预览。持久化配额与自动回收未实现。
 - [ ] **长期跟踪（不阻塞本 PR）**：Core 将来开放 native typed argv、逐流 encoding、closed DTO 等对应公开 API 时，遵循官方优先纪律整体切换并退役插件私有实现。
 - [x] **同步上游**：前置 PR #24 已合并；实验已 rebase 到[上游 v0.39.4 的 main](https://github.com/KannaKuron/dsh-gitbash-shell/commit/52da331)（v0.39.4 起 `fastctxTools` 默认 OFF、新增 ops_* 互操作面），继承正式 v0.39.4 的兼容与激活验证；单装工具面在 `fastctxTools` OFF 下 companion 注册检测不受影响（`tests/runtime-preview.mjs`「companions mount on the single-install face with fastctxTools OFF」锁死设计文档 §10 语义）。
 - [ ] **拆分评估**：建议两步 review：① Bash fail-closed + 行 Config/UI/拒绝引导/回退；② native/path、逐流输出与可见性路由。唯一开关在第一步建立，第二步复用同一字段。当前保留完整 Draft/RFC，尚未另开子 PR。

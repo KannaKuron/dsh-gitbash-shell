@@ -20,10 +20,11 @@
 ## 宿主基线与双代兼容纪律(2026-12-13 起)
 
 - 运行时服务 `engines.dsh` 声明的下限(当前 `0.2.2-rc.1`),同一份代码同时覆盖**两代宿主**:
-  0.2.2-rc.5(与 0.2.3-alpha.4 同代)与 0.3.0-rc.1。两代差异**一律运行时探测**(服务/包/方法形状,
+  0.2.2-rc.5(与 0.2.3-alpha.4 同代)与 0.3.0-rc.1 / 0.3.0-rc.2。两代差异**一律运行时探测**(服务/包/方法形状,
   `typeof` 与 `ctx.get`),绝不按版本号分支;探测点在 `src/tool-face.js`(工具面 getAll vs
-  definitions/schemas)、`src/exec-host-bash.js`(exec.host+ctx.execHosts vs
-  exec.environment+ctx.environments)、`src/index.js` 的 `probeHostExtras`(PTC 根行
+  definitions/schemas、根接口、exec.host 与 exec.environment 绑定)。两代远端适配从各自的
+  ctx.execHosts / ctx.environments 取服务，执行与结果映射共用 `src/remote-bash.js`。
+  组合行由 `src/index.js` 的 `probeHostExtras` 探测(PTC 根行
   tool-registry-ptc vs tool-executor-ptc、tool-document vs tool-office 等)。
   下限变更时同步 `package.json` / `dsh.plugin.json` / README / AGENTS / CHANGELOG 与测试;
   删除任何旧路径前必须先证明两代都不再需要它(仅"新宿主能用"不够)。
@@ -104,7 +105,7 @@
  4b. **统一 POSIX 路径方言 + MSYS 根翻译层(v0.8.0;实现自 v0.48.1 起集中在 `src/path-dialect.js`,index 仅装配与 re-export)**:指令(order 126)升级为
     「本机工具一律 MSYS 盘根 /c/ 形式」(含改写规则:反斜杠/盘符事实与工具输出
     的 Windows 路径一律转写回 /c/);host 侧全局 tools/execute wrapper 把路径参数
-    字段(file_path/path/workdir,按字段名白名单——动态工具同名字段自动覆盖;但 v0.55.2 起先过工具级闸门,见下)
+    字段(内建工具按 `LOCAL_PATH_FIELDS` 逐个声明，兼容桥和用户明确指定的本机工具按字段白名单)
     的 /x/ 前缀改写为 X:/(Node 文件工具把 /c/ 解析到当前盘符下的错误路径;bash
     的 command 字段不动——那是 Git Bash 母语)。覆盖模型直调、PTC run_code 子
     分发(sub-calls go through its execute)、动态 Cordis 工具。契约注记:
@@ -113,8 +114,7 @@
     纯指令模式。指令文本改动需同步复核 smoke 的翻译断言。
     **工具级闸门(v0.55.2,issue #48)**:字段名命中还不够,`translateDispatch` 顶部先判 `isLocalToolName`——只有本机工具(官方文件/shell 工具、`ops_*`、`gb_*`,以及 Config `localTools` 里补的精确名或 `前缀*`)才翻译字段、拆 glob 绝对 pattern、改 run_code 字面量;WSL/SSH/远程/容器/未知工具原样透传,返回同一 arguments 引用。根因是旧实现按字段名无条件命中:`dsh-wsl-tool` 的 `file_path: /home/...` 被改写成 `C:/Program Files/Git/home/...`。新增本机工具时改 `LOCAL_TOOL_NAMES`/`LOCAL_TOOL_PREFIXES` 或让用户填 `localTools`;测试锁在 smoke 的 `issue #48: only tools that run on this machine get the MSYS rewrite`。
     **设置化(v0.9.0;旧 settings.plugin.item 座位已随 v0.32.0 删除,现为 `plugins.bundle.config`
-    详情页卡——`configForms` 座位,两段式注册形状不变)**:方言默认关闭,由
-    posixPaths(布尔,默认 false)门控;
+    详情页卡——`configForms` 座位,两段式注册形状不变)**:方言由 `posixPaths` 门控，默认开启。
     host 侧指令 text 闭包读设置(关→空文本,组装期丢弃,零提示噪声),wrapper
     每次分发读同一值(关→原样放行)。设置 schema 必须 schemastery(动态 import,
     冒烟零依赖);读取一律走 makeLiveReader 的行 Config 快照(v0.32.1 起
@@ -153,7 +153,7 @@
  4c. **run_code 程序内的路径字面量(`rewriteCodePaths`,v0.20.0 起已翻译;2026-09-19 立)**:翻译层的第三张
     面孔。前两张是「工具入参 / 出参」,而 run_code 交给原生 Node 执行的**程序源码里的路径字符串是程序
     数据**,由 Node 自己解析——`/c/Users/...` 会落到 `<当前盘符>:\c\Users\...`(实测真写出过
-    `C:\c\Users\kanna\sandbox\...`)。现在 run_code 的 `code` 在 tools/execute 里过一遍
+    `C:\c\Users\kanna\sandbox\...`)。默认 Strict 保留所有字面量，Node 动态路径用实际可见的 `gitbash_to_native_path` 返回的 `native_path`。只有显式 `programPathMode: legacy` 才在 tools/execute 调用
     `rewriteCodePaths`:逐字节扫描源码(注释 / 单双引号 / 模板字面量 / 正则 / 插值 / 转义),把**整体
     就是一条绝对 MSYS 路径**的字面量按**同一张挂载表**翻译(盘根、`/tmp`、`/dev/null`→NUL 设备并
     转义、`/usr` 等 Git 根、`~/...`)。**铁律**:
@@ -162,8 +162,7 @@
     ② **只翻「整体是路径」的字面量**:注释里的路径、带 scheme 的串、`$VAR`(JS 字面量是数据,不做
        shell 展开)、已是 Windows 形式、相对路径一律不动;
     ③ **运行时语言门控**:只对调用 agent 的实际 `ptcRuntime.language === "typescript"` 添加 JavaScript prelude 和改写源码;Python/未知语言不改源码,不能用全局 peer 意图推断。
-    ④ **开关独立**:设置卡 `codePaths`(默认开,21 语言词典同齐),关掉只影响程序字面量,不动工具参数
-       方言;`posixPaths` 仍是总开关。
+    ④ **开关独立**:设置卡只写 `programPathMode` 和 `programTemp`。后者未指定时继承旧 `codePaths`（默认开）。缺省或显式 true 都不能启用 Legacy。Strict 加关闭 TEMP/TMP 保持源码原样。`posixPaths` 仍是总开关。
     仍**不在覆盖内**:动态拼出来的路径(`'/c/' + name`)与插值模板——只有「整条路径是一个字面量」才
     可判定,其余靠指令表述说清(模型侧纪律:程序里的路径写成实路径)。同源官方事实:run_code 的
     `process.env` 为空是**设计**(「empty model environment」,runtime.spec 断言 `env === []`),
@@ -505,7 +504,7 @@
        `own-volatile`(**能服务就不换**);自己不能而别的候选能 ⇒ `redirected` 并打日志;
        所有候选都不能 ⇒ `no-volatile-anywhere`,保留自己的副本但 `z` 置空、fail-loud;
        没有候选 ⇒ `unresolved`。
-     - **两个消费点共用同一份缓存**(src/shell.js 的执行器 Config ↔ src/index.js 的行 Config):
+     - **两个消费点共用同一份缓存**(src/shell.js 的执行器 Config ↔ src/row-config.js 的行 Config，由 src/index.js 重新导出):
        两处都调用 `loadSchemastery()`,否则设置项与执行器可能各说各话。
      - **不得恢复 schemastery 静态 peer import**(见 §0):解析在 `src/schemastery.js` 内动态进行;
        `src/shell.js` 的 `const schema = await loadSchemastery()` 是唯一顶层 await,冒烟 harness 用
@@ -518,20 +517,23 @@
      `tool-bash`/`tool-pwsh` 行嵌在 preset 声明的 `config.plugins` 里,而 `applyEntryPatches`
      的 id 索引**只递归 `group: true` 的行**(`vendor/include` buildMap)——bundle patch 按 id
      **够不到** preset 组合内的行(restatement 会冻结官方行集,禁走)。因此默认路径是运行时补位:
-     - **判定纯函数 `inlineNeeds(names)`**(`src/inline-tools.js`):`needsBash/denyPwsh` = 「有 pwsh
-       无 bash」;`opsPresent` = 见 `ops_*`(dsh-ops)。变体开启时工具面已有 bash ⇒ 补位天然跳过
+     - **判定纯函数 `inlineNeeds(names, options)`**(`src/inline-tools.js`):`needsBash` = 「有 pwsh
+       无 bash」。`hidePwsh` 还看显示开关，调用处检查 `opsPresent` 和本插件的注册结果。变体开启时工具面已有 bash ⇒ 补位天然跳过
        (**按观测互斥,无显式锁**)。接线 `mountInlineTools(ctx, deps)`,时序防御:created 时两工具
        皆无视为「未接线」,250ms×5 有界重试。
      - **v0.35–v0.38 曾激活官方 `@deepseek-ai/dsh-tool-bash` 模块本身;v0.39.0 route B 起改为
        自有 `src/bash-tool.js`**(对官方工具逐调用镜像)执行在私有 `GitBashSandboxExecutor` 上,
        经 `agent.ctx.plugin(mod)` 挂载,scope 随 agent/disposed 回滚;官方 `pwsh` 工具由
        `pwshTool` 开关控制显示/隐藏,`pwsh7` 旁路已退役(见本节 ⑦)。
-     - **路由提示词分两段**:`GITBASH_ROUTE_ADDENDUM`(bash 优先/pwsh 仅原生场景/禁止 bash 嵌
-       `pwsh -Command`——**恒加**,路由与方言无关)+ `GITBASH_MSYS_ADDENDUM`(**仅方言开时**,
-       随 `dialectApplies`)。挂在既有 `system-prompt/assemble` 监听器里改 `assembly.tools` 的
-       bash description(schema 层,极简 preset 的 complete persona 剥不掉);幂等标记 =
-       「Prefer this bash tool」。官方 bash description 本身是干净 bash 方言(v0.35.0 核实),
-       我们只增补。
+     - **路由说明只写本插件拥有的定义和提示段**。自有 Bash 描述不枚举工具；可选建议只用本步 `toolStep` 或 `toolSet` 确认，
+       不在 getter 中投影 schema，不改宿主 `assembly.tools`。`gitbash-shell:program-routing` 不依赖自有 Bash，
+       旧宿主借 `tools:sdk` 确认后复用相同生成器。按实际调用语言提供路径提示，连续刷新不重复也不丢失，
+       尊重 complete persona 的抑制。`src/dialect-hooks.js` 管方言监听，终端接线在 `src/terminal-integration.js`。
+     - **生命周期**。每个 Agent 的重试、取消和作用域由 `src/agent-mount.js` 管理。卸载只释放自己持有的资源。
+       `agent-preset/selected(sessionId, agentPreset)` 只刷新对应会话，不能用全局 `tools/change` 触发重挂。
+       Native 预注册定义保持稳定，每次受理锁定当前 Jobs；不可把同一任务转交到新实例或静默改为前台。
+       诊断按需汇总注册与根声明，旧宿主读取最近请求头，缺失时报告未知。不得为诊断额外组装提示或记录会话内容。
+       `src/native-storage.js` 的预留以本次挂载为界，等待写入与进程都结束再结算。未证明读者全部释放前只预览，不扫描或删除旧目录。
      - **`pwsh7`(历史,v0.39.0 起退役;v0.35.0–0.36.0 间名为 `gitbash_pwsh`)**：原走 `ctx.subprocess`(**绝不经 ctx.shell**),
        spawn **系统 pwsh 7**(`resolveHostPwsh7`:well-known > PATH,绝不 5.1、绝不自带);
        `command/script_path` 严格二选一、未声明键硬拒(学 dsh-ops #10:宿主工具收
@@ -674,10 +676,8 @@
      - `provideBash` 不再回读注册表(alpha.3 没有 `schemas`):自有模块在 `apply()` 内调
        `src/bash-tool.js` 的 `onRegistered?.()`,由 `waitRegistered` 有界等待确认;超时才抛
        `bash tool did not register for this agent`。extraModules 的 `applied` 标志保持。
-     - **description getter 重入**：第三方 `getAll` 包装可在返回前投影工具 schema（`dsh-tool-manager` 的 `beforeRead` → `schemas`），投影又读取 `description` getter。一次外层读取只调用一次 `routing.names()`；嵌套读取返回 `lastNames`，首次读取未完成时用 `routing.nameSnapshot()`（`observeToolFace` 记录的 agent 工具名面），不再进入 registry。改 getter 或 routing 形状必须跑 `tests/compatibility-regressions.mjs` 的 issue #53 用例：`getAll` 会在返回前读每个 definition 的 `description`。
-     - 其它读工具名的地方同样走 `getAll`:`src/bash-tool.js` 的 offered 名、`src/index.js` 的
-       prompt 组装、`src/tool-ownership.js:11-24` 的 `toolNameOccupied`(`getAll()` + 逐 owner
-       `getAll(owner)`)。**不得**再出现 `schemas`/`definitions`/`selectExecutor`/`executable`。
+     - **description getter 重入**。第三方 `getAll` 包装可在返回前投影工具 schema（`dsh-tool-manager` 的 `beforeRead` → `schemas`），投影又读取 `description`。自有 Bash getter 只读设置和本工具描述，禁止枚举注册表。改 getter 或 routing 时跑 `tests/compatibility-regressions.mjs` 的 issue #53 用例，验证直接读取及 `getAll` 内投影均不增加枚举次数。
+     - 可选工具提示由 `src/tool-routing.js` 的 `stepRoutingHintFor` 组装。新宿主取当前 agent 的 `toolStep.declarations` 与 `getAll(agent)` 中相同的定义，旧宿主取 `toolSet.view(agent)`。两代都须确认本插件的 Bash 在场。工具重名检查由 `src/tool-ownership.js` 负责。
      - **客户端「插件联动」fold 不再看 `configForms`**:ptc-cordis v0.29.0 的空 Config 不再服务
        `ptc-cordis` 命名空间,`snapshot.status === 'ready'` 恒假。判据改成
        `slots.entries('plugins.bundle.config')` 里是否存在 `options.key === 'dsh-ptc-cordis-preset'`
