@@ -3124,7 +3124,8 @@ test('native tool: the eager slot keeps the tool face stable from agent creation
   assert.match(toolsSource, /const failNativeSlot = \(state, reason\) =>/)
   assert.match(nativeSource, /export function nativeToolDefinition\(/)
   assert.match(nativeSource, /export const NATIVE_TOOL_NAME = 'gitbash_native'/)
-  assert.match(nativeSource, /slot\.install\(definition\(\{ jobs, slot \}\)\)/)
+  assert.match(nativeSource, /slot\.install\(definition\(slot\.background\)\)/)
+  assert.match(nativeSource, /const jobs = background \? ctx\.get\('jobs'\) : undefined/, 'resolve Jobs for this call, not at slot installation')
 })
 
 test('path tool: the pathTool switch hides only the converter (issue #45)', () => {

@@ -5,7 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
+import { PassThrough } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope as createAgentScope } from '@deepseek-ai/dsh-scope'
 import * as toolsModule from '@deepseek-ai/dsh-tools'
@@ -18,6 +19,7 @@ import { SystemPrompt } from './host-runtime.mjs'
 import { listedTools } from '../src/tool-face.js'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import { createNativeOutputAdapter } from '../src/native-output.js'
+import { createArtifactStore } from '../src/native-storage.js'
 import { createBashToolModule } from '../src/bash-tool.js'
 import { createNativeExecutor } from '../src/native-executor.js'
 import { createNativeToolModule, NATIVE_OUTPUT_FACTS_SCHEMA, NATIVE_OUTPUT_SCHEMA } from '../src/native-tool.js'
@@ -36,7 +38,7 @@ function createScope(parent) {
   const fiber = parent.plugin(value => { ctx = value })
   return { fiber, get ctx() { return ctx }, dispose: () => fiber.dispose() }
 }
-async function fixture(t, { jobs = false, controller = true, artifactFactory, ensure, missingDirectoryService = false, policyWorkspaceRoot = DIR } = {}) {
+async function fixture(t, { jobs = false, controller = true, artifactFactory, artifactStore, wrapProvider, ensure, missingDirectoryService = false, policyWorkspaceRoot = DIR } = {}) {
   const root = new Context()
   const disposers = []
   const spawned = []
@@ -72,11 +74,11 @@ async function fixture(t, { jobs = false, controller = true, artifactFactory, en
   const deps = { toolsModule, sandboxModule, localBashModule, experimentalEnabled: () => experimental,
     createScope(parent) { const scope = createScope(parent); scopes.push(scope); return scope },
     translateMsysPath: value => /^\/[a-z]\//i.test(value) ? `${value[1].toUpperCase()}:/${value.slice(3)}` : value,
-    outputOptions: { OutputCollector, ...(artifactFactory ? {} : { artifactDirectory: DIR }), drainTimeoutMs: 200 },
+    outputOptions: { OutputCollector, ...(artifactStore ? { artifactStore } : artifactFactory ? {} : { artifactDirectory: DIR }), drainTimeoutMs: 200 },
     ...(artifactFactory ? { createArtifactDirectory: artifactFactory } : {}),
     createNativeOutputAdapter(provider, options) {
       adapterConstructions++
-      const adapter = createNativeOutputAdapter(provider, options)
+      const adapter = createNativeOutputAdapter(wrapProvider ? wrapProvider(provider) : provider, options)
       return { spawn(spec) { const handle = adapter.spawn(spec); spawned.push({ spec, handle }); return handle } }
     },
   }
@@ -106,6 +108,140 @@ async function waitFor(check, label) {
   for (let i = 0; i < 300; i++) { if (check()) return; await delay(10) }
   throw new Error(`timed out waiting for ${label}`)
 }
+
+function countedStore(settings, options, maxBytes = Infinity) {
+  const store = createArtifactStore(() => settings, options)
+  let settlements = 0
+  return { preview: store.preview, get settlements() { return settlements }, begin(bytes) {
+    const lease = store.begin(Math.min(bytes, maxBytes))
+    return { ...lease, settle(...args) { settlements++; lease.settle(...args) } }
+  } }
+}
+
+test('P1-01 short foreground calls preserve both streams with no default output files', async t => {
+  const store = countedStore({})
+  const f = await fixture(t, { jobs: true, artifactStore: store })
+  const times = []
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now()
+    const result = await f.run(request('process.stdout.write("ok中文");process.stderr.write("note");process.exitCode=7'))
+    times.push(Math.round(performance.now() - start))
+    assert.equal(result.isError, false, result.content[0].text)
+    assert.equal(result.value.exitCode, 7)
+    assert.equal(result.value.stdout.text, 'ok中文'); assert.equal(result.value.stderr.text, 'note')
+    assert.equal(store.preview().storedBytes, 0); assert.equal(store.preview().active, 0)
+  }
+  assert.equal(store.settlements, 5); assert.equal(f.spawned.length, 5)
+  t.diagnostic(`SHORT_MEASURE ms=${times} stored=${store.preview().storedBytes}`)
+})
+
+for (const scenario of ['default', 'save-all', 'reverse-promoted', 'zero-quota', 'offline', 'partial', 'write-failure']) {
+  test(`P1-01 Jobs late read recovers receipt and six batches: ${scenario}`, { timeout: 20000 }, async t => {
+    const reverse = scenario === 'reverse-promoted'
+    const store = countedStore(scenario === 'zero-quota' ? { quotaMiB: 0 } : { saveAll: scenario === 'save-all' },
+      scenario === 'offline' ? { create() { throw Error('storage offline') } } : undefined,
+      scenario === 'partial' ? 256 * 1024 : Infinity)
+    const f = await fixture(t, { jobs: true, artifactStore: store })
+    if (scenario === 'write-failure') {
+      const write = fs.writeSync
+      t.mock.method(fs, 'writeSync', (fd, bytes, offset, length, ...rest) => {
+        if (length === 12 && Buffer.isBuffer(bytes) && bytes.toString('utf8', offset, offset + length) === 'receipt-123\n') {
+          throw Object.assign(Error('receipt write failed'), { code: 'ENOSPC' })
+        }
+        return write(fd, bytes, offset, length, ...rest)
+      })
+    }
+    const gate = path.join(DIR, randomUUID())
+    const short = reverse ? 'stderr' : 'stdout', long = reverse ? 'stdout' : 'stderr'
+    // Each new batch waits for a non-consuming observation of the previous
+    // pull. No assumption about the speed of either process or its timers.
+    const code = `const fs=require('node:fs'), gate=${JSON.stringify(gate)};
+      const watchdog=setTimeout(()=>process.exit(91),12000);
+      let n=-1; const timer=setInterval(()=>{
+        if(!fs.existsSync(gate+n)) return;
+        if(n<0) process.${short}.end('receipt-123\\n');
+        else if(n<6) process.${long}.write(Buffer.alloc(49152,65+n));
+        else {clearInterval(timer); clearTimeout(watchdog)}
+        n++;
+      },5)`
+    const start = performance.now()
+    const result = await f.run(request(code, reverse ? { timeoutMs: 350 } : { run_in_background: true }))
+    assert.equal(result.isError, false, result.content[0].text)
+    assert.equal(result.value.kind, reverse ? 'promoted' : 'background')
+    const id = result.value.jobId, owner = f.agent.id
+    for (let n = -1; n <= 6; n++) {
+      if (n >= 0) await waitFor(() => f.jobs.get(id, owner).output.total === 12 + n * 49152, `pull ${n}`)
+      fs.writeFileSync(gate + n, '', { flag: 'wx' })
+    }
+    const view = await f.jobs.wait(id, 5000, owner)
+    assert.equal(view.status, 'completed'); assert.match(view.detail, /exit code: 0/)
+    assert.equal(f.spawned.length, 1); assert.equal(store.settlements, 1); assert.equal(store.preview().active, 0)
+    const first = f.jobs.read(id, owner), again = f.jobs.read(id, owner)
+    assert.equal(first.job.output.total, 294924); assert.ok(first.job.output.earliest >= 12)
+    assert.equal(again.chunks.length, 0); assert.equal(again.job.detail, view.detail)
+    const paths = first.job.output.spillPaths ?? []
+    assert.deepEqual(again.job.output.spillPaths ?? [], paths)
+    t.diagnostic(`${scenario}: total=${view.output.total} earliest=${view.output.earliest} files=${paths.map(p => fs.statSync(p).size)} stored=${store.preview().storedBytes} ms=${Math.round(performance.now() - start)}`)
+    if (scenario === 'partial') {
+      assert.equal(store.preview().storedBytes, 256 * 1024)
+      assert.match(view.detail, /stderr: .*limit reached.*full output unavailable/)
+      assert.ok(paths.every(p => fs.statSync(p).size === 12))
+      return
+    }
+    if (scenario === 'zero-quota' || scenario === 'offline') {
+      assert.equal(paths.length, 0); assert.doesNotMatch(view.detail, /full output:/)
+      for (const name of [short, long]) assert.match(view.detail, new RegExp(`${name}: .*?(limit reached|storage failed).*?full output unavailable`))
+      return
+    }
+    const contents = paths.map(p => fs.readFileSync(p))
+    const receipt = contents.find(b => b.length === 12), log = contents.find(b => b.length === 294912)
+    const digest = b => createHash('sha256').update(b).digest('hex')
+    assert.equal(digest(log), digest(Buffer.concat(Array.from({ length: 6 }, (_, i) => Buffer.alloc(49152, 65 + i)))))
+    if (scenario === 'write-failure') {
+      assert.equal(paths.length, 1); assert.equal(receipt, undefined)
+      assert.match(view.detail, /stdout: .*storage failed .*ENOSPC.*full output unavailable/)
+      assert.match(view.detail, /stderr: .*full output: /)
+      assert.equal(store.preview().storedBytes, 2 * 294912)
+      return
+    }
+    assert.equal(receipt?.toString(), 'receipt-123\n')
+    assert.equal(store.preview().storedBytes, 2 * 294924)
+  })
+}
+
+for (const fault of ['access', 'subscribe']) test(`P1-02 ToolRuntime preserves ${fault} failure, peer text and exit 7`, async t => {
+  const store = countedStore({})
+  const f = await fixture(t, { jobs: true, artifactStore: store, wrapProvider: provider => ({ spawn(spec) {
+    const proc = provider.spawn(spec)
+    proc.stdout.resume()
+    return new Proxy(proc, { get(target, key) {
+      if (key !== 'stdout') return Reflect.get(target, key, target)
+      if (fault === 'access') throw Error('access failed')
+      const stream = new PassThrough()
+      stream.once = () => { throw Error('subscribe failed') }
+      return stream
+    } })
+  } }) })
+  const code = 'process.stderr.write("kept");process.exitCode=7'
+  const response = await f.run(request(code))
+  const raw = f.spawned[0].handle.outputFacts()
+  t.diagnostic(`${fault}: adapter=${raw.stdout.termination}, peer=${raw.stderr.rawBytes}, caller=${response.content[0].text}`)
+  assert.equal(raw.stdout.termination, 'attach-error'); assert.equal(raw.stdout.complete, false)
+  assert.equal(response.isError, false, response.content[0].text)
+  assert.equal(response.value.exitCode, 7); assert.equal(response.value.stderr.text, 'kept')
+  assert.equal(response.value.outputFacts.stdout.streamError.code, 'NATIVE_OUTPUT_ATTACH')
+  assert.equal(response.value.outputFacts.stdout.complete, false)
+  assert.match(response.content[0].text, /exit code: 7; stdout: .*attach-error/)
+  const invalid = structuredClone(response.value.outputFacts)
+  invalid.stdout.termination = 'unknown-state'
+  assert.ok(toolsModule.validateJsonSchemaValue(toolsModule.valueSchemaSpecToJsonSchema(NATIVE_OUTPUT_FACTS_SCHEMA), invalid).length)
+  const background = await f.run(request(code, { run_in_background: true }))
+  const id = background.value.jobId
+  const job = await f.jobs.wait(id, 5000, f.agent.id)
+  assert.match(job.detail, /exit code: 7; stdout: .*attach-error/)
+  assert.equal(f.jobs.read(id, f.agent.id).chunks.map(c => c.text).join(''), 'kept')
+  assert.equal(f.spawned.length, 2); assert.equal(store.settlements, 2); assert.equal(store.preview().active, 0)
+})
 
 if (typeof toolsModule.HostUnavailableError === 'function') test('P1-03 bound remote bash returns real Jobs id, supports read and cancellation', async t => {
   const f = await fixture(t, { jobs: true })
@@ -261,6 +397,9 @@ test('installed Core native: independent encoding and strict error preserve real
   assert.equal(invalid.isError, false, JSON.stringify(invalid))
   assert.equal(invalid.value.exitCode, 7)
   assert.ok(invalid.value.outputFacts.stdout.decodeError)
+  assert.match(invalid.content[0].text, /exit code: 7; stdout: utf-8 strict decoding failed/)
+  assert.ok(invalid.content[0].text.includes(invalid.value.outputFacts.stdout.artifact.raw.path))
+  assert.equal(f.spawned.length, 2, 'the decoder must not replay either producer')
   f.preserved()
   rows.push({ name: t.name, status: 'PASS', invalidProducerExitCode: 7, outputFacts: invalid.value.outputFacts })
 })
@@ -278,6 +417,8 @@ test('installed Core native: concurrent encodings do not cross calls and raw pre
   assert.equal(raw.isError, false, JSON.stringify(raw))
   assert.equal(raw.value.stdout.text, '')
   assert.equal(raw.value.outputFacts.stdout.reliableText, false)
+  assert.match(raw.content[0].text, /stdout: raw \(4 bytes\)/)
+  assert.ok(raw.content[0].text.includes(raw.value.outputFacts.stdout.artifact.raw.path))
   assert.deepEqual(fs.readFileSync(raw.value.outputFacts.stdout.artifact.raw.path), Buffer.from([0xff, 0x00, 0xd6, 0xd0]))
   rows.push({ name: t.name, status: 'PASS', rawProducerExitCode: raw.value.exitCode })
 })
@@ -319,6 +460,7 @@ test('installed Core native: foreground timeout kills managed producer and relea
   const response = await f.run(request('console.log("READY");setTimeout(()=>console.log("LATE"),3000)', { timeoutMs: 400 }))
   assert.equal(response.isError, false, JSON.stringify(response))
   assert.equal(response.value.timedOut, true)
+  assert.match(response.content[0].text, /timed out after 400ms/)
   assert.doesNotMatch(response.value.stdout.text, /LATE/)
   assert.equal(await f.spawned[0].handle.waitForExit(AbortSignal.timeout(3000)), true)
   assert.ok(f.scopes.every(scope => scope.ctx.fiber.state === 4))
@@ -400,6 +542,8 @@ test('installed Core native: Jobs background, consuming reads and final encoding
   const response = await f.run(request('console.log("READY");setTimeout(()=>console.log("LATE"),350)', { run_in_background: true }))
   assert.equal(response.isError, false, JSON.stringify(response))
   assert.equal(response.value.kind, 'background')
+  assert.match(response.content[0].text, /admitted to managed Jobs.*job_output/)
+  assert.doesNotMatch(response.content[0].text, /exit code/)
   const id = response.value.jobId
   await waitFor(() => f.spawned.length > 0, 'job spawn')
   assert.notEqual(f.scopes[0].ctx.fiber.state, 4, 'background handoff does not dispose execution scope')
@@ -410,11 +554,36 @@ test('installed Core native: Jobs background, consuming reads and final encoding
   const text = [...first.chunks, ...second.chunks].map(chunk => chunk.text).join('')
   assert.match(text, /READY/)
   assert.match(text, /LATE/)
-  assert.match(text, /native output facts/)
+  assert.doesNotMatch(text, /native output facts|native producer|do not blindly retry/)
+  assert.equal(view.detail, 'exit code: 0')
+  assert.equal(second.job.detail, view.detail)
   assert.equal(f.jobs.read(id, f.agent.id).chunks.length, 0)
   assert.throws(() => f.jobs.read(id, 'another-owner'), /another session/)
   f.preserved()
   rows.push({ name: t.name, status: 'PASS', jobId: id, statusAfterWait: view.status })
+})
+
+test('installed Core native: Jobs detail retains strict decoding diagnostics after consuming reads', { timeout: 15000 }, async t => {
+  const f = await fixture(t, { jobs: true })
+  const response = await f.run(request('console.log("ONCE");process.stderr.write(Buffer.from([0xff]));process.exitCode=7', { run_in_background: true, errors: 'strict' }))
+  assert.equal(response.isError, false, JSON.stringify(response))
+  const id = response.value.jobId
+  const view = await f.jobs.wait(id, 5000, f.agent.id)
+  assert.equal(view.status, 'completed')
+  assert.match(view.detail, /exit code: 7; stderr: utf-8 strict decoding failed/)
+  assert.match(view.detail, /do not blindly retry/)
+  assert.equal(f.spawned.length, 1)
+  const facts = f.spawned[0].handle.outputFacts().stderr
+  assert.ok(view.detail.includes(facts.decodeError.message))
+  assert.ok(view.detail.includes(facts.artifact.raw.path))
+  assert.deepEqual(fs.readFileSync(facts.artifact.raw.path), Buffer.from([0xff]))
+  const first = f.jobs.read(id, f.agent.id)
+  assert.equal(first.chunks.map(chunk => chunk.text).join('').trim(), 'ONCE')
+  const second = f.jobs.read(id, f.agent.id)
+  assert.equal(second.chunks.length, 0)
+  assert.equal(second.job.detail, view.detail)
+  assert.equal(f.spawned.length, 1)
+  rows.push({ name: t.name, status: 'PASS', jobId: id, spawnCount: f.spawned.length })
 })
 
 test('installed Core native: promotion continues; tool fiber reload does not kill handed-off job', { timeout: 15000 }, async t => {
@@ -422,6 +591,8 @@ test('installed Core native: promotion continues; tool fiber reload does not kil
   const response = await f.run(request('console.log("READY");setTimeout(()=>console.log("AFTER_PROMOTION"),900)', { timeoutMs: 350 }))
   assert.equal(response.isError, false, JSON.stringify(response))
   assert.equal(response.value.kind, 'promoted')
+  assert.match(response.content[0].text, /continues after 350ms wait.*job_output/)
+  assert.doesNotMatch(response.content[0].text, /exit code|timed out/)
   await f.toolFiber.dispose()
   const view = await f.jobs.wait(response.value.jobId, 5000, f.agent.id)
   assert.equal(view.status, 'completed')
