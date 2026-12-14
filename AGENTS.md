@@ -674,6 +674,7 @@
      - `provideBash` 不再回读注册表(alpha.3 没有 `schemas`):自有模块在 `apply()` 内调
        `src/bash-tool.js` 的 `onRegistered?.()`,由 `waitRegistered` 有界等待确认;超时才抛
        `bash tool did not register for this agent`。extraModules 的 `applied` 标志保持。
+     - **description getter 重入**：第三方 `getAll` 包装可在返回前投影工具 schema（`dsh-tool-manager` 的 `beforeRead` → `schemas`），投影又读取 `description` getter。一次外层读取只调用一次 `routing.names()`；嵌套读取返回 `lastNames`，首次读取未完成时用 `routing.nameSnapshot()`（`observeToolFace` 记录的 agent 工具名面），不再进入 registry。改 getter 或 routing 形状必须跑 `tests/compatibility-regressions.mjs` 的 issue #53 用例：`getAll` 会在返回前读每个 definition 的 `description`。
      - 其它读工具名的地方同样走 `getAll`:`src/bash-tool.js` 的 offered 名、`src/index.js` 的
        prompt 组装、`src/tool-ownership.js:11-24` 的 `toolNameOccupied`(`getAll()` + 逐 owner
        `getAll(owner)`)。**不得**再出现 `schemas`/`definitions`/`selectExecutor`/`executable`。

@@ -180,6 +180,48 @@ test('routing: path binding explains Node runtime conversion and explicitly disa
   assert.match(text, /not a reason to convert the spelling and retry/)
 })
 
+test('compatibility: a description getter answers nested names without re-entering getAll (issue #53)', () => {
+  const definitions = new Map(['pwsh', 'gitbash_native', 'gitbash_to_native_path'].map(name => [name, { name, description: name + ' description' }]))
+  let reads = 0
+  const tools = {
+    register: definition => { definitions.set(definition.name, definition); return () => definitions.delete(definition.name) },
+    getAll: () => {
+      reads += 1
+      if (reads > 25) throw new Error('description read re-entered the registry without settling')
+      for (const definition of definitions.values()) void definition.description
+      return [...definitions.values()]
+    },
+  }
+  const ctx = {
+    tools, get: () => undefined, inject: () => {}, on: () => {},
+    systemPrompt: { section: () => {}, getSectionOrder: () => 0 },
+    shellEnv: { collect: () => ({}) },
+  }
+  const module = createBashToolModule({
+    executor: { resolve: value => value, execute: async () => ({ result: async () => ({}) }) },
+    toolsModule: { defineTool: definition => definition }, log: () => {},
+  })
+  const routing = {
+    names: () => tools.getAll('agent').map(definition => ({ name: definition.name })),
+    nameSnapshot: () => ['pwsh', 'gitbash_native', 'gitbash_to_native_path'].map(name => ({ name })),
+    scope: 'agent', options: () => ({ pwshVisible: true, msys: true }),
+  }
+  module.apply(ctx, { routing })
+  const bash = definitions.get('bash')
+  assert.ok(bash, 'the routed bash definition is registered')
+  const description = bash.description
+  assert.match(description, /\[gitbash tool routing\]/)
+  assert.match(description, /gitbash_native/)
+  assert.match(description, /\bpwsh\b/)
+  assert.equal(reads, 1, 'one names read reaches getAll once')
+  reads = 0
+  const projected = tools.getAll('agent')
+  assert.equal(reads, 2, 'a getter read initiated during schema projection stops after the outer name read')
+  assert.match(projected.find(definition => definition.name === 'bash').description, /gitbash_native/)
+  const inline = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
+  assert.match(inline, /nameSnapshot: \(\) => \(state\.toolFace\?\.names \?\? \[\]\)/)
+})
+
 test('compatibility: the registered bash description always warns about native boundaries', () => {
   const text = bashDescription()
   assert.match(text, /ipconfig \/all and cmd \/c/)

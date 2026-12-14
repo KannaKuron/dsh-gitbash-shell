@@ -723,17 +723,35 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           presentCall: presentBashCall,
           presentResult: presentBashResult,
         })
-        if (routing) Object.defineProperty(definition, 'description', { enumerable: true, get() {
-          // Definitions contain getters too; reading only names avoids recursion
-          // through schemas() -> this description. Do not recommend conditional
-          // foreign tools without an admitted step. Core projects this for native/PTC.
-          const names = typeof routing.names === 'function'
-            ? routing.names()
-            : (listedTools(ctx.tools, routing.scope, { definitionsOnly: true }) ?? []).map(tool => ({ name: tool.name }))
-          const own = { name: 'bash', description: bashDescription() }
-          applyToolRouting([own, ...names.filter(tool => tool.name !== 'bash')], routing.options())
-          return own.description
-        } })
+        if (routing) {
+          let readingNames = false
+          let lastNames
+          Object.defineProperty(definition, 'description', { enumerable: true, get() {
+            // Names are read from the public registry. A wrapper around getAll
+            // may project schemas before it answers; that projection reads this
+            // getter again. Answer such a nested read from the last complete
+            // list (or the observed face) instead of re-entering the registry.
+            // Do not recommend conditional foreign tools without an admitted
+            // step. Core projects this definition for native and PTC roots.
+            let names
+            if (readingNames) {
+              names = lastNames ?? (typeof routing.nameSnapshot === 'function' ? routing.nameSnapshot() : [])
+            } else {
+              readingNames = true
+              try {
+                names = typeof routing.names === 'function'
+                  ? routing.names()
+                  : (listedTools(ctx.tools, routing.scope, { definitionsOnly: true }) ?? []).map(tool => ({ name: tool.name }))
+                lastNames = names
+              } finally {
+                readingNames = false
+              }
+            }
+            const own = { name: 'bash', description: bashDescription() }
+            applyToolRouting([own, ...names.filter(tool => tool.name !== 'bash')], routing.options())
+            return own.description
+          } })
+        }
         return definition
       }
 

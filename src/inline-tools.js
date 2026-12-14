@@ -443,6 +443,9 @@ export function mountInlineTools(ctx, deps) {
           // Only read public names, never project schemas from inside a getter.
           // The PTC root exposes run_code and documents its own SDK bindings.
           names: () => (listedToolNames(registry, agent, { definitionsOnly: true }) ?? []).map(name => ({ name })),
+          // The last observed face backs a nested name read when a wrapper
+          // around getAll projects schemas on the way to returning names.
+          nameSnapshot: () => (state.toolFace?.names ?? []).map(name => ({ name })),
           scope: agent,
           options: () => ({ pwshVisible: state.toolFace.pwshVisible, ...deps.routingOptions?.(agent) }),
         } })
