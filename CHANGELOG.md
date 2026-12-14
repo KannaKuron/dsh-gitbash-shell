@@ -3,6 +3,16 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.59.2 — 2026-12-15
+
+**类型**: fix（第三方工具注册表包装导致 description 递归；[issue #53](https://github.com/KannaKuron/dsh-gitbash-shell/issues/53)）
+
+- **递归重入**：bash 工具的 `description` getter 会调用 `routing.names()` 读取当前工具面。第三方包可能在 `getAll` 返回前投影工具 schema（`dsh-tool-manager` 1.8.0 的 `beforeRead` → `syncBaseline` → `schemas` 即走此路），投影又会读取同一 `description` getter，形成无限递归。现在一次名称读取只进入 registry 一次；嵌套读取返回最近一次完整的名字列表，首次读取尚未完成时返回 `observeToolFace` 记录的 agent 工具名快照。
+- **接线**：`src/inline-tools.js` 的 routing 提供 `nameSnapshot`；`src/bash-tool.js` 的 getter 用 `readingNames` 守卫去重。工具路由文案、可见性判断与 PTC 行为不变。
+- **测试**：新增 issue #53 回归用例，mock `getAll` 在返回前读取每个 definition 的 `description`，覆盖直接读取和投影期间的嵌套读取，断言不会持续重入且路由文案完整。完整 `npm test` **450 项 / 449 pass / 0 fail / 1 platform skip**。
+- **验证限制**：本机 macOS 无法运行 Windows 的 Git Bash 执行器与真实 `dsh-tool-manager` 环境；以真实 `createBashToolModule` 加模拟的 `getAll` 包装复现并验证。
+- **关联**： [issue #53](https://github.com/KannaKuron/dsh-gitbash-shell/issues/53) · 上游 [pan17/dsh-tool-manager#20](https://github.com/pan17/dsh-tool-manager/issues/20)
+
 ## v0.59.1 — 2026-12-13
 
 **类型**: fix / test（Windows 双代宿主；第三方 PTC / code-mode 兼容）
