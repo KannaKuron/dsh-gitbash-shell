@@ -265,6 +265,7 @@ export function createPathToolModule(deps = {}) {
         throw new Error('path-tool: ctx.tools.register is unavailable; cannot own the tool registration')
       }
       registerExperimentalTool(ctx, () => definition, enabled, {
+        registrationSlot: deps.registrationSlot,
         onRegistrationChange: deps.onRegistrationChange, mountSignal: deps.mountSignal,
         scope: deps.scope, log: deps.log, warn: deps.warn, watchKeys: ['experimentalNative', 'pathTool'],
       })

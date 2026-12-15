@@ -20,6 +20,7 @@ export function registerForMount(tools, definition, signal, warn) {
 /** One agent's mount lifetime. The shared executor belongs to the plugin. */
 export class AgentMount {
   controller = new AbortController()
+  slots = Object.create(null)
   mountFailed = false
   nativeFailed = false
   hidePwsh = false
@@ -27,7 +28,7 @@ export class AgentMount {
 
   get phase() {
     if (this.controller.signal.aborted) return 'disposed'
-    if (this.pending || this.rebinding) return 'mounting'
+    if (this.pending) return 'mounting'
     if (this.mountFailed) return 'failed'
     if (this.scope) return 'ready'
     return this.#retry ? 'waiting' : 'idle'
@@ -69,9 +70,15 @@ export class AgentMount {
     }
   }
 
+  releaseSlots() {
+    for (const slot of Object.values(this.slots)) slot.dispose()
+    this.slots = Object.create(null)
+  }
+
   async dispose(warn) {
     this.detachRetry()?.resolve()
     this.controller.abort(new Error('inline bash agent disposed'))
+    this.releaseSlots()
     this.native?.dispose()
     this.native = undefined
     this.releaseMasks(warn)
@@ -81,7 +88,7 @@ export class AgentMount {
     // Preset selection is a synchronous broadcast. Start releasing registrations
     // before the host can capture the next step, then join asynchronous cleanup.
     const release = async () => scope?.dispose()
-    const results = await Promise.allSettled([this.pending, this.rebinding, release()])
+    const results = await Promise.allSettled([this.pending, release()])
     for (const result of results) if (result.status === 'rejected') warn(`agent cleanup failed: ${result.reason}`)
   }
 }

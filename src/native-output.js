@@ -80,6 +80,7 @@ export function createNativeOutputAdapter(provider, options = {}) {
     drainTimeoutMs: integer(options.drainTimeoutMs, 250, 'drainTimeoutMs', 1),
     artifactDirectory: options.artifactDirectory,
     artifactStore: options.artifactStore,
+    delivery: options.delivery,
   });
   if (!['replace', 'strict'].includes(config.errors)) throw new TypeError('errors must be replace or strict');
   if (config.drainTimeoutMs > 2_147_483_647) throw new TypeError('drainTimeoutMs exceeds Node timer range');
@@ -137,12 +138,18 @@ export function createNativeOutputAdapter(provider, options = {}) {
     const signal = spec.signal;
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
+    let deferred = false;
     const outputSettled = Promise.all(owners.map(owner => owner.settled)).then(() => {
       clearTimeout(timer);
-      // Jobs evicts both channels from one ring, including on promotion. A
-      // clean early EOF must keep its bounded prefix until the peer seals.
-      // Publish complete paths before the producer settles and Jobs drains.
-      const preserve = owners.some(owner => owner.needsFiles());
+      // Jobs shares one ring across streams. Its capacity is private and its
+      // last pull can still evict a receipt after the producer returns.
+      const preserve = config.delivery?.background || owners.some(owner => owner.needsFiles());
+      // Both pipes can close before a waiting foreground call is promoted.
+      // Keep only the already reserved buffers until the process settles.
+      if (!preserve && config.delivery && !processSettled) {
+        deferred = true;
+        return;
+      }
       for (const owner of owners) owner.sealFiles(preserve);
     });
     // Observe success AND rejection immediately. Decoding/storage NEVER changes
@@ -160,7 +167,10 @@ export function createNativeOutputAdapter(provider, options = {}) {
       await outputSettled;
       signal?.removeEventListener('abort', onAbort);
       throw error;
-    }).finally(settleLease);
+    }).finally(() => {
+      if (deferred) for (const owner of owners) owner.sealFiles(config.delivery.background);
+      settleLease();
+    });
     const collected = { ...real.collected };
     for (const owner of owners) collected[owner.name] = owner.reader;
     const additions = {

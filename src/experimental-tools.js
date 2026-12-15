@@ -1,7 +1,7 @@
 import { toolNameOccupied } from './tool-ownership.js'
 import { registerForMount } from './agent-mount.js'
 /** Live registration for agent-owned companions; restrict() accepts global names only. */
-export function registerExperimentalTool(ctx, definition, enabled, { scope, log = () => {}, warn = log, watchKeys = ['experimentalNative'], onRegistrationChange, mountSignal } = {}) {
+export function registerExperimentalTool(ctx, definition, enabled, { scope, log = () => {}, warn = log, watchKeys = ['experimentalNative'], onRegistrationChange, mountSignal, registrationSlot } = {}) {
   const watched = Array.isArray(watchKeys) ? watchKeys : ['experimentalNative']
   let unregister
   let closed = false
@@ -13,8 +13,16 @@ export function registerExperimentalTool(ctx, definition, enabled, { scope, log 
     unregister?.()
     unregister = undefined
     report(false)
-    if (enabled?.() === false) return
+    if (enabled?.() === false) {
+      registrationSlot?.dispose()
+      return
+    }
     const candidate = definition()
+    if (registrationSlot?.waiting) {
+      unregister = registrationSlot.install(candidate)
+      report(true)
+      return
+    }
     // Global and ancestor registrations remain owned even when hidden here.
     let occupied
     try {
@@ -28,7 +36,11 @@ export function registerExperimentalTool(ctx, definition, enabled, { scope, log 
       return
     }
     try {
-      unregister = registerForMount(ctx.tools, candidate, mountSignal, warn)
+      const guarded = mountSignal ? { ...candidate, async execute(...args) {
+        mountSignal.throwIfAborted()
+        return candidate.execute(...args)
+      } } : candidate
+      unregister = registerForMount(ctx.tools, guarded, mountSignal, warn)
     } catch (error) {
       // A registration conflict must not abort a volatile update or prevent
       // another companion's refresh. Other failures remain explicit in logs.

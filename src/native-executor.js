@@ -154,7 +154,7 @@ export function createNativeExecutor(ctx, deps) {
         return value
       } finally { preparation.dispose() }
     },
-    async execute(request, exec, { signal = exec.signal, onExpiry = 'kill' } = {}) {
+    async execute(request, exec, { signal = exec.signal, onExpiry = 'kill', delivery } = {}) {
       requireEnabled()
       const policy = requireNativePolicy(ctx, exec, sandboxModule)
       if (!prepared.has(request)) throw new TypeError('gitbash_native: request must be prepared by this executor')
@@ -203,7 +203,7 @@ export function createNativeExecutor(ctx, deps) {
         })
         requireEnabled()
         requireNativePolicy(ctx, exec, sandboxModule)
-        const outputConfig = { ...outputOptions, ...request.output, artifactPolicyValidated: true }
+        const outputConfig = { ...outputOptions, ...request.output, delivery, artifactPolicyValidated: true }
         // Capability/encoding validation is pure and precedes directory creation.
         createNativeOutputAdapter(provider, { ...outputConfig, artifactDirectory: undefined })
         // The shared store reserves at the checked spawn seam and creates a

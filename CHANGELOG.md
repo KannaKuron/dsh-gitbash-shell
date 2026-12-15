@@ -3,6 +3,15 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## Unreleased
+
+### fix · 原生后台输出与预设首步（2026-12-15）
+
+- [#57](https://github.com/KannaKuron/dsh-gitbash-shell/issues/57) 后台与超时转后台的 `gitbash_native` 在每次终态 `job_output` 中按流列出已封存的文本和原始文件。提前读取不再遮住短回执路径。保留异常、部分文件和真实退出码，正常保存不触发重试警告。
+- [#58](https://github.com/KannaKuron/dsh-gitbash-shell/issues/58) Jobs 未公开两流共享缓存的容量，最后一次拉取仍可能淘汰回执。后台任务在原有配额内尝试保存两流，即使两条管道先于转后台关闭。短后台输出可能多用磁盘，正常短前台默认仍留在内存。
+- [#59](https://github.com/KannaKuron/dsh-gitbash-shell/issues/59) 首次补记同一预设且工具集合未变时保留注册。实际切换时同步撤回旧工具、按新组合恢复首步声明。调用等待新实现，挂载失败则撤回。
+- Windows、Node.js 24.23.0 隔离验证通过。单测 482 项，DSH 0.3.0-rc.2、0.3.0-rc.1、0.2.2-rc.5 预览分别 140、140、139 项。每版新增 12 个双流输出和 5 个预设场景，四个预设均通过对齐检查。
+
 ## v0.60.0 — 2026-12-15
 
 **类型**: fix / feat / breaking（合并 [PR #56](https://github.com/KannaKuron/dsh-gitbash-shell/pull/56)（@youyv），修复 [#54](https://github.com/KannaKuron/dsh-gitbash-shell/issues/54)、[#55](https://github.com/KannaKuron/dsh-gitbash-shell/issues/55)）

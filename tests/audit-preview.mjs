@@ -3,6 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Loader } from '@deepseek-ai/cordis-plugin-loader'
+import { AgentPresetRegistry } from '@deepseek-ai/dsh-agent-preset-registry'
+import * as sessionModule from '@deepseek-ai/dsh-session'
+import * as pipeline from '@deepseek-ai/dsh-tools/pipeline'
 import { spawnSync } from 'node:child_process'
 import { Context } from '@deepseek-ai/cordis'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
@@ -80,8 +85,8 @@ async function fixture(t, options = {}, routes, { foreignBash = false, presets =
     await root.serial('agent/created', { agent: next })
     return next
   }
-  const select = id => {
-    parent.rebind(id === 'chat' ? chat : standard)
+  const select = (id, revision = id === 'chat' ? chat : standard) => {
+    parent.rebind(revision)
     root.emit('tools/change')
     root.emit('agent-preset/selected', agent.session.id, id)
   }
@@ -96,7 +101,7 @@ async function fixture(t, options = {}, routes, { foreignBash = false, presets =
   const pluginFiber = await mount(plugin, { variantPresets: false, adoptSidebar: false, autoTerminalShell: false, fastctxTools: false, ...options })
   await root.serial('agent/created', { agent })
   let timer
-  try { if (!foreignBash) await Promise.race([ready, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('companion activation timeout')), 8000) })]) }
+  try { if (!foreignBash && options.experimentalNative !== false) await Promise.race([ready, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('companion activation timeout')), 8000) })]) }
   finally { clearTimeout(timer); await observer.dispose() }
   const run = (name, args, signal = new AbortController().signal) => executeTool(tools, { agent, name, callId: name, arguments: args, signal })
   return { root, tools, agent, mount, run, directory, originalShell, policy, events, pluginFiber,
@@ -105,6 +110,97 @@ async function fixture(t, options = {}, routes, { foreignBash = false, presets =
 
 const owned = ['bash', 'gitbash_native', 'gitbash_to_native_path']
 const tick = () => new Promise(resolve => setImmediate(resolve))
+
+// Exercise the synchronous selection broadcast, including the first running
+// transition that records an already mounted composition on newer hosts.
+for (const mode of ['record', 'switch', 'start-in-chat']) test(`preset registry first tool capture on ${mode}`, async t => {
+  const root = new Context(), off = [], agents = new Map()
+  const directory = mkdtempSync(join(tmpdir(), 'preset-capture-'))
+  t.after(async () => {
+    for (const close of off.reverse()) await close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+  const mount = async (module, config, parent = root) => {
+    const fiber = parent.plugin(module, config)
+    off.push(() => fiber.dispose())
+    await fiber
+  }
+  const scope = key => {
+    const s = createScope(root, key)
+    off.push(() => s.dispose())
+    return s.ctx
+  }
+  const policy = { mode: 'danger-full-access', workspaceRoot: directory }
+  for (const [key, service] of Object.entries({
+    fs: { processPathFromHostPath: v => v },
+    sandboxPolicy: { defaultMode: policy.mode, resolve: () => policy },
+    sandbox: { confine() { throw Error('unexpected confinement') } },
+    workingDirectory: { ensure: async () => directory },
+    agents: { list: () => [...agents.values()], get: id => agents.get(id), turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 0 }) },
+  })) off.push(root.provide(key, service))
+  await mount(Loader, { baseUrl: pathToFileURL(join(process.env.DSH_PREVIEW_HOST_DIR, 'package.json')).href })
+  await mount(SystemPrompt)
+  if (!root.get('sessionProjections')) await mount((await import('@deepseek-ai/dsh-session-projection')).SessionProjectionRegistry)
+  await mount(sessionModule.SessionStore ?? (await import('@deepseek-ai/dsh-session-store')).SessionStore)
+  for (const mod of [ToolRuntime, nativeExecutor, LocalSubprocessRuntime, SandboxPwshExecutor, shellEnv]) await mount(mod)
+  await mount(AgentPresetRegistry, { default: 'standard' })
+  const registry = root.get('agentPresets'), tools = root.get('tools'), sessions = root.get('sessions')
+  for (const id of ['standard', 'chat']) {
+    off.push(await registry.register({ id, plugins: [] }))
+    const lease = await registry.acquireScope(id)
+    off.push(() => lease[Symbol.asyncDispose]())
+    const chat = { inject: ['tools'], apply(ctx) { ctx.tools.register(simpleTool('web_fetch')) } }
+    await mount(id === 'standard' ? toolPwsh : chat, undefined, scope(lease.key))
+  }
+  const loader = root.get('loader')
+  loader.builtins['gitbash-test'] = plugin
+  off.push(() => loader.root.stop())
+  await loader.root.update([{ name: 'cordis:gitbash-test', id: 'gitbash-test',
+    config: { variantPresets: false, adoptSidebar: false, autoTerminalShell: false, fastctxTools: false } }])
+  await loader.await()
+  const initialPreset = mode === 'start-in-chat' ? 'chat' : 'standard'
+  const meta = { cwd: directory, ...(mode !== 'record' && { agentPreset: initialPreset }) }
+  let session
+  if (sessionModule.SessionStore) session = sessions.prepare('first', { meta })
+  else {
+    const { ArraySessionData } = await import('@deepseek-ai/dsh-session-data')
+    const header = sessionModule.buildSessionHeader('first', meta)
+    session = sessions.prepare(new ArraySessionData({ header, inheritedEventCount: 0, events: [] }, root.get('sessionData')), { mode: 'create' })
+  }
+  off.push(sessions.enter(session))
+  sessions.announce(session)
+  const agent = { id: session.id, session }
+  agent.ctx = scope(agent)
+  agents.set(agent.id, agent)
+  await registry.mount(agent.ctx, initialPreset)
+  await root.serial('agent/created', { agent })
+  off.push(() => root.serial('agent/disposed', { agent }))
+  const initial = owned.map(name => tools.get(name, agent))
+  assert.ok(initial.every(tool => Boolean(tool) === (initialPreset === 'standard')))
+  const events = []
+  off.push(root.on('agent-preset/selected', (id, preset) => events.push([id, preset])))
+  if (mode !== 'record') {
+    if (mode === 'switch') await registry.select(agent, 'chat')
+    assert.deepEqual(listedTools(tools, agent).map(tool => tool.name), ['web_fetch'])
+    await registry.select(agent, 'standard')
+  }
+  root.emit('agent/status', { agent, status: 'running' })
+  session.append('turn/start', { turn: 1 })
+  // No asynchronous import or tick before reading the first step.
+  const step = pipeline.ToolStep?.capture(tools, agent)
+  const names = rows => rows.map(row => row.name).sort()
+  assert.deepEqual(names(step?.declarations ?? listedTools(tools, agent)), owned)
+  if (pipeline.ToolStep) assert.deepEqual(events.at(-1), [agent.id, 'standard'])
+  if (mode === 'record') owned.forEach((name, i) => assert.equal(tools.get(name, agent), initial[i]))
+  const context = step ? { agent, scope: agent, toolStep: step } : await captureContext(tools, agent)
+  const prompt = await root.get('systemPrompt').assemble(context)
+  context.toolSet?.dispose()
+  assert.deepEqual(names(prompt.tools), owned)
+  const result = await executeTool(tools, { agent, name: 'bash', callId: mode, signal: new AbortController().signal,
+    arguments: { description: 'Check first step', command: 'printf PRESET_OK' } })
+  assert.equal(result.isError, false, result.content[0].text)
+  assert.match(result.content[0].text, /PRESET_OK/)
+})
 
 for (const jobs of [false, true]) test(`P2-05 Standard to Chat to Standard withdraws only the selected session before first assembly (Jobs: ${jobs})`, async t => {
   const f = await fixture(t, {}, jobs ? new Map() : undefined, { presets: true })
@@ -126,7 +222,15 @@ for (const jobs of [false, true]) test(`P2-05 Standard to Chat to Standard withd
   assert.deepEqual(definitions(f.agent), [undefined, undefined, undefined])
   assert.equal((await f.run('bash', { command: 'printf test', description: 'Check absence' })).isError, true)
   f.select('standard'); f.select('chat'); f.select('standard')
-  for (let i = 0; i < 100 && !definitions(f.agent).every(Boolean); i++) await tick()
+  assert.ok(definitions(f.agent).every(Boolean), 'immediately available before the next tick')
+  assert.equal(f.tools.get('pwsh', f.agent), undefined)
+  const args = [
+    { command: 'printf old', description: 'Check old bash' },
+    { description: 'Check old native', executable: { kind: 'path', value: process.execPath }, argv: [], entrypoint: 'interpreter' },
+    { msys_path: '/d/old' },
+  ]
+  for (const [i, old] of prior.entries()) await assert.rejects(async () => old.execute(args[i], { agent: f.agent }), /withdrawn|disposed/)
+  assert.equal((await f.run('gitbash_to_native_path', { msys_path: '/d/first' })).value.native_path, 'D:/first')
   await tick()
   const rows = listedTools(f.tools, f.agent)
   for (const name of owned) assert.equal(rows.filter(t => t.name === name).length, 1, name)
@@ -140,6 +244,40 @@ for (const jobs of [false, true]) test(`P2-05 Standard to Chat to Standard withd
   assert.deepEqual(definitions(f.agent), [undefined, undefined, undefined])
   assert.ok(f.tools.get('pwsh', f.agent))
   definitions(other).forEach((value, i) => assert.equal(value, untouched[i]))
+})
+
+test('preset selection checks the bound revision and leaves foreign tools alone', async t => {
+  const f = await fixture(t, { pathTool: false, pwshTool: true }, undefined, { presets: true })
+  const prior = f.tools.get('bash', f.agent)
+  f.select('standard')
+  assert.equal(f.tools.get('bash', f.agent), prior)
+  const revision = {}
+  const scope = createScope(f.root, revision)
+  t.after(() => scope.dispose())
+  await f.mount(toolPwsh, undefined, scope.ctx)
+  await f.mount({ inject: ['tools'], apply(ctx) { ctx.tools.register(simpleTool('gitbash_native')) } }, undefined, scope.ctx)
+  f.select('standard', revision)
+  const next = f.tools.get('bash', f.agent)
+  assert.ok(next && next !== prior)
+  assert.ok(f.tools.get('pwsh', f.agent))
+  assert.equal(f.tools.get('gitbash_to_native_path', f.agent), undefined)
+  assert.equal((await f.run('gitbash_native', {})).value, 'gitbash_native')
+  await tick()
+  assert.equal(f.tools.get('bash', f.agent), next)
+  assert.equal((await f.run('gitbash_native', {})).value, 'gitbash_native')
+})
+
+test('preset selection honors the native switch and withdraws a failed bash mount', async t => {
+  const f = await fixture(t, { experimentalNative: false }, new Map(), { presets: true })
+  f.select('chat')
+  const original = f.agent.ctx
+  f.agent.ctx = { get: key => original.get(key), plugin() { throw Error('test mount failed') } }
+  f.select('standard')
+  assert.deepEqual(listedTools(f.tools, f.agent).map(t => t.name), ['bash'])
+  const saved = f.tools.get('bash', f.agent)
+  await assert.rejects(saved.execute({ command: 'printf never', description: 'Test withdrawal' }, { agent: f.agent }), /withdrawn|mount failed/)
+  f.agent.ctx = original
+  assert.deepEqual(listedTools(f.tools, f.agent).map(t => t.name), ['pwsh'])
 })
 
 test('P2-06 eager native keeps its definition and submits once to the current Jobs service', { timeout: 20000 }, async t => {
