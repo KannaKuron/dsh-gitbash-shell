@@ -187,13 +187,18 @@ operation-owned AbortController统一caller cancel、explicit kill、ownerdispos
 
 输出end/error/close/abort/provider failure分别收尾；默认250ms有界drain，不无限等后代持有管道。不保证所有输出在短drain窗口内到达，未完整必须如实标注。
 
-每次调用两流 raw 与 decoded 默认共用 8 MiB 磁盘和 16 MiB 载荷预算，已计入 tail、copy、scratch 和每流两块各至多 64 KiB 的缓冲。范围不含进程 RSS、provider 缓冲或调用方副本。短文本可完整留在内存时默认不落盘。raw、溢出、解码异常、非正常结束等触发保存，按完整解码块同步批写。
+每次调用两流 raw 与 decoded 默认共用 8 MiB 磁盘和 16 MiB 载荷预算，已计入 tail、copy、scratch 和每流两块各至多 64 KiB 的缓冲。范围不含进程 RSS、provider 缓冲或调用方副本。
 
-真实策略校验通过后，插件在 spawn 前同步预留本次挂载的共享余额，首次需要文件时才在宿主临时目录创建专属子目录。文件以 `wx` 打开。等写入端和 provider 均结束才结算，降额不会使在用预留失效。`nativeQuotaMiB` 默认 256，整数 0–4096，非法配额按 0 处理。另限 4096 个目录名额。`nativeSaveAll` 仅显式 true 请求短文本也落盘。超限仍保留解码尾部和真实执行状态，文件状态单独报告。
+- **前台完成**　正常的短文本默认只留在内存，即使启用了 Jobs 也是如此。开启「同时保存短前台输出」（`nativeSaveAll: true`）后，插件也会尝试保存这类文本。原始字节模式、缓冲溢出、解码异常或管道异常结束等情况仍会触发保存，按完整解码块同步批写。
+- **直接后台运行或超时转后台**　无论 `nativeSaveAll` 是否开启，插件都会在配额内尝试保存 stdout 和 stderr，包括先结束的短回执。Jobs 的两条流共用缓存，最后一次拉取也可能挤掉回执。若两条管道在等待期间均已关闭，插件会保留已有的有界缓冲，直到能确定是否需要为后台任务写出文件。
+
+真实策略校验通过后，插件在 spawn 前同步预留本次挂载的共享余额，首次需要文件时才在宿主临时目录创建专属子目录。文件以 `wx` 打开。等写入端和 provider 均结束才结算，降额不会使在用预留失效。`nativeQuotaMiB` 默认 256，整数 0–4096，非法配额按 0 处理。配额为 0 时新任务不保存文件。另限 4096 个目录名额。超限仍保留解码尾部和真实执行状态，文件状态单独报告。
 
 `nativeRetentionHours` 默认 24，允许 1–8760 的整数。到期仅参与预览。Jobs 消费、Agent 退出和到期都无法证明所有 SDK、回放或迟到读者已释放，因此记录保持受保护，可回收量为 0。统计不跨挂载，不扫描旧目录，不自动删除。设置卡按需读取回环限定的 `GET /dsh-gitbash-shell/api/diagnostics`。宿主和客户端分别投影允许字段，响应禁用缓存。
 
 ## 10. Jobs 与动态装配
+
+任务结束后，每次调用 `job_output` 都能从 `detail` 按流查看已保存的完整文本和原始文件路径，即使运行中已读取过输出。若配额不足或写入失败，请先核对实际退出状态、部分文件和缺失提示，避免重复执行有副作用的命令。
 
 复用registry.start/wait/read/kill/remove、processJob/processSources和owner/controller admission。Scope属于agent，不属于tool registration fiber；后台/promotion后卸载工具不提前销毁运行进程。
 
