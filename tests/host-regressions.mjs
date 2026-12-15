@@ -151,7 +151,7 @@ test('host: disposal attempts every unregister even when one fails', async () =>
 })
 
 test('host: the sidebar settings namespace is the row id, not the npm package name (issue #25 Bug 3)', () => {
-  const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const source = readFileSync(new URL('../src/terminal-integration.js', import.meta.url), 'utf8')
   assert.match(source, /const SIDEBAR_NS = 'better-sidebar'/,
     'dsh-better-sidebar/cordis.patch.yml declares `- id: better-sidebar`; describe()/update() must use that id')
   assert.doesNotMatch(source, /const SIDEBAR_NS = 'dsh-better-sidebar'/)

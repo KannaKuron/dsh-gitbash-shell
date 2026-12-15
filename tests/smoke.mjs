@@ -6,6 +6,12 @@ import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _internal } from '../src/index.js'
+
+// Structural compatibility guards span the entry and its statically imported wiring.
+function hostWiring() {
+  return ['index', 'row-config', 'dialect-hooks', 'terminal-integration']
+    .map(name => readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8')).join('\n')
+}
 import {
   TOOLCHAIN, WINGET_SOURCE, classifyToolState, classifyWingetResult, installArgv,
   isActionable, isNoMatchExit, parseExportJson, scanCommands, toolById, upgradeArgv,
@@ -387,20 +393,20 @@ test('client settings seat: the live configForms seat only — the legacy seat i
 })
 
 test('sidebar adoption is switchable, default on, and never clobbers manual picks', async () => {
-  const text = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const text = hostWiring()
   assert.match(text, /adoptSidebar: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
   assert.match(text, /adoptSidebar: \(\) => dialect\(\)\.adoptSidebar !== false/, 'host reads the switch through the live Config reader')
   // OFF enters the owned restore path; that path writes ONLY while the
   // current value is still ours. A startup same-value is not our takeover.
   const start = text.indexOf('function adoptSidebarShell(')
-  const body = text.slice(start, text.indexOf('\n// ── plugin', start))
+  const body = text.slice(start, text.indexOf('export function mountTerminalEditor(', start))
   assert.match(body, /if \(!desired\) \{ await restore\(\); return true \}/)
   assert.match(body, /const restore = async \(\) => \{\s*if \(!adopted\) return[\s\S]*const now = readShell\(\)[\s\S]*if \(now === bashPath\) \{\s*await ctx\.get\('settings'\)\.update\(SIDEBAR_NS, \{ terminalShell: previous \}\)/)
   assert.match(body, /if \(adopted \|\| current === bashPath\) return true\s*previous = current[\s\S]*await ctx\.get\('settings'\)\.update\(SIDEBAR_NS, \{ terminalShell: bashPath \}\)\s*adopted = true/)
 })
 
 test('host gates the path dialect behind the posixPaths setting', async () => {
-  const text = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const text = hostWiring()
   assert.match(text, /posixPaths: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
   // The wrapper and the directive closure read the live Config refs,
   // re-reading them per dispatch/assembly.
@@ -412,7 +418,7 @@ test('host gates the path dialect behind the posixPaths setting', async () => {
 })
 
 test('shellEnv fact DSH_PATH_DIALECT rides the official registry, gated live', () => {
-  const text = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const text = hostWiring()
   const pathText = readFileSync(new URL('../src/path-dialect.js', import.meta.url), 'utf8')
   // registered through the official dsh-shell-env registry at service-ready
   // timing — never by mutating the process environment
@@ -511,6 +517,10 @@ test('manifest and package versions stay in sync', () => {
   const manifest = JSON.parse(readFileSync(new URL('../dsh.plugin.json', import.meta.url), 'utf8'))
   assert.equal(pkg.version, manifest.version, 'dsh.plugin.json must track package.json (npm version script)')
   assert.equal(manifest.id, 'dsh-external/dsh-gitbash-shell')
+  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.1')
+  assert.equal(manifest.engines.dsh, pkg.engines.dsh)
+  assert.equal(pkg.dsh.compatibility.dsh, pkg.engines.dsh)
+  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
   assert.equal(pkg.scripts.version !== undefined, true, 'the version script must exist so bumps stay in sync')
 })
 
@@ -745,7 +755,7 @@ test('live settings readers use describe()/update() only (issue #6 follow-up)', 
 })
 
 test('the bash init script rides BASH_ENV (issue #37, v0.45.0)', () => {
-  const host = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const host = hostWiring()
   const shell = readFileSync(new URL('../src/shell.js', import.meta.url), 'utf8')
   const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
   // The row Config exposes the setting: live, default '' = never set.
@@ -795,7 +805,7 @@ test('the bash init script rides BASH_ENV (issue #37, v0.45.0)', () => {
   assert.match(client, /writeField\("initScript", initDraft\.trim\(\)\)/)
 })
 
-test('run_code program literals ride the same MSYS mount table (v0.20.0)', async () => {
+test('Legacy run_code program literals ride the same MSYS mount table (v0.20.0)', async () => {
   const { _internal } = await import('../src/index.js')
   const { rewriteCodePaths, scanCodeLiterals } = _internal
   const env = { tmpDir: 'C:/Temp', home: 'C:/Users/kanna', gitRoot: 'C:/Program Files/Git' }
@@ -836,30 +846,25 @@ test('run_code program literals ride the same MSYS mount table (v0.20.0)', async
   assert.equal(rewriteCodePaths("x = '/tmp/x'", null), "x = '/tmp/x'")
 })
 
-test('the run_code literal rewrite has its own switch (codePaths)', async () => {
-  const text = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
-  const pathText = readFileSync(new URL('../src/path-dialect.js', import.meta.url), 'utf8')
-  assert.match(text, /codePaths: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
-  assert.match(pathText, /exec\.name === 'run_code' && dialect\.codePaths/)
-  assert.match(pathText, /rewriteCodePaths\(translated\.code, env\)/)
-  // v0.20.1: the run_code sentence is NOT in the base directive — it rides the
-  // same context entry only for assemblies whose tool list carries run_code, so
-  // every other mode (standard/cordis sessions, run_code disabled) stays quiet.
-  const base = /const POSIX_DIRECTIVE_TEXT = '([^']*)'/.exec(pathText)
-  assert.ok(base !== null, 'directive text is gone')
-  assert.doesNotMatch(base[1], /run_code/, 'the base directive must not talk about run_code')
-  const strict = /const POSIX_DIRECTIVE_TEXT_STRICT = '([^']*)'/.exec(pathText)
-  assert.ok(strict !== null, 'strict directive text is gone')
-  assert.doesNotMatch(strict[1], /run_code/, 'the strict directive must not talk about run_code either')
-  assert.match(pathText, /const RUN_CODE_DIRECTIVE_TEXT = '/, 'the conditional run_code sentence is gone')
-  assert.match(text, /runCodeHintFor\(offeredTools, dialect\.codePaths === true, programLanguageFor/, 'the assembly hook must gate on the tool list and live codePaths state')
-  // The event does not carry tools — read the step's admitted toolSet back
-  // from the tools service, so conditional tools are judged exactly as
-  // execution judges them.
-  assert.match(text, /listedToolNames\(registry, scope\)/, 'the offered tools come from the shared dual-generation observer')
-  const faceSource = readFileSync(new URL('../src/tool-face.js', import.meta.url), 'utf8')
-  assert.match(faceSource, /getAll/, '0.3.0-rc.1 answers through getAll')
-  assert.match(faceSource, /definitions/, '0.2.2-rc.5 answers through definitions')
+test('run_code defaults to Strict and the base path directive stays independent of PTC', async () => {
+  const { POSIX_DIRECTIVE_TEXT, POSIX_DIRECTIVE_TEXT_STRICT, runCodeHintFor, translateDispatch } = await import('../src/path-dialect.js')
+  const { listedTools } = await import('../src/tool-face.js')
+  for (const text of [POSIX_DIRECTIVE_TEXT, POSIX_DIRECTIVE_TEXT_STRICT]) assert.doesNotMatch(text, /run_code/)
+  const scope = {}
+  for (const method of ['getAll', 'definitions']) {
+    const offered = listedTools({ [method](request) { assert.equal(request, scope); return [{ name: 'run_code' }] } }, scope)
+    assert.match(runCodeHintFor(offered, undefined, 'typescript'), /rewriting is OFF/)
+    assert.match(runCodeHintFor(offered, true, 'typescript'), /best-effort/)
+    for (const language of [undefined, 'unknown', 'python']) assert.equal(runCodeHintFor(offered, true, language), '')
+  }
+  const args = Object.freeze({ code: 'const a = "/c/中文 #1"; const b = "/dev/null"; const c = `/c/${name}`;' })
+  const dispatch = { name: 'run_code', arguments: args }
+  for (const mode of [undefined, 'smart', 'unknown', 'strict']) {
+    assert.equal(translateDispatch(dispatch, { codePaths: true, programPathMode: mode }, null, 'typescript'), args)
+  }
+  for (const language of [undefined, 'unknown', 'python']) {
+    assert.equal(translateDispatch(dispatch, { programTemp: true, programPathMode: 'legacy' }, { tmpDir: 'D:/Temp' }, language), args)
+  }
 })
 
 test('the run_code sentence is injected only where the tool exists (v0.20.1)', async () => {
@@ -878,15 +883,28 @@ test('run_code gets TEMP/TMP only — never a fake HOME or PATH (v0.21.0)', asyn
   assert.equal(programPrelude(null), '', 'no temp fact → no prelude at all')
   assert.equal(programPrelude({}), '')
   const prelude = programPrelude({ tmpDir: 'C:/Users/kanna/AppData/Local/Temp' })
-  assert.match(prelude, /e\.TEMP="C:\/Users\/kanna\/AppData\/Local\/Temp"/, 'TEMP is seeded with the real temp dir')
-  assert.match(prelude, /e\.TMP=e\.TEMP/)
+  const seed = new Function('process', prelude)
+  const fallback = 'C:/Users/kanna/AppData/Local/Temp'
+  for (const [before, after] of [
+    [{}, { TEMP: fallback, TMP: fallback }],
+    [{ TEMP: 'D:/One' }, { TEMP: 'D:/One', TMP: 'D:/One' }],
+    [{ TMP: 'D:/Two' }, { TEMP: 'D:/Two', TMP: 'D:/Two' }],
+    [{ TEMP: '', TMP: 'D:/Two' }, { TEMP: '', TMP: 'D:/Two' }],
+    [{ TEMP: 'D:/One', TMP: 'D:/Two', HOME: 'H', PATH: 'P' }, { TEMP: 'D:/One', TMP: 'D:/Two', HOME: 'H', PATH: 'P' }],
+  ]) {
+    const env = { ...before }
+    seed({ env })
+    seed({ env })
+    assert.deepEqual(env, after)
+  }
+  assert.doesNotThrow(() => seed({ env: Object.freeze({}) }))
   assert.doesNotMatch(prelude, /HOME|PATH|USERPROFILE/, 'HOME/PATH stay untouched: seeding them would diverge from macOS')
   assert.ok(prelude.endsWith('\n'), 'the prelude is exactly one line')
   assert.equal(prelude.split('\n').length, 2, 'one line plus the terminator')
 })
 
 test('the model git gets Linux line endings from the executor (v0.21.1)', () => {
-  const host = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const host = hostWiring()
   const shell = readFileSync(new URL('../src/shell.js', import.meta.url), 'utf8')
   assert.match(host, /gitAutocrlf: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
   // the injection lives where the child env is actually built
@@ -905,7 +923,7 @@ test('the model git gets Linux line endings from the executor (v0.21.1)', () => 
 })
 
 test('a failing run_code program reports paths in the MSYS dialect (v0.21.0)', async () => {
-  const text = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const text = hostWiring()
   assert.match(text, /if \(exec\.name === 'run_code'\) \{/, 'run_code must ride the error-dialect branch')
   assert.match(text, /rewriteErrorContent\(result\.content, \{ nulHint: false, env \}\)/, 'paths only — the /dev/null hint is for file tools')
   const { rewriteErrorContent } = await import('../src/index.js')
@@ -952,7 +970,7 @@ test('a failure speaks one dialect on BOTH faces (v0.22.0)', async () => {
 })
 
 test('the post-execute branch patches both faces, and never forges a block (v0.22.0)', () => {
-  const text = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const text = hostWiring()
   assert.match(text, /rewriteFailureMessage\(result, env\)/, 'the message face rides the same branch as the content face')
   assert.equal((text.match(/\n\s+rewriteFailureMessage\(result, env\)/g) ?? []).length, 2, 'run_code AND the file tools')
   assert.match(text, /rewriteErrorContent\(result\.content, \{ nulHint: false, env \}\)/, 'run_code still gets paths only')
@@ -1003,7 +1021,7 @@ test('prose rewriting crosses a space only into a path token (v0.23.0)', async (
 })
 
 test('the success echo rides tools/execute, so no decision can collide (v0.23.0, issue #2)', () => {
-  const text = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const text = hostWiring()
   assert.match(text, /return next\(\)\.then\(\(result\) => \{/, 'the around-dispatch wrapper authors the result')
   assert.match(text, /rewriteResultPaths\(exec && exec\.name, result\.value, echoEnv\)/)
   assert.doesNotMatch(text, /value: patch/, 'the old post-execute value projection is gone')
@@ -1245,7 +1263,7 @@ test('host half: lazy Config with the single-generation schemastery loader', asy
   const mod = await import('../src/index.js')
   assert.equal(typeof mod.Config, 'function')
   assert.equal(typeof mod.valueOf, 'function')
-  const hostSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const hostSource = hostWiring()
   // Lazy peer load: a static import makes an unresolvable schemastery kill the
   // whole row silently (the Loader skips a failed plugin import non-fatally),
   // which for this plugin means no presets, no executor and no client half.
@@ -1351,10 +1369,10 @@ test('regression (v0.24.2): apply() mounts — adoptSidebarShell never reaches i
   // The 60 smoke items missed it because none of them ever executed
   // apply(); the two `liveSettings.…` source greps even blessed the
   // refactor's wording. Guard both the scope boundary and the wiring.
-  const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const source = hostWiring()
   const body = source.slice(
     source.indexOf('function adoptSidebarShell('),
-    source.indexOf('// ── plugin'),
+    source.indexOf('export function mountTerminalEditor('),
   )
   assert.ok(body.includes('function adoptSidebarShell('), 'adoptSidebarShell must exist')
   assert.doesNotMatch(body, /\bliveSettings\b/, 'the module-level helper must receive the gate, not reach into apply() scope')
@@ -1463,7 +1481,7 @@ test('effectivePresetIds drops only the peer-covered variant, and only when both
 })
 
 test('host half: the dedupe switch is wired and defaults OFF', () => {
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   // declared on the row Config (volatile)
   assert.match(src, /suppressPeerCordis: Schema\.boolean\(\)\.default\(false\)\.volatile\(\)/)
   // reactive — peer capability arrival + the volatile switch itself
@@ -1504,19 +1522,15 @@ test('client card: the dedupe row is peer-gated and writes THIS row\'s field', (
   }
 })
 
-test('client card: the body groups switches into seven labelled sections (v0.36.0)', () => {
+test('client card: the body groups switches into eight labelled sections', () => {
   const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
   // Every section title reads its dictionary key; the three new headings exist
   // in all 21 dictionaries (the parity test cross-checks the key SETS).
-  for (const key of ['sec.dialect', 'sec.inline', 'sec.executor', 'sec.terminal', 'sec.peer']) {
+  for (const key of ['sec.dialect', 'sec.inline', 'sec.executor', 'sec.terminal', 'sec.peer', 'sec.diag']) {
     const occurrences = [...src.matchAll(new RegExp('"' + key.replace(/\./g, '\\.') + '":', 'g'))].length
     assert.ok(occurrences >= 21, key + ' must exist in all 21 dictionaries, saw ' + occurrences)
   }
-  // Sections are DEFINED in display order and the body MOUNTS them in the
-  // same order: mode, inline tools, path dialect, executor, terminal,
-  // toolchain (win32-only block), plugin integrations.
-  // v0.38.0: every section is a FOLD — one official DisclosureRow per theme,
-  // collapsed by default; the body still mounts them in display order.
+  // The body mounts each custom fold in display order, collapsed by default.
   const order = [
     'var modeSection = fold("sec.mode"',
     'var inlineSection = fold("sec.inline"',
@@ -1524,6 +1538,7 @@ test('client card: the body groups switches into seven labelled sections (v0.36.
     'var executorSection = fold("sec.executor"',
     'var terminalSection = fold("sec.terminal"',
     'var toolsSection = fold("sec.tools"',
+    'var diagnosticsSection = fold("sec.diag"',
     'var peerSection = peerInstalled ? fold("sec.peer"',
   ].map((marker) => src.indexOf(marker))
   for (let i = 0; i < order.length; i++) {
@@ -1531,7 +1546,7 @@ test('client card: the body groups switches into seven labelled sections (v0.36.
   }
   const bodyAt = src.indexOf('var bodyContent = E("div"')
   const bodyText = src.slice(bodyAt, src.indexOf('if (pageView)', bodyAt))
-  const sequenceNames = ['modeSection', 'inlineSection', 'dialectSection', 'executorSection', 'terminalSection', 'toolsSection', 'peerSection']
+  const sequenceNames = ['modeSection', 'inlineSection', 'dialectSection', 'executorSection', 'terminalSection', 'toolsSection', 'diagnosticsSection', 'peerSection']
   const sequence = sequenceNames.map((name) => bodyText.indexOf(name))
   for (let i = 0; i < sequence.length; i++) {
     assert.ok(sequence[i] > 0, sequenceNames[i] + ' rides in the body')
@@ -1568,7 +1583,7 @@ test('client card: the body groups switches into seven labelled sections (v0.36.
 test('translateDispatch covers every argument face issue #8 reported', () => {
   const { translateDispatch } = _internal
   const env = { tmpDir: 'C:/Users/x/AppData/Local/Temp', home: 'C:/Users/x', gitRoot: 'C:/Program Files/Git' }
-  const dialect = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true }
+  const dialect = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true, programPathMode: 'legacy' }
   const t = (name, args) => translateDispatch({ name, arguments: args }, dialect, env, 'typescript')
   // ① MSYS drive root: the double root `/c/c/...` came from NOT translating here
   assert.equal(t('read', { file_path: '/c/Users/x/.dsh/.anonymous-user-id' }).file_path, 'C:/Users/x/.dsh/.anonymous-user-id')
@@ -1600,7 +1615,7 @@ test('issue #48: only tools that run on this machine get the MSYS rewrite', asyn
   const { translateDispatch } = _internal
   const { isLocalToolName } = await import('../src/path-dialect.js')
   const env = { tmpDir: 'C:/Users/x/AppData/Local/Temp', home: 'C:/Users/x', gitRoot: 'C:/Program Files/Git' }
-  const dialect = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true }
+  const dialect = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true, programPathMode: 'legacy' }
   const t = (name, args, d = dialect) => translateDispatch({ name, arguments: args }, d, env, 'typescript')
   // The reported bug: a Linux guest path handed to a WSL tool was rewritten
   // to C:/Program Files/Git/home/... and written on the host.
@@ -1636,8 +1651,65 @@ test('issue #48: only tools that run on this machine get the MSYS rewrite', asyn
   assert.equal(isLocalToolName('x', [42, '', 'x']), true, 'non-string entries are ignored')
 })
 
+test('run_code Strict protects route/search data while typed local paths still translate', () => {
+  const { translateDispatch, programPrelude } = _internal
+  const env = { tmpDir: 'D:/TestTemp', home: 'C:/Users/x', gitRoot: 'C:/Program Files/Git' }
+  const strict = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true, programPathMode: 'strict' }
+  const source = 'const route = "/c/orders"; await tools.grep({ pattern: "/tmp/cache" })'
+  const args = Object.freeze({ code: source })
+  const out = translateDispatch({ name: 'run_code', arguments: args }, strict, env, 'typescript')
+  assert.equal(out.code, programPrelude(env) + source, 'program data is not guessed to be a host filesystem path')
+  assert.notEqual(out, args, 'the independently enabled temp prelude may still produce a new argument object')
+  const read = translateDispatch({ name: 'read', arguments: { file_path: '/c/orders' } }, strict, env)
+  assert.equal(read.file_path, 'C:/orders', 'declared local filesystem path fields still use the mount table')
+  const remote = { name: 'run_code', arguments: args, host: { id: 'remote' } }
+  assert.equal(translateDispatch(remote, strict, env, 'typescript'), args, 'remote program source remains byte-identical')
+  const disabled = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programTemp: false }, env, 'typescript')
+  assert.equal(disabled.code, source, 'an explicit programTemp=false suppresses the temp prelude')
+  const legacyTempOff = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programPathMode: 'legacy', programTemp: false }, env, 'typescript')
+  assert.match(legacyTempOff.code, /C:\/orders/, 'the explicit legacy mode is independent of temp initialization')
+  assert.doesNotMatch(legacyTempOff.code, /try\{const e=process\.env/, 'programTemp=false never injects environment setup')
+  const fallback = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programTemp: undefined, codePaths: false }, env, 'typescript')
+  assert.equal(fallback.code, source, 'older explicit codePaths=false remains the temp fallback')
+  const explicitTemp = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programTemp: true, codePaths: false }, env, 'typescript')
+  assert.equal(explicitTemp.code, programPrelude(env) + source, 'new explicit temp setting takes precedence')
+  const legacy = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programPathMode: 'legacy' }, env, 'typescript')
+  assert.match(legacy.code, /C:\/orders/, 'legacy mode preserves the opt-in scanner')
+  assert.match(legacy.code, /D:\/TestTemp\/cache/, 'legacy mode retains virtual mount rewriting')
+})
+
+test('Strict protects frozen search, native literal and guest data at the outer and nested call', () => {
+  const { translateDispatch } = _internal
+  const dialect = { posixPaths: true, virtualMounts: true, codePaths: true, programTemp: false }
+  const env = { tmpDir: 'D:/TestTemp' }
+  const dispatch = (name, args, target = {}) => translateDispatch({ name, arguments: args, ...target }, dialect, env, 'typescript')
+  const source = [
+    'const literal = "/tmp/cache"; const rx = /orders/;',
+    'await tools.read({file_path:"/c/中文 #1"})',
+    'await tools.ssh_exec({path:"/tmp/cache"})',
+    'await tools.gitbash_native({argv:[{kind:"literal",value:"/dev/null"}]})',
+    'await tools.grep({pattern:"/tmp/cache"})',
+  ].join('\n')
+  const program = Object.freeze({ code: source, path: '/tmp/cache' })
+  assert.equal(dispatch('run_code', program), program)
+  const grep = Object.freeze({ pattern: '/tmp/cache', path: '/c/中文 #1', file_path: '/c/text' })
+  assert.deepEqual(dispatch('grep', grep), { ...grep, path: 'C:/中文 #1' })
+  const native = Object.freeze({ argv: Object.freeze([Object.freeze({ kind: 'literal', value: '/dev/null' })]) })
+  assert.equal(dispatch('gitbash_native', native), native)
+  for (const path of ['//server/share/中文 #1', '\\\\server\\share\\file']) {
+    const args = Object.freeze({ file_path: path })
+    assert.equal(dispatch('read', args), args)
+  }
+  for (const target of [{ host: { id: 'guest' } }, { environment: { id: 'legacy-guest' } }]) {
+    assert.equal(dispatch('run_code', program, target), program)
+    assert.equal(dispatch('grep', grep, target), grep)
+  }
+  assert.equal(dispatch('ssh_exec', grep), grep)
+  assert.equal(translateDispatch({ name: 'grep', arguments: grep }, { ...dialect, posixPaths: false }, env), grep)
+})
+
 test('issue #8 root cause stays fixed: the dispatch face reads the LIVE dialect', () => {
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   // The legacy namespace reader is GONE (v0.32.1): the namespace API no longer
   // exists, so a reader that went through it returned the all-off fallback and
   // silently disabled the whole translation layer while the directive text and
@@ -1728,7 +1800,7 @@ test('subagent switch: OFF keeps the dialect to the main agent', () => {
     assert.ok(occurrences >= 21, key + ' must exist in all 21 dictionaries, saw ' + occurrences)
   }
   // every dialect consumer asks the SAME gate, with its own agent
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   assert.match(src, /dialectApplies\(dialect, assembleContext && assembleContext\.agent\)/, 'prompt assembly')
   assert.match(src, /dialectApplies\(dialect, exec && exec\.agent\)/, 'dispatch + failure faces')
   assert.match(src, /dialectApplies\(dialect, execution && execution\.agent\)/, 'the shell-env fact')
@@ -1740,7 +1812,7 @@ test('subagent switch: OFF keeps the dialect to the main agent', () => {
 })
 
 test('subagent switch: a missing key defaults to ON', () => {
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   // declared volatile with default true on the row Config
   assert.match(src, /subagentDialect: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
   // the live reader keeps the opt-out semantics (only an explicit false turns it off)
@@ -1868,7 +1940,7 @@ test('bash resolution: `git --exec-path` covers Scoop layouts the PATH tiers can
 test('bash resolution: the explicit tier is LAZY, never frozen at apply time (issue #13)', async () => {
   const { rowBashPath } = await import('../src/index.js')
   const { effectiveConfiguredBashPath } = await import('../src/bash-path.js')
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   // the freeze itself is gone: no apply()-time const snapshot of the merged tier
   assert.doesNotMatch(src, /const configuredBashPath = effectiveConfiguredBashPath\(/, 'the merged explicit tier must not be frozen (issue #13)')
   assert.doesNotMatch(src, /const bashResolution = resolveGitBashCached\(/, 'the boot verdict must not be frozen (issue #13)')
@@ -1925,7 +1997,7 @@ test('executor row lookup reads entries() only (dsh >=0.2.2-rc.1 subtree layout)
 test('minimal PTY shellPath rides the resolution chain; unresolved keeps the visible default (issue #15)', async () => {
   const { minimalPluginsFor } = await import('../src/compositions.js')
   const { minimalPtyBashPath } = await import('../src/index.js')
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   const shellPathOf = (plugins) => plugins
     .find((row) => row.id === 'persistent-shell').config
     .find((row) => row.id === 'terminal-bash').config.shellPath
@@ -2072,7 +2144,7 @@ test('missing-bash popup: registered globally, win32-only, once per boot, with b
 })
 
 test('bash status route + capability expose the verdict to the client and to peers', () => {
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   const pathSrc = readFileSync(new URL('../src/path-dialect.js', import.meta.url), 'utf8')
   assert.match(src, /ctx\.inject\(\['webServer'\]/, 'the route is an optional service, never a hard inject')
   assert.match(src, /const route = '\/dsh-gitbash-shell\/api\/status'/)
@@ -2221,7 +2293,7 @@ test('sidebar terminal: a refused or non-sticky write is reported, never claimed
 })
 
 test('sidebar terminal: the host reaches configEditor, never the settings service', () => {
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const src = hostWiring()
   assert.match(src, /ctx\.inject\(\['configEditor'\], \(editorCtx\) => \{/, 'the editor is an optional service')
   assert.match(src, /adoptTerminalShell\(editorCtx\.configEditor, \{/)
   assert.match(src, /enabled: liveSettings\.autoTerminalShell\(\)/, 'the switch gates the write')
@@ -2255,7 +2327,7 @@ test('sidebar terminal: writes go through the official editor only — no fs pat
   }
   // index.js reaches the patch ONLY through the guarded terminal-bundle writer,
   // and the sidebar terminal keeps riding the official editor.
-  const indexCode = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const indexCode = hostWiring()
   assert.match(indexCode, /adoptTerminalBundlePatch\(/, 'bundle adoption goes through the guarded writer')
   assert.doesNotMatch(indexCode, /adoptTerminalShell\([\s\S]{0,200}(readFile|writeFile)/, 'sidebar adopt must not fs-write')
   const bundle = readFileSync(new URL('../src/terminal-bundle.js', import.meta.url), 'utf8')
@@ -2546,7 +2618,7 @@ test('tool-runner: auto upgrades what winget owns and installs the rest', async 
 })
 
 test('toolchain route: wired, fenced, and read by the client half', () => {
-  const host = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const host = hostWiring()
   assert.match(host, /\/dsh-gitbash-shell\/api\/tools/)
   assert.match(host, /fenceToolRequest\(req\)/)
   assert.match(host, /if \(!fence\.ok\)/, 'a refused request must not fall through to the work')
@@ -2937,7 +3009,7 @@ test('schemastery: the loader resolves the real peer here and reports where it c
 })
 
 test('schemastery: both halves resolve through the shared loader, and neither statically imports the peer', () => {
-  for (const file of ['src/shell.js', 'src/index.js']) {
+  for (const file of ['src/shell.js', 'src/row-config.js']) {
     const src = readFileSync(file, 'utf8')
     assert.doesNotMatch(src, /^import .*'@deepseek-ai\/schemastery'/m,
       file + ' must not statically import the peer (a failed import silently kills the row)')
@@ -2946,7 +3018,7 @@ test('schemastery: both halves resolve through the shared loader, and neither st
   // Both halves call the same zero-argument loader; the choice is semantic
   // (can this copy produce Volatile refs?), never an oracle handed in by us.
   assert.match(readFileSync('src/shell.js', 'utf8'), /await loadSchemastery\(\)/)
-  assert.match(readFileSync('src/index.js', 'utf8'), /await loadSchemastery\(\)\)\.z \?\? null/)
+  assert.match(readFileSync('src/row-config.js', 'utf8'), /await loadSchemastery\(\)\)\.z \?\? null/)
 })
 
 // ── v0.39.0: inline tool patch (route B — the plugin's OWN bash tool) ──────
@@ -3001,8 +3073,8 @@ test('inline tools: code_run PTC roots are observed like run_code', async () => 
 test('inline tools: the routing sentence is present and dialect-split', async () => {
   const mod = await import('../src/inline-tools.js')
   assert.match(mod.GITBASH_ROUTE_ADDENDUM, /Prefer this bash tool/)
-  assert.match(mod.GITBASH_ROUTE_ADDENDUM, /never embed `pwsh -Command`/)
-  assert.match(mod.GITBASH_ROUTE_ADDENDUM, /use the pwsh tool ONLY when/, 'the ON variant names the REAL pwsh tool')
+  assert.match(mod.GITBASH_ROUTE_ADDENDUM, /Never embed `pwsh -Command`/)
+  assert.match(mod.GITBASH_ROUTE_ADDENDUM, /Use pwsh only for PowerShell/, 'the ON variant names the REAL pwsh tool')
   assert.doesNotMatch(mod.GITBASH_ROUTE_ADDENDUM, /pwsh7/, 'the retired side-channel name is gone')
   assert.doesNotMatch(mod.GITBASH_ROUTE_ADDENDUM, /gitbash_pwsh/, 'the misleading name is gone')
   // The OFF variant (the default) must NOT name the pwsh tool: a route to a
@@ -3015,7 +3087,7 @@ test('inline tools: the routing sentence is present and dialect-split', async ()
 })
 
 test('inline tools: index.js wires the patch, the three switches, and the owned routing options', () => {
-  const hostSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const hostSource = hostWiring()
   assert.match(hostSource, /mountInlineTools\(ctx, \{/)
   assert.match(hostSource, /mountFastctx\(ctx, \{/)
   assert.match(hostSource, /variantPresets: Schema\.boolean\(\)\.default\(false\)\.volatile\(\)/)
@@ -3030,7 +3102,7 @@ test('inline tools: index.js wires the patch, the three switches, and the owned 
   // assembly waterfall no longer attempts to edit a detached schema list.
   assert.match(hostSource, /routingOptions: \(agent\)/)
   assert.match(hostSource, /pwshEnabled: \(\) => liveSettings\.pwshTool\(\) === true/)
-  assert.match(hostSource, /msys: liveSettings\.posix\(\) && dialectApplies/)
+  assert.match(hostSource, /routingOptions: \(agent\) => \{\s+const dialect = liveSettings\.dialect\(\)\s+return \{\s+msys: dialect\.posixPaths && dialectApplies\(dialect, agent\),\s+legacy: dialect\.programPathMode === 'legacy'/)
   // The desired set collapses to [] while the switch is off — the cleanup
   // still runs, but nothing registers.
   assert.match(hostSource, /readVariants && readVariants\(\) === true\s*\?\s*effectivePresetIds/)
@@ -3078,7 +3150,7 @@ test('inline tools: the hidden-pwsh deny reason points at the switch, not a lie'
 })
 
 test('inline tools: the three issue-#18 root causes stay fixed (route B forms)', () => {
-  const hostSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const hostSource = hostWiring()
   const toolsSource = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
   const bridgeSource = readFileSync(new URL('../src/fastctx-bridge.js', import.meta.url), 'utf8')
   // Root cause 1 (retired with the pwsh7 channel): the host half must not
@@ -3105,7 +3177,7 @@ test('inline tools: the three issue-#18 root causes stay fixed (route B forms)',
 
 
 test('native tool: the eager slot keeps the tool face stable from agent creation (issue #38)', () => {
-  const hostSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const hostSource = hostWiring()
   const toolsSource = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
   const nativeSource = readFileSync(new URL('../src/native-tool.js', import.meta.url), 'utf8')
   // The host half resolves defineTool before mounting inline tools, so the
@@ -3124,11 +3196,12 @@ test('native tool: the eager slot keeps the tool face stable from agent creation
   assert.match(toolsSource, /const failNativeSlot = \(state, reason\) =>/)
   assert.match(nativeSource, /export function nativeToolDefinition\(/)
   assert.match(nativeSource, /export const NATIVE_TOOL_NAME = 'gitbash_native'/)
-  assert.match(nativeSource, /slot\.install\(definition\(\{ jobs, slot \}\)\)/)
+  assert.match(nativeSource, /slot\.install\(definition\(slot\.background\)\)/)
+  assert.match(nativeSource, /const jobs = background \? ctx\.get\('jobs'\) : undefined/, 'resolve Jobs for this call, not at slot installation')
 })
 
 test('path tool: the pathTool switch hides only the converter (issue #45)', () => {
-  const hostSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const hostSource = hostWiring()
   const toolsSource = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
   const registrationSource = readFileSync(new URL('../src/experimental-tools.js', import.meta.url), 'utf8')
   const pathSource = readFileSync(new URL('../src/path-tool.js', import.meta.url), 'utf8')
@@ -3308,7 +3381,7 @@ test('bash tool: environment-bound calls dispatch to the environments runner, ne
     get: () => ({ displayName: 'Remote Box' }),
   }
   const jobs = {
-    start: (spec) => { jobSpec = spec; return { id: 'job-1' } },
+    start: (spec) => { jobSpec = spec; return 'job-1' },
     wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {},
   }
   const sandbox = {
@@ -3413,7 +3486,7 @@ test('bash tool: host-bound calls dispatch to the exec-host runner on 0.3.0-rc.1
   }
   let definition
   const jobs = {
-    start: (spec) => { jobSpec = spec; return { id: 'job-1' } },
+    start: (spec) => { jobSpec = spec; return 'job-1' },
     wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {},
   }
   const sandbox = {
@@ -3506,17 +3579,47 @@ test('exec-host bash: the rc.1 host vocabulary is carried verbatim', async () =>
   assert.equal(withEscalationHint(new llmModule.HarnessError('boom', 'OTHER'), ['danger-full-access'], llmModule).message, 'boom')
 })
 
-test('bash render: the official marker contract survives verbatim', async () => {
+test('bash render: status requires a matching projection and preserves command text', async () => {
+  const { bashPresentationMeta, renderResult, terminalResult } = await import('../src/bash-render.js')
+  const base = { kind: 'foreground', cwd: 'D:/work', exitCode: 0, signal: null, timedOut: false, aborted: false,
+    stdout: { text: 'out', truncated: false }, stderr: { text: '', truncated: false } }
+  assert.deepEqual(terminalResult('out', bashPresentationMeta(base)), { card: 'terminal', output: 'out', exitCode: 0 })
+  for (const text of ['clean', 'out\n[exit code: 2]', 'out\n[exit code: null]', 'out\n[killed by signal: SIGTERM]']) {
+    for (const meta of [undefined, { cwd: base.cwd }, { kind: 'foreground', exitCode: 0 }]) {
+      assert.equal(terminalResult(text, meta), undefined, 'legacy records do not guess a code from the body')
+    }
+  }
+  for (const status of [{ exitCode: 2 }, { exitCode: null, signal: 'SIGTERM' }]) {
+    const marker = status.signal ? '[killed by signal: SIGTERM]' : '[exit code: 2]'
+    for (const ending of ['', '\n', '\r\n', '\n\n']) {
+      const text = `警告 📝\n${marker}${ending}`
+      const value = { ...base, ...status, stderr: { text, truncated: false } }
+      const raw = renderResult(value)
+      const meta = JSON.parse(JSON.stringify(bashPresentationMeta(value)))
+      const output = `out\n[stderr]\n${text}`
+      assert.equal(raw, output + (ending ? '' : '\n') + marker)
+      assert.deepEqual(terminalResult(raw, meta), { card: 'terminal', output, ...(status.signal ? { signal: status.signal } : status) })
+      assert.equal(terminalResult(output, meta), undefined, 'never strip the user line after another presenter removed the suffix')
+      assert.equal(terminalResult(raw + '!', meta), undefined, 'preserve transformed content')
+      assert.equal(terminalResult(raw, { ...meta, bodyLength: -1 }), undefined, 'ignore invalid boundaries')
+    }
+  }
+  const unknown = { ...base, exitCode: null }
+  assert.equal(renderResult(unknown), 'out\n[exit code: null]')
+  assert.equal(terminalResult(renderResult(unknown), bashPresentationMeta(unknown)), undefined)
+  const failed = { ...base, sandbox: { mode: 'read-only', runnerFailed: true } }
+  assert.match(renderResult(failed), /runner itself failed.*command did not run/)
+  assert.equal(terminalResult(renderResult(failed), bashPresentationMeta(failed)), undefined)
+  assert.deepEqual(bashPresentationMeta({ ...base, kind: 'promoted', jobId: 'job1' }), {
+    kind: 'promoted', cwd: 'D:/work', jobId: 'job1',
+  }, 'background tasks never inherit a final code')
+})
+
+test('bash render: sandbox, interruption and job markers remain model-visible', async () => {
   const mod = await import('../src/bash-render.js')
   assert.equal(mod.sandboxDenialMarker('workspace-write'), '[sandbox: file access denied under workspace-write mode]')
   assert.match(mod.escalationHintMarker('command'), /sandbox_permissions.*justification/)
   assert.deepEqual(mod.ESCALATION_TARGETS, ['workspace-write', 'danger-full-access'])
-  // parseExitStatus: the LAST marker anchors the split. `null` is the
-  // official 0.2.1-alpha.5 widening (ended without reporting a code).
-  assert.deepEqual(mod.parseExitStatus('out\n[exit code: 2]'), { body: 'out', exitCode: 2 })
-  assert.deepEqual(mod.parseExitStatus('out\n[exit code: null]'), { body: 'out', exitCode: null })
-  assert.deepEqual(mod.parseExitStatus('out\n[killed by signal: SIGTERM]'), { body: 'out', signal: 'SIGTERM' })
-  assert.deepEqual(mod.parseExitStatus('clean'), { body: 'clean', exitCode: 0 })
   // renderResult: stdout, [stderr] section, then denial -> timeout -> stopped
   // -> signal/exit markers, exit LAST.
   const text = mod.renderResult({
@@ -3700,7 +3803,7 @@ test('v0.35.0 package: the FastCtx payload rides optionalDependencies, pinned', 
 
 test('v0.35.0 default migration: a variant deployment default follows the switch through the OFFICIAL seam', async () => {
   const { _internal } = await import('../src/index.js')
-  const hostSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+  const hostSource = hostWiring()
   // The mapping covers all four variants; code-gitbash maps to the RENAMED
   // official id (ptc), matching what that variant has always described.
   assert.deepEqual(_internal.VARIANT_DEFAULT_SUCCESSORS, {

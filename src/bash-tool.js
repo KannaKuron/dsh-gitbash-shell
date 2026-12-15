@@ -1,7 +1,8 @@
-import { applyToolRouting, PTC_ROUTING } from './tool-routing.js'
+import { applyToolRouting, stepRoutingHintFor } from './tool-routing.js'
+import { registerForMount } from './agent-mount.js'
 import { createEnvironmentBashRunners, withEscalationHint as environmentEscalationHint } from './environment-bash.js'
 import { createExecHostBashRunners, withEscalationHint as execHostEscalationHint } from './exec-host-bash.js'
-import { listedTools } from './tool-face.js'
+import { remoteBinding } from './tool-face.js'
 /**
  * dsh-gitbash-shell/bash-tool — the plugin's OWN bash tool (v0.39.0, route B).
  *
@@ -20,11 +21,9 @@ import { listedTools } from './tool-face.js'
  *     the shipped bash-sandbox semantics (deadline, output capture, argv
  *     execution) and points them at Git for Windows' bash.exe;
  *   - the tool definition mirrors `@deepseek-ai/dsh-tool-bash` call-for-call
- *     (schema, output union, background jobs, sandbox escalation, rendering)
- *     with exactly ONE substitution: `ctx.shell.resolve/execute` becomes
- *     `executor.resolve/execute`. The background surface, the promotion on
- *     timeout, the approval escalation and the exit-marker contract are the
- *     official ones, mirrored verbatim in this file and bash-render.js;
+ *     (schema, output union, background jobs, sandbox escalation), with
+ *     `executor.resolve/execute` in place of `ctx.shell.resolve/execute`.
+ *     Terminal status comes from the process facts projected for replay;
  *   - the official `pwsh` tool keeps working against the official executor —
  *     it is REAL PowerShell on this host again, so the fake-tool denial
  *     retires with the executor swap (the tool is merely HIDDEN by default,
@@ -45,7 +44,8 @@ import { listedTools } from './tool-face.js'
 import { resolveSessionCwd } from './session-workdir.js'
 import {
   ESCALATION_TARGETS,
-  parseExitStatus,
+  bashPresentationMeta,
+  terminalResult,
   renderBackground,
   renderJobRead,
   renderPromoted,
@@ -94,18 +94,13 @@ export async function resolveHostModule(ctx, name) {
  * @returns {string}
  */
 export function bashDescription() {
-  return 'Execute a bash command (`bash -c`) and return its stdout/stderr. '
-    + 'Each call runs in a fresh shell; pass `workdir` instead of using `cd`. '
-    + `Managed \`$${DSH_ENV_PREFIX}*\` variables expose current harness environment facts. `
-    + 'Long output is truncated to its tail; the full output is saved to a file whose path is reported when available. '
-    + 'Provide `description` before `command` in the arguments. '
-    + 'Before any delete or move, verify that the resolved absolute target path is the intended one; never run it against a computed path you have not checked. '
-    + 'An unset variable expands to an empty string, so guard variables in such paths with `${VAR:?}`. '
-    + 'Commands may run under a file sandbox; a blocked file operation is reported as `[sandbox: file access denied under <mode> mode]`, a policy denial: do not retry another way. '
-    + 'Git for Windows (MSYS) converts path-looking arguments when invoking native Windows programs: ipconfig /all and cmd /c may break; use ipconfig //all or cmd //c, or a per-command MSYS2_ARG_CONV_EXCL prefix. '
-    + 'Exclusions are prefixes: excluding /c also excludes /c/... paths, so use native drive-letter paths for those arguments; do not disable conversion globally. Verify the expected effect as well as the exit code. '
-    + 'Output is decoded as UTF-8; native Windows programs may emit OEM/ANSI bytes (for example CP936/GBK) and display garbled text. Use a program UTF-8 option or explicit known-encoding conversion before capture; locale variables alone do not fix native output, and mixed streams cannot safely be guessed or decoded globally as GBK. '
-    + 'On Windows, while Experimental native execution / fail-closed (experimentalNative, default ON) is enabled, read-only/workspace-write or unresolved policy is refused before this Git Bash command starts because verified confinement is unavailable. Only an explicitly resolved danger-full-access policy can execute this route. The user can turn off that switch in Settings > Plugins > dsh-gitbash-shell to restore explicitly UNCONFINED legacy Bash, or select danger-full-access in the session access-mode control. Do not switch tools or permissions automatically to bypass a refusal; official file-tool write/edit policy remains separate.'
+  return 'Execute a bash command (`bash -c`) in a fresh shell. Supply description before command and use workdir instead of cd. '
+    + `See $${DSH_ENV_PREFIX}* for harness facts. Long stdout/stderr returns a tail and a full-output path when available. `
+    + 'Before any delete or move, verify the resolved absolute target. Guard path variables with `${VAR:?}`. '
+    + 'MSYS may convert ipconfig /all and cmd /c. Use ipconfig //all or cmd //c, or per-command MSYS2_ARG_CONV_EXCL. '
+    + 'Exclusions are prefixes (/c affects /c/... too), so do not disable conversion globally. Verify the expected effect as well as the exit code. '
+    + 'Output is decoded as UTF-8. Prefer producer UTF-8 over CP936/GBK. Convert only known encodings, since mixed streams cannot safely be guessed. '
+    + 'Windows experimentalNative (default on) requires explicitly resolved danger-full-access policy. A read-only/workspace-write or unresolved policy is refused before launch. Opt-out means unconfined Bash. File policy remains separate. Do not switch tools or permissions automatically to bypass a refusal.'
 }
 
 /** The official foreground/present call view (index.ts:108). */
@@ -127,18 +122,20 @@ function presentBashCall(args) {
   }
 }
 
-/** The official completed-result presentation (index.ts:130). */
+/** Both host generations pass only content, isError and optional meta here. */
 function presentBashResult(args, result) {
   const block = result.content.length === 1 ? result.content[0] : undefined
   if (block === undefined || block.type !== 'text') return undefined
-  const raw = block.text
-  const isBackground = typeof args === 'object' && args !== null && args.run_in_background === true
-  const isPromoted = result.value && result.value.kind === 'promoted'
-  if (isBackground || isPromoted || result.isError) {
-    return { card: 'generic', content: [{ type: 'text', text: `\`\`\`console\n${raw.replace(/\n+$/, '')}\n\`\`\`` }] }
+  const { meta } = result
+  if (!result.isError && args?.run_in_background !== true) {
+    const terminal = terminalResult(block.text, meta)
+    if (terminal) return terminal
   }
-  const { body, ...exit } = parseExitStatus(raw)
-  return { card: 'terminal', output: body, ...exit }
+  const job = !result.isError && (meta?.kind === 'background' || meta?.kind === 'promoted') && meta.jobId
+  const hint = job ? `\nRead with job_output (job_id: ${job}).` : ''
+  const raw = block.text
+  const text = `\`\`\`console\n${raw}${raw.endsWith('\n') ? '' : '\n'}\`\`\`${hint}`
+  return { card: 'generic', content: [{ type: 'text', text }] }
 }
 
 /** The official relative-workdir resolution (index.ts:146). */
@@ -333,44 +330,16 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
     inject: ['tools', 'systemPrompt', 'shellEnv'],
     apply(ctx, config = {}) {
       const routing = config.routing
+      let ownBash
       const onRegistered = typeof config?.onRegistered === 'function' ? config.onRegistered : undefined
       const register = (definition) => {
-        const unregister = ctx.tools.register(definition)
+        const unregister = registerForMount(ctx.tools, definition, config.mountSignal, warn)
+        ownBash = definition
         onRegistered?.()
         return unregister
       }
-      if (routing) {
-        // alpha.3 removed selectExecutor/definitions and rc.1 keeps getAll(scope)
-        // as the public root view (native: every visible tool, PTC: run_code);
-        // 0.2.2-rc.5 has no getAll, so the shared observer falls back to its
-        // definitions()/schemas() view.
-        const offeredNames = (scope) => {
-          try {
-            return (listedTools(ctx.tools, scope) ?? []).map(tool => ({ name: tool?.name }))
-          } catch {
-            return []
-          }
-        }
-        // Legacy definitions() lists the registered bindings even for PTC.
-        // The selected executor contributes SDK text only in its own scope.
-        if (typeof ctx.tools.getAll !== 'function' && typeof ctx.tools.definitions === 'function') {
-          ctx.on?.('system-prompt/assemble', (assembly, context, next) => {
-            if ((context?.scope ?? context?.agent) === routing.scope && Array.isArray(assembly?.sections)) {
-              const section = assembly.sections.find(entry => entry.name === 'gitbash-shell:program-routing')
-              if (section && assembly.sections.some(entry => entry.name === 'tools:sdk' && entry.text)) section.text = PTC_ROUTING
-            }
-            return next()
-          })
-        }
-        ctx.systemPrompt.section({
-          name: 'gitbash-shell:program-routing',
-          order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'),
-          text: ({ scope }) => {
-            const names = typeof routing.names === 'function' ? routing.names() : offeredNames(scope ?? routing.scope)
-            return names.some(tool => tool.name === 'run_code') ? PTC_ROUTING : ''
-          },
-        })
-      }
+      if (routing) ctx.systemPrompt.context?.({ name: 'gitbash-shell:step-routing', order: 127,
+        text: context => stepRoutingHintFor(context, ctx.tools, routing, ownBash) })
       const backgroundEnabled = config?.enableRunInBackground ?? true
       const promoteOnTimeout = (config?.promoteOnTimeout ?? true) && backgroundEnabled
       // The capability fact rides the executor's constructor read of
@@ -599,14 +568,14 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
               maxBytes: limits?.stdoutMaxBytes ?? 1024 * 1024,
               ...(policy !== undefined ? { sandboxPolicy: policy } : {}),
             })
-            const job = jobs.start({
+            const jobId = jobs.start({
               kind: 'bash',
               label: args.command,
               ...(exec.callId !== undefined ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } } : {}),
               ...(exec.agent ? { owner: exec.agent.id } : {}),
               run: started.run,
             })
-            return { kind: 'background', jobId: job.id, cwd: started.cwd }
+            return { kind: 'background', jobId, cwd: started.cwd }
           }
           const limits = resolveShell({
             command: args.command,
@@ -631,8 +600,8 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           // A call bound to a remote execution surface runs there, not on this
           // Windows host: executor/private Git Bash is deliberately bypassed.
           // dsh 0.3.0-rc.1 names it `host`; the older generation named it `environment`.
-          if (exec.host !== undefined) return executeRemote(args, exec, exec.host, 'host')
-          if (exec.environment !== undefined) return executeRemote(args, exec, exec.environment, 'environment')
+          const binding = remoteBinding(exec)
+          if (binding) return executeRemote(args, exec, binding.target, binding.kind)
           const standingPolicy = resolveSandboxPolicy(exec)
           validateBashArgs(args, standingPolicy?.mode, validateEscalationArgs)
           const approvedMode = args.sandbox_permissions !== undefined && args.justification !== undefined
@@ -678,13 +647,10 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           }
           if (jobs !== undefined && promote) {
             const spec = executor.resolve({ ...request, onExpiry: 'none' })
-            let attached
-            try {
-              attached = startJob(jobs, args, exec, spec)
-            } catch (error) {
-              ctx.logger?.warn?.(`bash: job registration refused, running in the foreground with the timeout kill instead: ${String(error)}`)
-            }
-            if (attached !== undefined) return waitOnJob(jobs, attached, exec, spec)
+            // Admission can fail after run() has started. Never replay a
+            // potentially side-effecting producer as a second foreground call.
+            const attached = startJob(jobs, args, exec, spec)
+            return waitOnJob(jobs, attached, exec, spec)
           }
           const spec = executor.resolve({ ...request, signal: exec.signal })
           const foreground = await executor.execute(spec)
@@ -717,41 +683,19 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
                   ? renderPromoted(value, escalationModes)
                   : renderResult(value, escalationModes),
             }],
-            presentationMeta: (_args, value) => ({ cwd: value.cwd }),
+            presentationMeta: (_args, value) => bashPresentationMeta(value, escalationModes),
           },
           execute: executeBody,
           presentCall: presentBashCall,
           presentResult: presentBashResult,
         })
-        if (routing) {
-          let readingNames = false
-          let lastNames
-          Object.defineProperty(definition, 'description', { enumerable: true, get() {
-            // Names are read from the public registry. A wrapper around getAll
-            // may project schemas before it answers; that projection reads this
-            // getter again. Answer such a nested read from the last complete
-            // list (or the observed face) instead of re-entering the registry.
-            // Do not recommend conditional foreign tools without an admitted
-            // step. Core projects this definition for native and PTC roots.
-            let names
-            if (readingNames) {
-              names = lastNames ?? (typeof routing.nameSnapshot === 'function' ? routing.nameSnapshot() : [])
-            } else {
-              readingNames = true
-              try {
-                names = typeof routing.names === 'function'
-                  ? routing.names()
-                  : (listedTools(ctx.tools, routing.scope, { definitionsOnly: true }) ?? []).map(tool => ({ name: tool.name }))
-                lastNames = names
-              } finally {
-                readingNames = false
-              }
-            }
-            const own = { name: 'bash', description: bashDescription() }
-            applyToolRouting([own, ...names.filter(tool => tool.name !== 'bash')], routing.options())
-            return own.description
-          } })
-        }
+        if (routing) Object.defineProperty(definition, 'description', { enumerable: true, get() {
+          // A getAll wrapper may be projecting this very description (#53).
+          // Only the step prompt has a captured tool set for companion hints.
+          const own = { name: 'bash', description: bashDescription() }
+          applyToolRouting([own], routing.options())
+          return own.description
+        } })
         return definition
       }
 

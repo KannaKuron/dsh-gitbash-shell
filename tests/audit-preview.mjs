@@ -1,22 +1,30 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { Context } from '@deepseek-ai/cordis'
-import { createScope } from '@deepseek-ai/dsh-scope'
+import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import { listedTools } from '../src/tool-face.js'
 import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
+import { LocalJobRegistry } from '@deepseek-ai/dsh-jobs-local'
+import { mountDiagnostics, summarizeAgents } from '../src/diagnostics.js'
+import { NodePtcRuntime } from '@deepseek-ai/dsh-ptc-runtime-node'
 import { SandboxPwshExecutor } from '@deepseek-ai/dsh-pwsh-sandbox'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
 import * as toolPwsh from '@deepseek-ai/dsh-tool-pwsh'
 import * as plugin from '../src/index.js'
 import { registerExperimentalTool } from '../src/experimental-tools.js'
-import { executeTool, nativeExecutor, ptcExecutor, SystemPrompt } from './host-runtime.mjs'
+import { bashAdvice, captureContext, executeTool, nativeExecutor, ptcExecutor, SystemPrompt } from './host-runtime.mjs'
 
-async function fixture(t) {
+function simpleTool(name) {
+  return defineTool({ name, description: 'Existing ' + name, parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: () => name })
+}
+
+async function fixture(t, options = {}, routes, { foreignBash = false, presets = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'gitbash audit 中文 '))
   const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = directory
@@ -31,47 +39,476 @@ async function fixture(t) {
   })
   const policy = { mode: 'danger-full-access', workspaceRoot: directory }
   for (const [name, value] of Object.entries({
+    fs: { processPathFromHostPath: value => value },
     sandboxPolicy: { defaultMode: policy.mode, resolve: () => policy },
     sandbox: { confine() { throw Error('unexpected confinement') } },
     workingDirectory: { ensure: async () => directory },
     loader: { entries: () => [], internal: { import: name => import(name) } },
     agentPresets: { list: () => [] },
   })) disposers.push(root.provide(name, value))
-  for (const mod of [SystemPrompt, ToolRuntime, nativeExecutor, LocalSubprocessRuntime, SandboxPwshExecutor, shellEnv, toolPwsh]) await mount(mod)
+  for (const mod of [SystemPrompt, ToolRuntime, nativeExecutor, LocalSubprocessRuntime, SandboxPwshExecutor, shellEnv]) await mount(mod)
+  const standard = {}, chat = {}, active = new Map()
+  const scoped = key => {
+    const scope = createScope(root, key)
+    disposers.push(() => scope.dispose())
+    return scope.ctx
+  }
+  await mount(toolPwsh, undefined, presets ? scoped(standard) : root)
+  if (presets) await mount({ inject: ['tools'], apply(ctx) { ctx.tools.register(simpleTool('web_fetch')) } }, undefined, scoped(chat))
+  let jobsFiber, controllerFiber
+  const attach = () => mount({ inject: ['jobs'], apply(ctx) { ctx.jobs.attachController('diagnostics-test') } })
+  if (routes) {
+    disposers.push(root.provide('webServer', { register(route) {
+      routes.set(route.path, route)
+      return () => routes.delete(route.path)
+    } }))
+    jobsFiber = await mount(LocalJobRegistry, { pumpPollMs: 5 })
+    controllerFiber = await attach()
+  }
   const tools = root.get('tools')
   const originalShell = root.reflect.store[root[Context.isolate].shell]
-  const agent = { id: 'audit-agent', session: { header: {} } }
-  const scope = createScope(root, agent); agent.ctx = scope.ctx; disposers.push(() => scope.dispose())
+  const events = []
+  const agent = { id: 'audit-agent', session: { id: 'audit-session', header: { id: 'audit-session' }, firstLiveSeq: 0,
+    append(type, data) { events.push({ type, data }) } } }
+  if (routes) disposers.push(root.provide('agents', { get: id => active.get(id), list: () => [] }))
+  const parent = presets && bindScopeParent(agent, standard)
+  agent.ctx = scoped(agent); active.set(agent.id, agent)
+  const another = async id => {
+    const next = { id, session: { id, header: { id }, firstLiveSeq: 0, append() {} } }
+    if (presets) bindScopeParent(next, standard)
+    next.ctx = scoped(next); active.set(id, next)
+    await root.serial('agent/created', { agent: next })
+    return next
+  }
+  const select = id => {
+    parent.rebind(id === 'chat' ? chat : standard)
+    root.emit('tools/change')
+    root.emit('agent-preset/selected', agent.session.id, id)
+  }
+  if (foreignBash) await mount({ inject: ['tools'], apply(ctx) { ctx.tools.register(simpleTool('bash')) } }, undefined, agent.ctx)
   let signalReady
   const ready = new Promise(resolve => { signalReady = resolve })
-  await mount(ctx => {
+  const observer = await mount(ctx => {
     ctx.on('tools/change', () => {
       if (listedTools(tools, agent).some(tool => tool.name === 'gitbash_native')) signalReady()
     })
   })
-  await mount(plugin, { variantPresets: false, adoptSidebar: false, autoTerminalShell: false, fastctxTools: false })
+  const pluginFiber = await mount(plugin, { variantPresets: false, adoptSidebar: false, autoTerminalShell: false, fastctxTools: false, ...options })
   await root.serial('agent/created', { agent })
   let timer
-  try { await Promise.race([ready, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('companion activation timeout')), 8000) })]) }
-  finally { clearTimeout(timer) }
+  try { if (!foreignBash) await Promise.race([ready, new Promise((_, reject) => { timer = setTimeout(() => reject(Error('companion activation timeout')), 8000) })]) }
+  finally { clearTimeout(timer); await observer.dispose() }
   const run = (name, args, signal = new AbortController().signal) => executeTool(tools, { agent, name, callId: name, arguments: args, signal })
-  return { root, tools, agent, mount, run, directory, originalShell, policy }
+  return { root, tools, agent, mount, run, directory, originalShell, policy, events, pluginFiber,
+    another, select, jobsFiber, controllerFiber, attach }
 }
+
+const owned = ['bash', 'gitbash_native', 'gitbash_to_native_path']
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+for (const jobs of [false, true]) test(`P2-05 Standard to Chat to Standard withdraws only the selected session before first assembly (Jobs: ${jobs})`, async t => {
+  const f = await fixture(t, {}, jobs ? new Map() : undefined, { presets: true })
+  const other = await f.another('unchanged')
+  const definitions = agent => owned.map(name => f.tools.get(name, agent))
+  const untouched = definitions(other)
+  assert.ok(untouched.every(Boolean))
+  const prior = definitions(f.agent)
+  f.root.emit('tools/change')
+  f.root.emit('agent-preset/selected', 'unrelated', 'chat')
+  definitions(f.agent).forEach((value, i) => assert.equal(value, prior[i]))
+  f.select('chat')
+  assert.deepEqual(definitions(f.agent).map(Boolean), [false, false, false], 'withdraw before returning from the broadcast')
+  const ctx = await captureContext(f.tools, f.agent)
+  const first = await f.root.get('systemPrompt').assemble(ctx)
+  ctx.toolSet?.dispose()
+  assert.deepEqual(first.tools.map(t => t.name), ['web_fetch'])
+  assert.equal((await f.run('web_fetch', {})).value, 'web_fetch')
+  assert.deepEqual(definitions(f.agent), [undefined, undefined, undefined])
+  assert.equal((await f.run('bash', { command: 'printf test', description: 'Check absence' })).isError, true)
+  f.select('standard'); f.select('chat'); f.select('standard')
+  for (let i = 0; i < 100 && !definitions(f.agent).every(Boolean); i++) await tick()
+  await tick()
+  const rows = listedTools(f.tools, f.agent)
+  for (const name of owned) assert.equal(rows.filter(t => t.name === name).length, 1, name)
+  assert.equal(f.tools.get('pwsh', f.agent), undefined)
+  assert.equal((await f.run('gitbash_to_native_path', { msys_path: '/d/check' })).value.native_path, 'D:/check')
+  assert.equal(f.root.reflect.store[f.root[Context.isolate].shell], f.originalShell)
+  definitions(other).forEach((value, i) => assert.equal(value, untouched[i]))
+  f.select('chat'); f.select('standard')
+  await f.root.serial('agent/disposed', { agent: f.agent })
+  await tick()
+  assert.deepEqual(definitions(f.agent), [undefined, undefined, undefined])
+  assert.ok(f.tools.get('pwsh', f.agent))
+  definitions(other).forEach((value, i) => assert.equal(value, untouched[i]))
+})
+
+test('P2-06 eager native keeps its definition and submits once to the current Jobs service', { timeout: 20000 }, async t => {
+  const f = await fixture(t, {}, new Map())
+  const before = f.tools.get('gitbash_native', f.agent)
+  const sentinel = join(f.directory, 'runs.txt')
+  const start = (agent, marker) => executeTool(f.tools, { agent, name: 'gitbash_native', callId: marker, signal: new AbortController().signal,
+    arguments: { description: 'Check current Jobs owner', run_in_background: true, entrypoint: 'interpreter',
+      executable: { kind: 'path', value: process.execPath }, argv: ['-e', `require('node:fs').appendFileSync(${JSON.stringify(sentinel)},'${marker}');process.stdout.write('${marker}')`].map(value => ({ kind: 'literal', value })) } })
+  const verify = async (jobs, agent, marker) => {
+    const result = await start(agent, marker)
+    assert.equal(result.isError, false, result.content[0].text)
+    const id = result.value.jobId
+    assert.ok(jobs.list(agent.id).some(job => job.id === id))
+    assert.equal((await jobs.wait(id, 5000, agent.id)).status, 'completed')
+    assert.equal(jobs.read(id, agent.id).chunks.map(c => c.text).join(''), marker)
+  }
+  const a = f.root.get('jobs')
+  await verify(a, f.agent, 'A')
+  await f.controllerFiber.dispose()
+  await f.jobsFiber.dispose()
+  const missing = await start(f.agent, 'X')
+  assert.equal(missing.isError, true); assert.match(missing.error.message, /background jobs unavailable/i)
+  const service = await f.mount(LocalJobRegistry, { pumpPollMs: 5 })
+  const b = f.root.get('jobs')
+  assert.notEqual(a, b)
+  const blocked = await start(f.agent, 'Y')
+  assert.equal(blocked.isError, true); assert.match(blocked.error.message, /no job controller/i)
+  const one = await f.attach(), two = await f.attach()
+  await one.dispose()
+  assert.equal(f.tools.get('gitbash_native', f.agent), before)
+  await verify(b, f.agent, 'B')
+  const next = await f.another('after-reload')
+  await verify(b, next, 'C')
+  assert.equal(a.list(f.agent.id).length, 0)
+  assert.equal(b.list(f.agent.id).length, 1)
+  await two.dispose()
+  assert.equal((await start(f.agent, 'Z')).isError, true)
+  await service.dispose()
+  assert.equal(readFileSync(sentinel, 'utf8'), 'ABC')
+})
+
+function getReport(route, method = 'GET', remoteAddress = '127.0.0.1') {
+  const response = {}
+  route.handler({ method, socket: { remoteAddress }, headers: {} }, {
+    writeHead(code, headers) { response.code = code; response.headers = headers },
+    end(body) { response.data = JSON.parse(body) },
+  })
+  assert.equal(response.headers['cache-control'], 'no-store')
+  return response
+}
+
+test('diagnostics: scoped registrations, actual root, Jobs, permissions, quota and route disposal', { timeout: 20000 }, async t => {
+  const routes = new Map()
+  const f = await fixture(t, { nativeQuotaMiB: 0, nativeRetentionHours: 72 }, routes)
+  const path = '/dsh-gitbash-shell/api/diagnostics'
+  const route = routes.get(path)
+  assert.equal(route?.kind, 'exact')
+  assert.equal(getReport(route, 'GET', '192.0.2.1').code, 403)
+  assert.equal(getReport(route, 'POST').code, 405)
+  const report = () => {
+    const result = getReport(route)
+    assert.equal(result.code, 200)
+    assert.doesNotMatch(JSON.stringify(result.data), /secret|gitbash audit|audit-agent|audit-session|process\.stdout|TEMP|\.exe|[A-Z]:[\\/]/i)
+    return result.data
+  }
+  if (!f.tools.getAll) assert.equal(report().visible.bash, null)
+  // Emulate just the public request header normally committed by the agent
+  // loop, using actual declarations assembled by the installed host.
+  const commitHeader = async label => {
+    const [step] = await promptSteps(f, label)
+    f.agent.session.requestHeader = () => ({ tools: step.tools, model: 'secret' })
+  }
+  await commitHeader('diagnostics-native')
+  const native = report()
+  assert.equal(native.agents, 1)
+  assert.equal(native.node, process.versions.node)
+  assert.match(native.version, /^\d+\.\d+\.\d+$/)
+  assert.equal(native.bashAvailable, true)
+  assert.equal(native.policy, 'danger-full-access')
+  assert.deepEqual(native.registered, { bash: 1, gitbash_native: 1, gitbash_to_native_path: 1 })
+  assert.deepEqual(native.visible, { ...native.registered, pwsh: 0 })
+  assert.equal(native.ptc, 0)
+  assert.deepEqual(native.jobs, { running: 0, finished: 0 })
+  assert.equal(native.storage.quotaBytes, 0)
+  assert.equal(native.storage.retentionHours, 72)
+  const sentinel = { description: 'Run secret fixture', entrypoint: 'interpreter', executable: { kind: 'path', value: process.execPath },
+    argv: ['-e', 'process.stdout.write("secret");process.exitCode=7'].map(value => ({ kind: 'literal', value })),
+    stdoutEncoding: 'raw', run_in_background: true }
+  const started = await f.run('gitbash_native', sentinel)
+  assert.equal(started.isError, false, JSON.stringify(started))
+  const jobs = f.root.get('jobs')
+  const id = started.value.jobId
+  assert.equal((await jobs.wait(id, 8000, f.agent.id)).status, 'completed')
+  const finished = report()
+  assert.deepEqual(finished.jobs, { running: 0, finished: 1 })
+  assert.equal(finished.storage.limited, 1)
+  assert.equal(finished.storage.storedBytes, 0)
+  assert.equal(finished.storage.protected, 0)
+  assert.match(jobs.read(id, f.agent.id).job.detail, /exit code: 7.*raw file limit reached.*unavailable/)
+  f.policy.mode = 'read-only'
+  assert.equal(report().policy, 'read-only')
+  t.after(f.agent.ctx.provide('ptcRuntime', { language: 'typescript', executionInstructions: 'test', resolve: s => s, run: async () => ({ logs: [], value: null }) }))
+  await f.mount(ptcExecutor, undefined, f.agent.ctx)
+  await commitHeader('diagnostics-ptc')
+  const ptc = report()
+  assert.deepEqual(ptc.registered, native.registered)
+  assert.equal(ptc.ptc, 1)
+  assert.deepEqual(ptc.visible, { bash: 0, gitbash_native: 0, gitbash_to_native_path: 0, pwsh: 0 })
+  await f.pluginFiber.dispose()
+  assert.equal(routes.has(path), false)
+})
+
+test('diagnostics: unobservable capabilities stay unknown; sensitive fields and exceptions never cross the route', () => {
+  let route
+  const ctx = { inject(_keys, callback) { callback({ webServer: { register(r) { route = r } }, effect: run => run() }) } }
+  const summary = summarizeAgents(new Map([[{ ctx: { get() { throw Error('secret') } } }, {}]]))
+  assert.equal(summary.visible, null); assert.equal(summary.ptc, null); assert.equal(summary.policy, null)
+  mountDiagnostics(ctx, {
+    readBashResolution() { throw Error('secret') },
+    readAgents: () => ({ ...summary, policy: 'secret', agents: -1, jobs: { running: 'secret', id: 'secret' } }),
+    readStorage: () => ({ storedBytes: 4, command: 'secret', protected: 'secret' }),
+  })
+  const { data } = getReport(route)
+  assert.equal(data.bashAvailable, null)
+  assert.equal(data.storage.storedBytes, 4); assert.equal(data.storage.protected, null)
+  assert.equal(data.agents, null); assert.equal(data.policy, null); assert.equal(data.jobs.running, null)
+  assert.doesNotMatch(JSON.stringify(data), /secret|command/)
+})
+
+// Both real defineTool implementations validate args before entering presentResult.
+const call = { description: 'Inspect command result', command: 'printf example' }
+test('bash presentation: only projected exit facts can remove a plugin marker', async t => {
+  const f = await fixture(t)
+  const bash = f.tools.get('bash', f.agent)
+  const result = { kind: 'foreground', cwd: f.directory, exitCode: 0, signal: null, timedOut: false, timeoutMs: 20, aborted: false,
+    stdout: { text: '', truncated: false }, stderr: { text: '', truncated: false } }
+  function project(value, args = call) {
+    const content = bash.output.render(args, value)
+    const meta = bash.output.presentationMeta(args, value)
+    assert.equal(meta.cwd, f.directory)
+    assert.ok(!('stdout' in meta || 'stderr' in meta || 'output' in meta))
+    return { text: content[0].text, meta, card: bash.presentResult(args, { content, meta, isError: false }) }
+  }
+  for (const ending of ['', '\n']) for (const marker of ['[exit code: 7]', '[killed by signal: SIGTERM]']) {
+    const text = 'example\n' + marker + ending
+    const value = { ...result, stdout: { text, truncated: false } }
+    const p = project(value)
+    assert.equal(p.card.exitCode, 0)
+    assert.equal(p.card.output, text)
+    assert.ok(p.text.startsWith(text))
+    assert.match(p.text.trimEnd(), /\[exit code: 0\]$/)
+    const failure = project({ ...value, exitCode: 7 })
+    assert.equal(failure.card.exitCode, 7)
+    assert.equal(failure.card.output, text)
+    assert.match(failure.text, /\[exit code: 7\]$/)
+  }
+  const signal = project({ ...result, signal: 'SIGTERM', exitCode: null })
+  assert.equal(signal.card.signal, 'SIGTERM')
+  assert.equal(signal.card.exitCode, undefined)
+  for (const extra of [{ timedOut: true }, { stopped: 'user' }, { aborted: true }, { sandbox: { denied: true, mode: 'read-only' } }]) {
+    const { card, text } = project({ ...result, ...extra })
+    assert.equal(card.card, 'generic')
+    assert.match(text, /timed out|stopped|aborted|denied/)
+  }
+  assert.match(project({ ...result, stdout: { text: 'tail', truncated: true, spillPath: 'C:/saved' } }).card.output, /truncated.*saved/)
+  for (const meta of [undefined, { cwd: f.directory }, { kind: 'foreground' }]) {
+    const raw = 'example\n[exit code: 7]'
+    const old = bash.presentResult(call, { content: [{ type: 'text', text: raw }], meta, isError: false })
+    assert.equal(old.card, 'generic')
+    assert.ok(old.content[0].text.includes(raw))
+  }
+})
+
+test('bash presentation: promoted and background jobs have no final exit code', async t => {
+  const f = await fixture(t)
+  const bash = f.tools.get('bash', f.agent)
+  for (const kind of ['promoted', 'background']) {
+    const value = { kind, cwd: f.directory, jobId: 'job-123', timeoutMs: 1, output: 'partial' }
+    const content = bash.output.render(call, value)
+    const meta = bash.output.presentationMeta(call, value)
+    const card = bash.presentResult(call, { content, meta, isError: false })
+    assert.equal(card.exitCode, undefined)
+    assert.equal(meta.jobId, value.jobId)
+    assert.equal(meta.kind, kind)
+    assert.equal(card.card, 'generic')
+    assert.match(card.content[0].text, /job-123/)
+    assert.match(card.content[0].text, /job_output/)
+    assert.doesNotMatch(content[0].text, /exit code/)
+  }
+})
+
+async function promptSteps(f, label) {
+  const service = f.root.get('systemPrompt')
+  const assemble = async () => {
+    const ctx = await captureContext(f.tools, f.agent)
+    try {
+      const first = await service.assemble(ctx)
+      const second = service.refreshContext(first, ctx)
+      return [first, second, service.refreshContext(second, ctx)]
+    } finally { ctx.toolSet?.dispose() }
+  }
+  const steps = await assemble()
+  assert.deepEqual((await assemble())[0].tools, steps[0].tools)
+  const chars = rows => rows.reduce((n, row) => n + row.text.length, 0)
+  const { tools, sections } = steps[0]
+  const measurement = { label, declarations: tools.map(t => [t.name, t.description.length, JSON.stringify(t.parameters).length]),
+    system: chars(sections.filter(s => s.name !== 'tools:sdk')), sdk: chars(sections.filter(s => s.name === 'tools:sdk')),
+    context: steps.map(step => chars(step.contexts)) }
+  tlog(measurement)
+  return steps
+}
+function tlog(measurement) { console.log('PROMPT_MEASURE', JSON.stringify(measurement)) }
+
+test('program settings: resolved legacy defaults, opt-out, overrides and cold reload', () => {
+  for (const [row, expectedMode, expectedTemp] of [
+    [{}, 'strict', true], [{ codePaths: true }, 'strict', true], [{ codePaths: false }, 'strict', false],
+    [{ codePaths: false, programPathMode: 'legacy' }, 'legacy', false],
+    [{ codePaths: false, programTemp: true }, 'strict', true],
+    [{ codePaths: true, programPathMode: 'legacy', programTemp: false }, 'legacy', false],
+    [{ programPathMode: 'other' }, 'strict', true],
+  ]) {
+    for (const input of [row, JSON.parse(JSON.stringify(row))]) {
+      const config = plugin.Config({ ...input })
+      assert.equal(plugin.valueOf(config.codePaths), row.codePaths !== false)
+      assert.equal(plugin.valueOf(config.programTemp), row.programTemp)
+      const dialect = plugin.makeLiveReader(null, config).dialect()
+      assert.deepEqual([dialect.programPathMode, dialect.programTemp], [expectedMode, expectedTemp])
+      const code = 'const route = "/c/orders"'
+      const result = plugin.translateDispatch({ name: 'run_code', arguments: { code } }, dialect, { tmpDir: 'D:/t' }, 'typescript')
+      assert.equal(result.code, (expectedTemp ? plugin.programPrelude({ tmpDir: 'D:/t' }) : '') +
+        (expectedMode === 'legacy' ? 'const route = "C:/orders"' : code))
+    }
+  }
+  const row = { programPathMode: 'strict', codePaths: false }
+  const live = plugin.makeLiveReader(null, Object.fromEntries(['programPathMode', 'codePaths', 'programTemp'].map(key => [key, { get: () => row[key] }])))
+  assert.equal(live.dialect().programTemp, false)
+  Object.assign(row, { programPathMode: 'legacy', programTemp: true })
+  assert.equal(live.dialect().programPathMode, 'legacy')
+  assert.equal(live.dialect().programTemp, true)
+})
+
+for (const mode of ['strict', 'legacy', 'off']) test(`P2-03 existing bash: ${mode} TypeScript guidance survives two refreshes`, async t => {
+  const f = await fixture(t, { posixPaths: mode !== 'off', programPathMode: mode === 'legacy' ? 'legacy' : 'strict', programTemp: false }, undefined, { foreignBash: true })
+  assert.equal(f.tools.get('bash', f.agent).description, 'Existing bash')
+  assert.equal(f.tools.get('gitbash_native', f.agent), undefined)
+  const programs = []
+  t.after(f.agent.ctx.provide('ptcRuntime', { language: 'typescript', executionInstructions: 'Test', resolve: s => s,
+    run: async spec => { programs.push(spec.program); return { output: [], logs: [], value: null } } }))
+  await f.mount(ptcExecutor, undefined, f.agent.ctx)
+  const steps = await promptSteps(f, 'existing-' + mode)
+  const code = 'const route="/c/orders"'
+  const result = await f.run('run_code', { code, description: 'Check route preservation' })
+  assert.equal(result.isError, false, JSON.stringify(result))
+  assert.deepEqual(programs, [mode === 'legacy' ? 'const route="C:/orders"' : code])
+  const texts = steps.map(step => [...step.sections, ...step.contexts].map(r => r.text).join('\n'))
+  assert.deepEqual(texts.map(s => (s.match(/In a run_code program/g) ?? []).length), Array(3).fill(mode === 'off' ? 0 : 1))
+  if (mode === 'legacy') for (const text of texts) assert.match(text, /Legacy.*routes or search data/)
+})
+
+test('P2-04 only admitted tools are recommended once per step and per agent', async t => {
+  const f = await fixture(t)
+  const service = f.root.get('systemPrompt')
+  let enabled = false
+  const register = () => f.mount({ inject: ['tools'], apply(ctx) {
+    for (const name of ['grep', 'terminal_open']) ctx.tools.register(simpleTool(name), { when: () => enabled })
+  } }, undefined, f.agent.ctx)
+  if (!f.tools.getAll) await register()
+  const early = await captureContext(f.tools, f.agent)
+  if (f.tools.getAll) await register()
+  const check = async (ctx, visible) => {
+    const prompt = await service.assemble(ctx)
+    for (const name of ['grep', 'terminal_open']) assert.equal(prompt.tools.some(row => row.name === name), visible)
+    const refreshed = service.refreshContext(prompt, ctx)
+    for (const step of [prompt, refreshed, service.refreshContext(refreshed, ctx)]) {
+      const text = bashAdvice(step)
+      for (const pattern of [/Use grep for ordinary/g, /use terminal_open/g]) assert.equal((text.match(pattern) ?? []).length, Number(visible), pattern.source)
+    }
+    ctx.toolSet?.dispose()
+  }
+  await check(early, false)
+  enabled = true
+  await check(await captureContext(f.tools, f.agent), true)
+  const other = { id: 'isolated', session: { id: 'isolated', header: { id: 'isolated' } } }
+  const scope = createScope(f.root, other); other.ctx = scope.ctx
+  t.after(() => scope.dispose())
+  await f.root.serial('agent/created', { agent: other })
+  await check(await captureContext(f.tools, other), false)
+  assert.doesNotMatch(f.tools.get('bash', f.agent).description, /Use grep for ordinary|use terminal_open/)
+})
+
+test('program settings: Legacy warns after refresh even with TEMP disabled', async t => {
+  const f = await fixture(t, { programPathMode: 'legacy', programTemp: false })
+  t.after(f.agent.ctx.provide('ptcRuntime', { language: 'typescript', executionInstructions: 'test', resolve: s => s, run: async () => ({ logs: [], value: null }) }))
+  await f.mount(ptcExecutor, undefined, f.agent.ctx)
+  for (const step of await promptSteps(f, 'legacy')) {
+    const text = step.sections.find(row => row.name === 'gitbash-shell:program-routing').text
+    assert.match(text, /Legacy.*routes or search data/)
+    assert.doesNotMatch(text, /rewriting is OFF/)
+  }
+})
+
+test('PTC routing: path advice survives assemble and two refreshes exactly once', async t => {
+  const f = await fixture(t, { subagentDialect: false })
+  const count = prompt => [...prompt.sections, ...prompt.contexts].reduce((n, row) => n + (row.text.match(/In a run_code program/g) ?? []).length, 0)
+  const native = await promptSteps(f, 'native')
+  assert.deepEqual(native.map(count), [0, 0, 0])
+  const runtime = { language: 'typescript', executionInstructions: 'test', resolve: s => s, run: async () => ({ logs: [], value: null }) }
+  t.after(f.agent.ctx.provide('ptcRuntime', runtime))
+  await f.mount(ptcExecutor, undefined, f.agent.ctx)
+  const steps = await promptSteps(f, 'typescript')
+  assert.deepEqual(steps.map(count), [1, 1, 1])
+  for (const step of steps) {
+    assert.match(step.sections.find(s => s.name === 'gitbash-shell:program-routing').text, /In a run_code program/)
+    assert.deepEqual(step.tools.map(t => t.name), ['run_code'])
+  }
+  f.agent.session.header.origin = 'subagent'
+  assert.deepEqual((await promptSteps(f, 'delegated-off')).map(count), [0, 0, 0])
+  delete f.agent.session.header.origin
+  for (const language of ['python', undefined]) {
+    runtime.language = language
+    const render = promptSteps(f, language ?? 'unknown')
+    if (typeof f.tools.getAll === 'function') {
+      await assert.rejects(render, /unsupported PTC runtime language|no SDK renderer registered/)
+    } else if (!language) {
+      await assert.rejects(render, /no SDK renderer registered for runtime language undefined/)
+    } else assert.deepEqual((await render).map(count), [0, 0, 0])
+  }
+})
+
+test('full plugin: explicit dynamic path conversion reads owned file and preserves route and search data', async t => {
+  const f = await fixture(t)
+  const file = join(f.directory, '输入 1#.txt')
+  writeFileSync(file, 'owned-中文', { flag: 'wx' })
+  await f.mount(NodePtcRuntime, { timeoutMs: 5000, maxTimeoutMs: 10000, launch: { kind: 'node-script', executable: process.execPath } }, f.agent.ctx)
+  await f.mount(ptcExecutor, undefined, f.agent.ctx)
+  const parts = plugin.driveToMsys(file).split('/')
+  const program = `const route = "/c/orders"; const search = "/tmp/cache";
+    const path = ${JSON.stringify(parts)}.join('/');
+    const {native_path} = await tools.gitbash_to_native_path({msys_path:path});
+    const fs = await import('node:fs/promises');
+    return [await fs.readFile(native_path, 'utf8'), route, search]`
+  const script = typeof f.tools.getAll === 'function'
+  const code = script ? `inspect(JSON.stringify(await (async () => {${program}})()))` : program
+  const result = await f.run('run_code', { code, description: 'Check owned input' })
+    .finally(() => f.agent.ctx.get('ptcRuntime').release?.(f.agent))
+  assert.equal(result.isError, false, JSON.stringify(result))
+  assert.ok(f.events.some(event => event.type === 'tool/ptc-dispatch' && event.data.name === 'gitbash_to_native_path'))
+  assert.deepEqual(script ? JSON.parse(result.value.logs.join('')) : result.value.result, ['owned-中文', '/c/orders', '/tmp/cache'])
+})
 
 test('audit host: final native/PTC/complete-persona prompts carry owned routing and hidden tools stay hidden', { timeout: 15000 }, async t => {
   const f = await fixture(t)
-  const assemble = () => f.root.get('systemPrompt').assemble({ agent: f.agent, scope: f.agent })
+  const assemble = async () => {
+    const context = await captureContext(f.tools, f.agent)
+    try { return await f.root.get('systemPrompt').assemble(context) }
+    finally { context.toolSet?.dispose() }
+  }
   let prompt = await assemble()
-  let description = prompt.tools.find(tool => tool.name === 'bash').description
+  const description = bashAdvice(prompt)
   assert.match(description, /gitbash_native before execution/)
   assert.match(description, /gitbash_to_native_path only/)
-  assert.doesNotMatch(description, /use the pwsh tool ONLY/)
+  assert.doesNotMatch(description, /\bpwsh\b/)
   await f.mount({ inject: ['systemPrompt'], apply(ctx) {
     ctx.systemPrompt.section({ name: 'audit:complete', order: 0, complete: true, text: 'COMPLETE PERSONA' })
   } }, undefined, f.agent.ctx)
   prompt = await assemble()
   assert.equal(prompt.sections.length, 1)
-  assert.match(prompt.tools.find(tool => tool.name === 'bash').description, /gitbash_native before execution/)
+  assert.match(bashAdvice(prompt), /gitbash_native before execution/)
   const off = f.agent.ctx.provide('ptcRuntime', { language: 'typescript', executionInstructions: 'test', resolve: s => s, run: async () => ({ logs: [], value: null }) })
   t.after(off)
   await f.mount(ptcExecutor, undefined, f.agent.ctx)
@@ -79,8 +516,10 @@ test('audit host: final native/PTC/complete-persona prompts carry owned routing 
   assert.deepEqual(prompt.tools.map(tool => tool.name), ['run_code'])
   // A complete persona intentionally suppresses ordinary sections, while the
   // tool definitions remain routed and PTC has its own official transport guidance.
+  assert.ok(prompt.sections.some(s => s.text === 'COMPLETE PERSONA'))
+  assert.ok(!prompt.sections.some(s => s.name === 'gitbash-shell:program-routing'))
   if (typeof f.tools.getAll === 'function') assert.equal(f.tools.get('bash', f.agent), undefined, 'PTC only exposes run_code at the root')
-  else assert.match(f.tools.get('bash', f.agent).description, /gitbash_native before execution/)
+  else assert.match(f.tools.get('bash', f.agent).description, /denial is a stop condition/)
   assert.equal(f.tools.get('pwsh', f.agent), undefined)
 })
 

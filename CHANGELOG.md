@@ -3,6 +3,16 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## 未发布
+
+- **fix · 远端 Bash**　直接返回 `jobs.start()` 给出的字符串编号。修复任务已登记、调用方却收到 `value is not lossless JSON` 且无法取得编号的问题。两代远端接口共用执行与结果转换，保留各自的目标绑定。
+- **fix · Bash 结果**　按进程状态与正文边界生成终端卡，保留命令自己打印的 `[exit code: 7]` 等文本。后台和转后台任务没有最终退出码。Jobs 受理结果不明时停止，避免再次启动同一命令。
+- **fix · Native 输出**　按需保存双流。一路溢出时也尝试保存已结束的短回执。管道接入、解码或写入失败时，保留另一路可用输出和真实退出状态。后续调用重新获取 Jobs，已有任务仍归原实例。
+- **fix · 工具可见性**　延续 [#53](https://github.com/KannaKuron/dsh-gitbash-shell/issues/53) 的重入保护。读取 Bash 描述不枚举注册表，可选工具建议在组装当前步骤时生成。预设切换只更新对应会话，避免旧工具残留或覆盖其他插件提供的 Bash。
+- **变更 · 程序路径**　`run_code` 默认使用 Strict，保留程序字面量。依赖旧扫描器的配置需明确选择 `programPathMode: legacy`。`programTemp` 独立控制 TEMP/TMP，缺省时继承旧 `codePaths`。本机工具只转换声明过的路径字段，远端绑定参数保持原样。
+- **feat · 设置与诊断**　设置卡可按需查看脱敏汇总、调整本次挂载的输出配额和短文本保存策略。默认不为正常短文本创建输出文件，不扫描或删除旧目录。
+- **test · Windows**　在隔离宿主上覆盖 DSH `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2`。远端任务编号回归使用后两者的 ToolRuntime 与 Jobs，模拟远端传输。注册表重入用例模拟第三方 `getAll` 包装。
+
 ## v0.59.2 — 2026-12-15
 
 **类型**: fix（第三方工具注册表包装导致 description 递归；[issue #53](https://github.com/KannaKuron/dsh-gitbash-shell/issues/53)）

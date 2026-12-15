@@ -6,6 +6,11 @@ import { randomUUID } from 'node:crypto';
 
 const ENCODINGS = Object.freeze({ utf8: 'utf-8', 'utf-8': 'utf-8', gbk: 'gbk', cp936: 'gbk', utf16le: 'utf-16le', 'utf-16le': 'utf-16le', raw: 'raw' });
 const freeze = value => Object.freeze(value);
+export const PIPE_ATTACH_ERROR = 'attach-error';
+export const OUTPUT_TERMINATIONS = freeze([
+  'end', 'close-before-end', 'stream-error', 'missing-pipe', PIPE_ATTACH_ERROR, 'spawn-error',
+  'abort-drain-timeout', 'terminate-drain-timeout', 'exit-drain-timeout', 'provider-error-drain-timeout',
+]);
 const failure = (error, code) => freeze({ code: String(error?.code ?? code), message: String(error?.message ?? error).slice(0, 400) });
 function integer(value, fallback, name, min = 0) {
   const result = value ?? fallback;
@@ -48,7 +53,8 @@ function alignedEnd(bytes, end) {
  * future/unknown modes are delegated unchanged. The real provider still owns
  * execution, abort, termination, range observation, stdin and control.
  *
- * artifactDirectory must ALREADY exist and be owned/authorized by the caller.
+ * A fixed artifactDirectory must ALREADY exist and be owned/authorized by
+ * the caller. Alternatively a trusted store supplies a lazy per-spawn lease.
  * artifactPolicyValidated is only a misuse guard, NOT a sandbox grant: the
  * native executor must enforce its actual resolved danger-only policy first.
  * This adapter never creates directories, chmods, removes files or grants access.
@@ -57,7 +63,7 @@ function alignedEnd(bytes, end) {
  * maxTotalBytes bounds adapter-owned byte payload reservations + artifact bytes,
  * not provider/Node pipe buffers, JS object overhead or copies retained by callers.
  * Memory reservation includes tail backing buffers, snapshot/string copies and
- * bounded decode scratch (conservative multipliers). No raw in-memory history.
+ * bounded decode scratch and, with a store, two bounded write buffers per pipe.
  * Artifact quotas are SHARED by both streams and by raw + normalized UTF8 files.
  * Readers use normalized UTF8 byte offsets, never raw/source-byte offsets.
  */
@@ -73,9 +79,14 @@ export function createNativeOutputAdapter(provider, options = {}) {
     maxTotalBytes: integer(options.maxTotalBytes, 16 * 1024 * 1024, 'maxTotalBytes', 1024),
     drainTimeoutMs: integer(options.drainTimeoutMs, 250, 'drainTimeoutMs', 1),
     artifactDirectory: options.artifactDirectory,
+    artifactStore: options.artifactStore,
   });
   if (!['replace', 'strict'].includes(config.errors)) throw new TypeError('errors must be replace or strict');
   if (config.drainTimeoutMs > 2_147_483_647) throw new TypeError('drainTimeoutMs exceeds Node timer range');
+  if (config.artifactStore !== undefined) {
+    if (options.artifactPolicyValidated !== true) throw new Error('Native output artifacts require caller policy validation');
+    if (config.artifactDirectory !== undefined || typeof config.artifactStore?.begin !== 'function') throw new TypeError('Expected one native output owner');
+  }
   if (config.artifactDirectory !== undefined) {
     if (options.artifactPolicyValidated !== true) throw new Error('Native output artifacts require caller policy validation');
     if (typeof config.artifactDirectory !== 'string' || !path.isAbsolute(config.artifactDirectory)) throw new TypeError('artifactDirectory must be absolute');
@@ -91,15 +102,28 @@ export function createNativeOutputAdapter(provider, options = {}) {
     const baseReservation = scratchBytes * 64 + 256 * names.length;
     const tailShare = Math.max(0, Math.floor((config.maxTotalBytes - baseReservation) / (16 * names.length)));
     const caps = Object.fromEntries(names.map(name => [name, Math.min(modes[name].maxBytes, tailShare)]));
-    const reservedMemoryBytes = baseReservation + names.reduce((sum, name) => sum + caps[name] * 16, 0);
-    const budget = { artifactBytes: 0, limit: Math.min(config.maxSpillBytes, config.maxTotalBytes - reservedMemoryBytes) };
+    const tailReservation = baseReservation + names.reduce((sum, name) => sum + caps[name] * 16, 0);
+    const space = config.maxTotalBytes - tailReservation;
+    const blockSize = config.artifactStore ? Math.min(65536, Math.floor(space / (4 * names.length))) : 0;
+    const reservedMemoryBytes = tailReservation + blockSize * 2 * names.length;
+    const budget = { artifactBytes: 0, blockSize, limit: Math.min(config.maxSpillBytes, config.maxTotalBytes - reservedMemoryBytes) };
     const owners = names.map(name => makeOwner(name, modes[name], caps[name], config, budget, scratchBytes));
     const stdio = { ...spec.stdio };
     for (const name of names) stdio[name] = 'pipe';
+    if (config.artifactStore) {
+      budget.lease = config.artifactStore.begin(budget.limit);
+      budget.limit = budget.lease.limit;
+    }
+    const settleLease = () => budget.lease?.settle(budget.artifactBytes, budget.capped);
     let real;
     try { real = provider.spawn({ ...spec, stdio }); }
-    catch (error) { for (const owner of owners) owner.finish('spawn-error'); throw error; }
-    for (const owner of owners) owner.attach(real[owner.name]);
+    catch (error) { for (const owner of owners) owner.finish('spawn-error'); settleLease(); throw error; }
+    // The provider has already started. Capture a broken getter or pipe as an
+    // output failure and keep observing the other pipe and the original exit.
+    for (const owner of owners) {
+      try { owner.attach(real[owner.name]); }
+      catch (error) { owner.attachmentFailed(error); }
+    }
     let timer;
     let processSettled = false;
     const armDrain = reason => {
@@ -115,6 +139,11 @@ export function createNativeOutputAdapter(provider, options = {}) {
     if (signal?.aborted) onAbort();
     const outputSettled = Promise.all(owners.map(owner => owner.settled)).then(() => {
       clearTimeout(timer);
+      // Jobs evicts both channels from one ring, including on promotion. A
+      // clean early EOF must keep its bounded prefix until the peer seals.
+      // Publish complete paths before the producer settles and Jobs drains.
+      const preserve = owners.some(owner => owner.needsFiles());
+      for (const owner of owners) owner.sealFiles(preserve);
     });
     // Observe success AND rejection immediately. Decoding/storage NEVER changes
     // process outcome or converts a successful side-effecting process into a
@@ -131,7 +160,7 @@ export function createNativeOutputAdapter(provider, options = {}) {
       await outputSettled;
       signal?.removeEventListener('abort', onAbort);
       throw error;
-    });
+    }).finally(settleLease);
     const collected = { ...real.collected };
     for (const owner of owners) collected[owner.name] = owner.reader;
     const additions = {
@@ -184,7 +213,7 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
   const artifacts = {};
   function recordStorage(error) { storageError ??= failure(error, 'NATIVE_OUTPUT_STORAGE'); }
   function artifact(kind) {
-    if (!config.artifactDirectory) return undefined;
+    if (!config.artifactDirectory && !budget.lease) return undefined;
     return artifacts[kind] ??= { kind, encoding: kind === 'raw' ? label : 'utf-8', bytes: 0, capReached: false, error: undefined, path: undefined, fd: undefined, sealed: false };
   }
   function writeArtifact(kind, bytes) {
@@ -193,11 +222,15 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
     const streamLimit = kind === 'decoded' ? Math.min(mode.spillMax ?? config.maxSpillBytes, config.maxSpillBytes) : config.maxSpillBytes;
     let length = Math.min(bytes.length, Math.max(0, budget.limit - budget.artifactBytes), Math.max(0, streamLimit - target.bytes));
     if (kind === 'decoded') length = alignedEnd(bytes, length);
-    if (length < bytes.length) target.capReached = true;
+    if (length < bytes.length) {
+      target.capReached = true;
+      if (budget.limit - budget.artifactBytes < bytes.length) budget.capped = true;
+    }
     if (!length) return;
     try {
       if (target.fd === undefined) {
-        const filename = path.join(config.artifactDirectory, `native-${randomUUID()}-${name}-${kind}.${kind === 'raw' ? 'bin' : 'utf8.log'}`);
+        const directory = config.artifactDirectory ?? budget.lease.directory();
+        const filename = path.join(directory, `native-${randomUUID()}-${name}-${kind}.${kind === 'raw' ? 'bin' : 'utf8.log'}`);
         target.fd = fs.openSync(filename, 'wx', 0o600);
         target.path = filename;
       }
@@ -211,11 +244,34 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
       }
     } catch (error) { target.error = failure(error, 'NATIVE_OUTPUT_SPILL'); recordStorage(error); }
   }
+  // Stage complete decoder chunks, never arbitrary slices of UTF8. A clean
+  // short stream can discard both buffers. Once either fills, preserve the
+  // whole prefix and batch subsequent writes; there is no async write queue.
+  const pending = {};
+  let spilled = false;
+  function flush(kind) {
+    const block = pending[kind];
+    if (!block?.used) return;
+    writeArtifact(kind, block.bytes.subarray(0, block.used));
+    block.used = 0;
+  }
+  function stage(kind, bytes) {
+    if (!budget.blockSize) return writeArtifact(kind, bytes);
+    if (!bytes.length || artifacts[kind]?.error || artifacts[kind]?.capReached) return;
+    const block = pending[kind] ??= { bytes: Buffer.allocUnsafeSlow(budget.blockSize), used: 0 };
+    if (block.used + bytes.length > budget.blockSize) {
+      spilled = true;
+      flush(kind);
+      if (bytes.length > budget.blockSize) return writeArtifact(kind, bytes);
+    }
+    block.bytes.set(bytes, block.used);
+    block.used += bytes.length;
+  }
   function publish(text) {
     if (!text) return;
     const bytes = Buffer.from(text, 'utf8');
     decodedUtf8Bytes += bytes.length;
-    writeArtifact('decoded', bytes);
+    stage('decoded', bytes);
     if (stopText) return;
     try {
       // Bound backing allocations, too: OutputCollector may retain subarray tails.
@@ -242,7 +298,7 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
     // output/string scratch is bounded even after an error or artifact cap.
     for (let offset = 0; offset < chunk.byteLength; offset += scratchBytes) {
       const bytes = chunk.subarray(offset, offset + scratchBytes);
-      writeArtifact('raw', bytes);
+      stage('raw', bytes);
       if (!decoder || (decodeError && config.errors === 'strict')) continue;
       if (validator) {
         try { validator.decode(bytes, { stream: true }); }
@@ -266,6 +322,32 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
       catch (error) { decodeError ??= failure(error, 'NATIVE_OUTPUT_DECODE'); }
     }
     try { collector.seal(); } catch (error) { recordStorage(error); }
+    if (stream) {
+      try {
+        stream.removeListener('data', ingest);
+        stream.removeListener('end', onEnd);
+        stream.removeListener('close', onClose);
+        // Keep a harmless error sink until close: destroy can schedule a late
+        // error, which must not become an uncaught exception after settlement.
+        if (stream.closed) stream.removeListener('error', onError);
+        else stream.once('close', () => stream.removeListener('error', onError));
+      } catch (error) { streamError ??= failure(error, 'NATIVE_OUTPUT_DETACH'); }
+      try { if (!naturalEOF && !stream.destroyed) stream.destroy(); }
+      catch (error) { streamError ??= failure(error, 'NATIVE_OUTPUT_DESTROY'); }
+    }
+    resolveSettled();
+  }
+  function needsFiles() {
+    return budget.lease?.saveAll || spilled || decodedUtf8Bytes > cap || label === 'raw' ||
+      decodeError || storageError || streamError || !naturalEOF || aborted;
+  }
+  function sealFiles(preserve) {
+    if (preserve) {
+      flush('raw');
+      flush('decoded');
+    }
+    delete pending.raw;
+    delete pending.decoded;
     for (const target of Object.values(artifacts)) {
       if (target.fd !== undefined) {
         try { fs.closeSync(target.fd); }
@@ -274,17 +356,6 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
       }
       target.sealed = true;
     }
-    if (stream) {
-      stream.removeListener('data', ingest);
-      stream.removeListener('end', onEnd);
-      stream.removeListener('close', onClose);
-      // Keep a harmless error sink until close: destroy can schedule a late
-      // error, which must not become an uncaught exception after settlement.
-      if (stream.closed) stream.removeListener('error', onError);
-      else stream.once('close', () => stream.removeListener('error', onError));
-      if (!naturalEOF && !stream.destroyed) stream.destroy();
-    }
-    resolveSettled();
   }
   const onEnd = () => finish('end');
   const onClose = () => finish('close-before-end');
@@ -314,8 +385,12 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
     };
   } });
   return {
-    name, reader, settled: settledPromise, finish, isSettled: () => settled,
+    name, reader, settled: settledPromise, finish, needsFiles, sealFiles, isSettled: () => settled,
     markAborted() { aborted = true; },
+    attachmentFailed(error) {
+      streamError ??= failure(error, 'NATIVE_OUTPUT_ATTACH');
+      finish(PIPE_ATTACH_ERROR);
+    },
     attach(value) {
       stream = value;
       if (!stream || typeof stream.on !== 'function') {

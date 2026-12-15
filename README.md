@@ -93,7 +93,7 @@ dsh-ptc-cordis-preset 的 `PTC 创造模式` 用户 preset 均不受影响、自
 ### 宿主要求与 preset 对齐
 
 自 v0.59.0 起宿主下限为 **dsh >= 0.2.2-rc.1**,同一份代码同时服务两代宿主:
-**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)与 **0.3.0-rc.1**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
+**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)与 **0.3.0-rc.1、0.3.0-rc.2**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
 两代差异一律**运行时探测**,绝不按版本号分支:工具面观测(`getAll` vs
 `definitions`/`schemas`,`src/tool-face.js`)、远端执行宿主(`exec.host`+`ctx.execHosts` vs
 `exec.environment`+`ctx.environments`,`src/exec-host-bash.js`)、PTC 根行
@@ -125,7 +125,11 @@ chat 预设、preset `order` 位移,既有行文本未变),因此新代行切分
 仅 cordis 跟 `profileContext`(standard/ptc 恒关)。
 旧代(0.2.2-rc.5)PTC 根行是 `tool-executor-ptc`、文档工具是 `tool-office`、standard
 不带 `tool-cordis`、PTC 硬关 manager —— 探测到旧包时自动切换,组合测试锁两代。
-`dsh.compatibility.dshReleases` 登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1。
+`dsh.compatibility.dshReleases` 登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2。Windows 隔离宿主测试覆盖 rc.5、rc.1 和 rc.2。alpha.4 沿用已有记录。rc.2 的四个变体沿用 rc.1 行结构。
+
+**提示与预设切换**：只有当前步骤确认可用的工具才会出现在补充建议中。已有其他 Bash 时不抢占其定义；TypeScript `run_code` 的 Strict 或 Legacy 说明仍随实际方言提供。诊断识别混合根和 `code_run`，不据此假定 SDK 或改写第三方程序。空白会话切到 Chat 会撤下本插件的 Bash、Native 和路径工具，其他会话不受影响。
+
+**任务与输出**：远端后台 Bash 返回宿主的任务编号。Native 新调用使用当前 Jobs，旧任务仍归原实例；服务或控制器缺失时，后台请求会被拒绝，不转前台。双流中一条需要写文件时，另一条即使已结束也一并尝试保存，避免晚读时丢掉短回执。配额不足、写入失败或管道接入失败时，请检查各流的完整性和真实退出码，不要自动重跑。
 
 ## 安装(公开 npm 插件,推荐)
 
@@ -473,12 +477,12 @@ provider，已有同名工具不覆盖。旧 Core 缺少公开 native executor/O
 `gitbash_native` 从 `agent/created` 起就同步注册稳定槽位：挂载期预解析宿主的 `defineTool`
 与 native 能力，槽位与真实 executor 使用同一个 `nativeToolDefinition()` 构造器；真实模块
 到达后只在同一条注册下换实现，不做 remove/add，所以每一步的工具名、描述与 schema 一致
-（issue #38）。宿主没有 jobs 或预检失败时不宣告槽位，保留旧的晚挂载路径；`experimentalNative`
-关闭、agent 销毁或工具面不再需要时注销。
+（issue #38）。宿主没有 jobs 或预检失败时不宣告槽位，保留旧的晚挂载路径。关闭 `experimentalNative`
+立即阻止后续执行，当前会话已有的预注册槽位可保留到 Agent 销毁。挂载失败或工具面不再需要时撤回槽位。
 
 - **`gitbash_to_native_path`**：`{ msys_path: 完整值 } → { native_path }`，复用共享且新鲜的
   挂载事实；Windows/cwd-relative 值可原样，未知 MSYS 根/缺 mount、URL、空值/NUL 显式拒绝。
-  独立于自动方言与 `codePaths` 开关，不猜程序字符串用途、不授文件权限。
+  独立于自动方言与程序路径模式，不猜程序字符串用途、不授文件权限。
 - **`gitbash_native`**：`description`、绝对 `executable: { kind: 'path', value }`、
   `argv: [{ kind: 'literal'|'path', value }]`；literal 不经 MSYS 转换，path 明确转换并规范化。
   可选绝对 typed `cwd`；不支持裸 command、model env、隐式脚本、`.cmd/.bat` 或 escalation。
@@ -488,9 +492,18 @@ provider，已有同名工具不覆盖。旧 Core 缺少公开 native executor/O
   解码/存储问题独立于真实 exitCode：命令已执行不等于输出可靠，不应因此重复副作用操作。
 - 现有 Jobs 提供后台与 timeout promotion（须有 controller）；缺能力明确拒绝，不静默忽略参数。
   没有 Jobs 时为前台 kill deadline。准备阶段也有取消/有界预算；owner dispose/kill 标为中止。
-- 产物存放在 host 自有临时目录，不是 model cwd。默认两流 raw+decoded 总磁盘上限8MiB，
-  适配器自有载荷预算16MiB；不是OS/RSS或跨任务硬限。完成产物保留便于读取，无自动purge承诺。
+- 产物存放在宿主自有临时目录。每次调用两流 raw 与 decoded 共用 8 MiB 磁盘上限和 16 MiB 适配器载荷预算，范围不含进程 RSS 或调用方副本。
   `sourceComplete`、管线 `complete`、tail `lossy`、`artifact.complete` 是不同事实，须联合读取。
+
+**诊断和临时输出**　在设置卡展开诊断区即可读取一次汇总。手动刷新或更改存储设置会重新读取，折叠后取消未完成请求，无定时轮询。复制只包含版本、布尔值、权限枚举和计数，不含路径、命令、内容、环境变量和凭证。工具的注册数仅计算本插件，根可见数按实际同名工具统计，单位都是 Agent。新宿主读取当前根，旧宿主读取最近一次请求头，尚无请求或服务不可用时显示未知。PTC 根只显示 `run_code`，SDK 绑定仍可用。Jobs 统计跟踪到的 Agent 可见任务，共享任务只计一次。
+
+| 设置字段 | 默认值 | 含义 |
+|---|---|---|
+| `nativeQuotaMiB` | 256 | 本次挂载内跨 Agent 的磁盘配额，取 0–4096 的整数。0 禁止新增文件，降额不收回在用预留。 |
+| `nativeRetentionHours` | 24 | 1–8760 小时。只统计到期目录，不能证明所有读者都已释放时可回收量为 0。 |
+| `nativeSaveAll` | false | 干净的短文本默认留在内存。开启后短文本也尝试保存。原始字节、溢出和解码异常等按需保存。 |
+
+配额不足时会提示文件不完整，真实退出状态保留。不要因此重放命令。卸载或重启会重置统计，磁盘上的文件会保留。插件不扫描旧目录，也不自动删除文件。
 
 **Agent 路由指引**：提示组装与工具说明会明确区分：shell语法/管道/重定向/POSIX脚本用
 `bash`；原生.exe精确argv或已知逐流编码用可见的 `gitbash_native`；Node I/O需要完整MSYS
@@ -499,17 +512,28 @@ provider，已有同名工具不覆盖。旧 Core 缺少公开 native executor/O
 权限拒绝必须停止，不能换工具/模式；解码失败不等于命令没执行，不能盲目重跑副作用。
 
 PTC 模式只直调 `run_code`，里面使用已提供的 `tools.gitbash_to_native_path` / `tools.gitbash_native`。
-run_code描述给出SDK选路规则，实际绑定各自说明适用场景；不编造未提供的绑定名称。
+插件的 PTC 路由段说明 SDK 选路规则，实际绑定各自说明适用场景。缺少绑定时应报告限制。
 已验证实际Core普通/PTC提示与SDK文案送达；未运行真实LLM自主选择验收，不保证每次选择正确。
 假设已取得完整 `inputPath`，直接 Node I/O 可写：
 
 ```typescript
 const resolved = await tools.gitbash_to_native_path({ msys_path: inputPath });
 const fs = await import('node:fs/promises');
-return await fs.readFile(resolved.native_path, 'utf8');
+const text = await fs.readFile(resolved.native_path, 'utf8');
+inspect(text); // 脚本式宿主。要求函数体的旧宿主改用 return text
 ```
 
-若程序含路径状路由/搜索数据，选择 `codePaths: false` 避免 legacy 自动误改；工具参数翻译仍在。
+**从旧版迁移**　默认选择 Strict。直接使用 Node 文件 API 的旧程序若依赖字面量自动转换，请改用 Windows 路径、相对路径或上面的显式转换。确需旧行为时可手动选择 Legacy。
+
+| 适用条件 | 本机工具路径字段 | TypeScript 字符串 | 补齐 TEMP/TMP |
+|---|---|---|---|
+| 方言关闭、当前 Agent 不适用或目标在远端 | 原样 | 原样 | 关闭 |
+| 未设置模式，旧 `codePaths` 缺失或为 `true` | 翻译 | Strict，原样 | 默认开启 |
+| 未设置模式，旧 `codePaths: false` | 翻译 | Strict，原样 | 默认关闭 |
+| `programPathMode: strict` 或无法识别的模式 | 翻译 | 原样 | 继承旧值 |
+| `programPathMode: legacy` | 翻译 | 启用旧扫描器，可能误改路由和搜索词 | 继承旧值 |
+
+`programTemp` 的显式布尔值优先于旧开关。只有本机 Windows TypeScript、方言适用且虚拟挂载提供临时目录时才补缺，已有值、HOME、PATH 不变。选择 Strict 并关闭该项可完全保留源码。旧版默认 `true` 与显式 `true` 在解析后相同，均不视为用户选择 Legacy。打开设置卡不会迁移或改写配置。
 
 ## 原生 Windows 程序与 run_code 的兼容边界
 
@@ -528,13 +552,8 @@ return await fs.readFile(resolved.native_path, 'utf8');
   先使用程序自己的 UTF-8 输出选项,或在捕获前按已知编码显式转换字节,保持原退出状态。
   `LANG/LC_ALL` 不保证改变原生程序的代码页。不要全流默认 GBK 或依替换字符数自动猜码:
   同一 Bash 调用可能混合 UTF-8/GBK,已有乱码字符串也不能可靠恢复原字节。
-- **run_code**:`codePaths` 默认开,与 `posixPaths`/委托 gate 同时生效时,完整、可判定的
-  普通路径字面量按共享挂载表尽力转换,包括中文/组合字符/空格/`#` 文件名。
-  EOF 行注释不再阻止转换;tagged template(包括 String.raw)保持原样,避免破坏 raw/tag 语义。
-  插值模板、转义路径、不确定的正则/除法语法仍可能不改;不确定时整份 no-op。
-  直接调用 Node fs/path 时优先明确的 Windows drive-letter 或 cwd-relative 路径;
-  工具 path/file_path 字段仍走工具参数翻译。词法扫描不能识别路由、搜索数据或 shell
-  command 的用途;此类字符串不要依赖自动重写,必要时关闭 `codePaths`(提示同步标为 OFF)。
+- **run_code**　Strict 保留 `/c/orders`、`/tmp/cache` 等业务数据。仅 Legacy 对形似路径的普通字符串尝试转换，带标签模板、插值模板等不在可靠范围内。无法证明字符串用途时不启用自动推断，因此没有提供 Smart 选项。本机 `read.file_path` 等仍按工具声明翻译。
+- **原生结果**　普通成功只显示正文和退出状态。输出不完整时，按流列出错误和可用文件位置。PTC 保留结构化 `outputFacts`。后台任务经 `job_output` 查看，输出读完后仍可查终态摘要。
 - **沙箱**：参见上方安全章节。实验原生执行在 experimentalNative 开启时改为受限请求执行前拒绝，不是恢复了真实围栏；文件工具拒绝不授权 shell/native 重试。
 
 ## 与 dsh-better-sidebar 联动

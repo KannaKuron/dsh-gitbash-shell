@@ -1,12 +1,17 @@
 import { registerExperimentalTool } from './experimental-tools.js'
+import { nativeChoice } from './tool-routing.js'
 import { createNativeExecutor } from './native-executor.js'
+import { OUTPUT_TERMINATIONS } from './native-output.js'
 import { processJob, processSources, ringDelta, renderJobRead } from './bash-render.js'
 
 /** The stable model-facing name shared by the eager slot and the real module. */
 export const NATIVE_TOOL_NAME = 'gitbash_native'
 
 /** The model-facing description shared by the eager slot and the real module. */
-export const NATIVE_TOOL_DESCRIPTION = "Choose this tool BEFORE execution for a Windows-native .exe that needs exact literal argv (for example /all or /c without MSYS conversion) or explicitly known independent stdout/stderr encodings. Use an offered shell tool instead for pipelines, redirection, globbing, shell expansion or POSIX scripts; this is direct typed argv through the host managed executor, not shell source. Supply an absolute executable, mark literal arguments unchanged and path arguments explicitly; do not put a whole shell command into argv. Prefer a producer UTF-8 option; declare gbk/utf16le only when known, raw for unknown or mixed bytes. In PTC call this offered SDK binding from inside run_code, not as a direct model tool call. Only actual danger-full-access standing policy is supported; missing/restricted policy is rejected before execution. A policy/access denial is a stop condition, never permission for another-tool retry. Decoding/storage failure preserves producer exit: never blindly repeat side effects. No user env, implicit scripts, .cmd/.bat wrappers, path guessing or encoding auto-detection. Known interpreters require explicit entrypoint:interpreter; common CRT/Node argv is supported, arbitrary interpreter quoting is not guaranteed."
+export const NATIVE_TOOL_DESCRIPTION = `Choose this tool BEFORE execution for a Windows .exe needing ${nativeChoice}. `
+  + 'Direct managed execution. Pass typed arguments, never a shell command. Use an offered shell for pipelines, expansion and redirection. No user env, implicit scripts or .cmd/.bat wrappers. '
+  + 'Prefer producer UTF-8. Declare gbk or utf16le only when known. In PTC use the offered SDK binding inside run_code. '
+  + 'Requires resolved danger-full-access. Stop on denial. Preserve producer exit on decoding or storage errors and never blindly repeat side effects.'
 
 const typedPath = () => ({ type: 'object', additionalProperties: false, properties: {
   kind: { type: 'string', const: 'path', required: true }, value: { type: 'string', required: true },
@@ -52,7 +57,7 @@ const streamFactsSchema = { type: 'object', additionalProperties: false, propert
   rawBytes: byteCount(), decodedUtf8Bytes: byteCount(), rawCursor: byteCount(), decodedCursor: byteCount(),
   reliableText: factBoolean(), lossy: factBoolean(), complete: factBoolean(), sourceComplete: factBoolean(),
   aborted: factBoolean(), settled: factBoolean(),
-  termination: { type: 'string', enum: ['end', 'close-before-end', 'stream-error', 'missing-pipe', 'spawn-error', 'abort-drain-timeout', 'terminate-drain-timeout', 'exit-drain-timeout', 'provider-error-drain-timeout'] },
+  termination: { type: 'string', enum: OUTPUT_TERMINATIONS },
   decodeError: outputErrorSchema, streamError: outputErrorSchema, storageError: outputErrorSchema,
   artifact: { type: 'object', additionalProperties: false, required: true, properties: {
     raw: artifactSchema('raw'), decoded: artifactSchema('decoded'),
@@ -122,10 +127,64 @@ export function nativeToolDefinition({ toolsModule, background = false, execute 
   })
 }
 
+function streamDetail(name, stream, facts) {
+  const notes = []
+  const { raw, decoded } = facts?.artifact ?? {}
+  const error = issue => `${issue.code}: ${issue.message}`
+  if (facts?.encoding === 'raw') notes.push(`raw (${facts.rawBytes} bytes)`)
+  if (facts?.decodeError) {
+    const action = facts.errors === 'strict' ? 'strict decoding failed' : 'invalid bytes replaced'
+    notes.push(`${facts.encoding} ${action} (${error(facts.decodeError)})`)
+  }
+  if (facts?.storageError) notes.push(`storage failed (${error(facts.storageError)})`)
+  if (facts?.streamError) notes.push(`stream failed (${error(facts.streamError)})`)
+  if (facts?.aborted) notes.push('capture aborted')
+  if (facts?.termination && facts.termination !== 'end') notes.push(facts.termination)
+  // Core maps every lossy read to truncated, including raw and decode errors.
+  // Report additional tail loss only when decoded bytes were actually omitted.
+  if ((stream.truncated || facts?.lossy) && (!notes.length || facts?.decodedUtf8Bytes > Buffer.byteLength(stream.text))) notes.push('truncated')
+  if (!notes.length && (facts?.complete === false || facts?.reliableText === false)) notes.push('incomplete output')
+  if (decoded?.capReached) notes.push('decoded file limit reached')
+  if (raw?.capReached) notes.push('raw file limit reached')
+  if (!notes.length) return
+
+  const fullText = stream.spillPath ?? (decoded?.complete ? decoded.path : undefined)
+  if (fullText) notes.push(`full output: ${fullText}`)
+  else if (decoded?.path) notes.push(`partial text: ${decoded.path}`)
+  if (raw?.path) notes.push(`${raw.complete ? 'full' : 'partial'} raw: ${raw.path}`)
+  if (!fullText && !(raw?.complete && raw.path)) notes.push('full output unavailable')
+  return `${name}: ${notes.join('; ')}`
+}
+
+// Both foreground rendering and job_output use the producer's actual outcome.
+// Keep the full structured facts on the SDK value, independent of this summary.
+function nativeDetail(value) {
+  const parts = [value.status === 'running' ? 'running' : `exit code: ${value.exitCode ?? 'unknown'}`]
+  if (value.status === 'killed') parts.push('killed')
+  if (value.signal) parts.push(`signal: ${value.signal}`)
+  if (value.timedOut) parts.push(`timed out after ${value.timeoutMs}ms`)
+  if (value.aborted) parts.push('aborted')
+  const facts = value.outputFacts
+  const diagnostics = []
+  if (facts?.projectionError !== undefined) diagnostics.push(`output facts unavailable: ${facts.projectionError}`)
+  else if (!facts || facts.unavailable) diagnostics.push('output facts unavailable')
+  for (const name of ['stdout', 'stderr']) {
+    const note = streamDetail(name, value[name], facts?.[name])
+    if (note) diagnostics.push(note)
+  }
+  if (diagnostics.length) parts.push(...diagnostics, 'do not blindly retry the command')
+  return parts.join('; ').replace(/[\r\n]+/g, ' ')
+}
+
 export function renderNativeResult(value) {
-  if (value.kind !== 'foreground') return `Native command ${value.kind === 'promoted' ? 'continues after the wait deadline' : 'admitted to managed Jobs'}; job id: ${value.jobId}. Collect with job_output, stop with job_kill.\n${value.output ?? ''}\n[requested encoding: ${JSON.stringify(value.encoding)}; final producer/output facts arrive in job output]`
-  const text = value.stdout.text + (value.stderr.text ? `\n[stderr]\n${value.stderr.text}` : '')
-  return `${text}\n[exit code: ${value.exitCode ?? 'unknown'}; status: ${value.status}; signal: ${value.signal ?? 'none'}; timedOut: ${value.timedOut}; aborted: ${value.aborted}]\n[native output facts: ${JSON.stringify(value.outputFacts)}]\nOutput decoding/storage problems do not mean the command did not execute; inspect producer exit facts before considering any retry.`
+  if (value.kind !== 'foreground') {
+    const state = value.kind === 'promoted' ? `continues after ${value.timeoutMs}ms wait` : 'admitted to managed Jobs'
+    const header = `Native command ${state}; job id: ${value.jobId}. Collect with job_output, stop with job_kill.`
+    return value.output ? `${header}\n${value.output}` : header
+  }
+  let body = value.stdout.text
+  if (value.stderr.text) body += `${body && !body.endsWith('\n') ? '\n' : ''}[stderr]\n${value.stderr.text}`
+  return `${body}${body && !body.endsWith('\n') ? '\n' : ''}[${nativeDetail(value)}]`
 }
 
 /** One per-agent module. Host packages and the shared path translator are injected. */
@@ -141,30 +200,22 @@ export function createNativeToolModule(deps) {
       // follows the job registry's presence alone; the user-level kill switch
       // is experimentalNative (the official tool-bash keeps its own live
       // enableRunInBackground/promoteOnTimeout on its row).
-      const definition = ({ jobs, slot }) => {
+      const definition = (background) => {
         // In eager-slot mode the schema was fixed at agent/created; the real
         // module must keep the exact same background surface instead of
         // re-deriving it from a jobs service that may have arrived later.
-        const background = slot ? slot.background : jobs !== undefined
-        const promote = background
-        const startJob = (request, exec) => {
+        const startJob = (jobs, request, exec) => {
           let proc
-          let finalFacts = ''
-          const sources = processSources(() => proc)
-          sources.push({ channel: 'stderr', read(fromByte) {
-            const bytes = Buffer.from(finalFacts, 'utf8')
-            return { text: bytes.subarray(fromByte).toString('utf8'), nextOffset: bytes.length, lossy: false }
-          } })
           const id = jobs.start({ kind: 'gitbash-native', label: request.description,
-            ...(exec.agent ? { owner: exec.agent.id } : {}), output: sources,
+            ...(exec.agent ? { owner: exec.agent.id } : {}), output: processSources(() => proc),
             run: () => processJob(async signal => {
               proc = await executor.execute(request, exec, { signal, onExpiry: 'none' })
               return proc
             }, async started => {
               // done has already sealed decoding and released this operation's scope.
               const result = await started.result()
-              finalFacts = `\n[native producer: exitCode=${result.exitCode}, signal=${result.signal}, status=${result.status}, aborted=${result.aborted}]\n[native output facts: ${JSON.stringify(result.outputFacts)}]\nOutput failure is not command non-execution; do not blindly retry.\n`
-              return { status: result.status === 'killed' ? 'killed' : 'completed', detail: `exit code: ${result.exitCode ?? 'unknown'}; output facts retained in job output` }
+              // job_output includes terminal detail even after consuming the ring.
+              return { status: result.status === 'killed' ? 'killed' : 'completed', detail: nativeDetail(result) }
             }),
           })
           return { id, process: () => proc }
@@ -174,14 +225,18 @@ export function createNativeToolModule(deps) {
           const request = await executor.prepare(args, exec)
           exec.signal?.throwIfAborted()
           if (request.run_in_background && !background) throw new Error('run_in_background is unavailable or disabled; this request was not executed')
+          // Resolve exactly once at admission, not at registration. Keep this
+          // instance for every subsequent wait/read/kill, even across reloads.
+          const jobs = background ? ctx.get('jobs') : undefined
+          if (background && !jobs) throw new Error('background jobs unavailable: Jobs service missing; this request was not executed')
           if (request.run_in_background) {
-            const attached = startJob(request, exec)
+            const attached = startJob(jobs, request, exec)
             return { kind: 'background', jobId: attached.id, cwd: request.cwd, encoding: request.output }
           }
-          if (promote) {
+          if (background) {
             // No retry/fallback around admission: a host throwing after starting a
             // producer must not cause a second execution of a side-effecting call.
-            const attached = startJob(request, exec)
+            const attached = startJob(jobs, request, exec)
             const owner = exec.agent?.id
             let view
             try { view = await jobs.wait(attached.id, executor.waitBudget(request), owner, exec.signal) }
@@ -218,25 +273,18 @@ export function createNativeToolModule(deps) {
         // agent/created. Never register a second definition; install the real
         // executor behind the same name/schema/description so the model-facing
         // tool face does not change between steps.
-        const install = jobs => {
-          if (slot.installed || slot.disposed) return
-          slot.install(definition({ jobs, slot }))
-        }
-        let currentJobs
-        try { currentJobs = ctx.get?.('jobs') } catch { currentJobs = undefined }
-        if (currentJobs !== undefined) install(currentJobs)
-        ctx.inject(['jobs'], jobCtx => {
-          currentJobs = jobCtx.jobs
-          install(currentJobs)
-        })
+        slot.install(definition(slot.background))
         return
       }
       let currentJobs
-      const refresh = registerExperimentalTool(ctx, () => definition({ jobs: currentJobs }), deps.experimentalEnabled, { scope: deps.scope, log: deps.log, warn: deps.warn })
+      const refresh = registerExperimentalTool(ctx, () => definition(currentJobs !== undefined), deps.experimentalEnabled, {
+        scope: deps.scope, log: deps.log, warn: deps.warn, onRegistrationChange: deps.onRegistrationChange, mountSignal: deps.mountSignal,
+      })
       ctx.inject(['jobs'], jobCtx => {
-        currentJobs = jobCtx.jobs
+        const binding = currentJobs = jobCtx.jobs
         refresh()
         jobCtx.effect(() => () => {
+          if (currentJobs !== binding) return
           currentJobs = undefined
           if (ctx.fiber?.state === 2) refresh()
         })

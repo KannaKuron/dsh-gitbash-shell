@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
+import fs from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { createArtifactStore, storageSettings } from '../src/native-storage.js';
 import { createNativeOutputAdapter } from '../src/native-output.js';
 
 // Contract fixture only. The preview suite separately injects the installed Core
@@ -234,4 +238,181 @@ test('capability/options/policy checks run before provider spawn', () => {
     assert.throws(() => createNativeOutputAdapter(p, { OutputCollector: MemoryCollector, ...options }));
   }
   assert.equal(calls, 0);
+});
+
+function ownedStore(t, settings = {}) {
+  const parent = fs.realpathSync(tmpdir());
+  const root = fs.mkdtempSync(path.join(parent, 'gb-owned-test-'));
+  const original = fs.lstatSync(root, { bigint: true });
+  const outside = path.join(root, 'dsh-gitbash-native-foreign');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'unowned'), 'keep');
+  t.after(() => {
+    assert.equal(fs.realpathSync(root), root);
+    assert.equal(path.dirname(root), parent);
+    assert.match(path.basename(root), /^gb-owned-test-[a-zA-Z0-9]{6}$/);
+    assert.equal(fs.lstatSync(root, { bigint: true }).ino, original.ino);
+    assert.equal(fs.readFileSync(path.join(outside, 'unowned'), 'utf8'), 'keep');
+    for (const file of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+      assert.ok(!file.isSymbolicLink() && fs.realpathSync(path.join(file.parentPath, file.name)).startsWith(root + path.sep));
+    }
+    fs.rmSync(root, { recursive: true });
+    assert.equal(fs.existsSync(root), false);
+  });
+  let time = 0;
+  const store = createArtifactStore(() => settings, {
+    now: () => time, create: () => fs.mkdtempSync(path.join(root, 'ours-')),
+  });
+  return { store, root, tick: () => { time += 3600_000; },
+    run: (opts, spec) => harness({ artifactStore: store, artifactPolicyValidated: true, ...opts }, spec) };
+}
+
+test('storage: small clean text stays in memory; live save-all, raw and strict EOF retain exact bytes', async t => {
+  const settings = {};
+  const f = ownedStore(t, settings);
+  const small = f.run(); small.real.stdout.write('中文'); await small.finish();
+  assert.equal(small.handle.collected.stdout.readFrom(0).text, '中文');
+  assert.deepEqual(small.handle.outputFacts().stdout.artifact, {});
+  assert.deepEqual(fs.readdirSync(f.root), ['dsh-gitbash-native-foreign']);
+  for (const [options, bytes] of [[{ errors: 'strict' }, Buffer.from([65, 0xe4])],
+    [{ stdoutEncoding: 'raw' }, Buffer.from([0, 255])], [{}, Buffer.from('中文')]]) {
+    settings.saveAll = !Object.keys(options).length;
+    const h = f.run(options); h.real.stdout.write(bytes);
+    assert.equal(await h.finish(), h.outcome);
+    const facts = h.handle.outputFacts().stdout;
+    assert.deepEqual(fs.readFileSync(facts.artifact.raw.path), bytes);
+    if (options.errors) { assert.ok(facts.decodeError); assert.equal(facts.artifact.decoded.complete, false); }
+    if (settings.saveAll) assert.deepEqual(fs.readFileSync(facts.artifact.decoded.path), bytes);
+  }
+  assert.equal(f.store.preview().protected, 3);
+  assert.ok(!JSON.stringify(f.store.preview()).includes(f.root));
+});
+
+test('storage: concurrent reservation, live quota decrease, zero space and late replay are independent', async t => {
+  const settings = { quotaMiB: 1, retentionHours: 2 };
+  const f = ownedStore(t, settings);
+  const first = f.run(); const second = f.run({ stdoutEncoding: 'raw' });
+  assert.equal(f.store.preview().active, 2);
+  assert.equal(f.store.preview().reservedBytes, 1048576);
+  assert.equal(second.handle.outputFacts().budget.maxArtifactBytes, 0);
+  second.real.stdout.write('RAW'); await second.finish();
+  const raw = second.handle.outputFacts().stdout.artifact.raw;
+  assert.ok(raw.capReached && !raw.path && !raw.complete);
+  assert.equal(f.store.preview().limited, 1);
+  const data = Buffer.from('中😀a'.repeat(30000));
+  first.real.stdout.write(data);
+  settings.quotaMiB = 0; f.tick(); f.tick();
+  assert.equal(f.store.preview().expired, 0);
+  assert.equal(f.store.preview().reclaimableBytes, 0);
+  assert.equal(await first.finish(), first.outcome);
+  const snapshot = f.store.preview();
+  assert.equal(snapshot.storedBytes, data.byteLength * 2);
+  assert.equal(snapshot.reservedBytes, 0); assert.equal(snapshot.active, 0);
+  assert.equal(snapshot.quotaBytes, 0);
+  f.tick(); assert.equal(f.store.preview().expired, 0);
+  settings.retentionHours = 1;
+  assert.equal(f.store.preview().expired, 1);
+  assert.equal(f.store.preview().reclaimableBytes, 0);
+  const late = first.handle.collected.stdout.readFrom(0);
+  assert.ok(late.lossy && !late.text.includes('\ufffd'));
+  assert.deepEqual(fs.readFileSync(late.spillPath), data);
+  assert.deepEqual(fs.readFileSync(first.handle.outputFacts().stdout.artifact.raw.path), data);
+  settings.quotaMiB = 1;
+  const third = f.run({ stdoutEncoding: 'raw' });
+  third.real.stdout.write(Buffer.alloc(1024 * 1024)); await third.finish();
+  assert.equal(f.store.preview().storedBytes, 1048576);
+  assert.equal(f.store.preview().limited, 2);
+  assert.equal(f.store.preview().protected, 2);
+});
+
+test('storage: cancellation and premature close flush partial buffers; provider still owns settlement', async t => {
+  const f = ownedStore(t);
+  for (const stop of ['abort', 'close', 'reject']) {
+    const controller = new AbortController();
+    const h = f.run({ signal: controller.signal });
+    h.real.stdout.write('partial');
+    if (stop === 'abort') controller.abort();
+    else h.real.stdout.destroy();
+    h.real.stderr.end();
+    await h.handle.outputSettled;
+    assert.equal(f.store.preview().active, 1);
+    if (stop === 'reject') {
+      h.reject(Error('provider failed'));
+      await assert.rejects(h.handle.done, /provider failed/);
+    } else { h.resolve(); assert.equal(await h.handle.done, h.outcome); }
+    assert.equal(f.store.preview().active, 0);
+    const facts = h.handle.outputFacts().stdout;
+    assert.equal(facts.artifact.raw.complete, false);
+    assert.equal(fs.readFileSync(facts.artifact.raw.path, 'utf8'), 'partial');
+    assert.equal(h.handle.collected.stdout.readFrom(0).spillPath, undefined);
+  }
+});
+
+test('storage: refused validation, failed spawn and failed directory creation leave no active reservations', async () => {
+  const store = createArtifactStore(() => ({ saveAll: true }), { create() { throw Error('storage offline'); } });
+  assert.throws(() => harness({ artifactStore: store }), /policy validation/);
+  const adapter = createNativeOutputAdapter({ spawn() { throw Error('spawn refused'); } }, {
+    OutputCollector: MemoryCollector, artifactStore: store, artifactPolicyValidated: true,
+  });
+  assert.throws(() => adapter.spawn({ stdio: { stdout: { maxBytes: 128 } } }), /spawn refused/);
+  const h = harness({ artifactStore: store, artifactPolicyValidated: true });
+  h.real.stdout.write('one'); assert.equal(await h.finish(), h.outcome);
+  assert.match(h.handle.outputFacts().stdout.storageError.message, /storage offline/);
+  assert.equal(h.provider.calls.length, 1);
+  assert.equal(store.preview().reservedBytes, 0); assert.equal(store.preview().active, 0);
+  assert.equal(storageSettings().quotaBytes, 256 * 1048576);
+  assert.deepEqual(storageSettings({ quotaMiB: -1, retentionHours: Infinity, saveAll: 'true' }),
+    { quotaBytes: 0, retentionHours: 24, saveAll: false });
+});
+
+test('P1-01 storage keeps an early EOF until the other stream seals', async () => {
+  for (const short of ['stdout', 'stderr']) {
+    const store = createArtifactStore(() => ({}));
+    const h = harness({ artifactStore: store, artifactPolicyValidated: true });
+    const ended = new Promise(resolve => h.real[short].once('end', resolve));
+    h.real[short].end('receipt-123\n'); await ended;
+    assert.equal(store.preview().protected, 0);
+    h.real[short === 'stdout' ? 'stderr' : 'stdout'].end(Buffer.alloc(70000, 97));
+    await h.handle.outputSettled;
+    const snapshot = h.handle.collected[short].readFrom(12);
+    assert.equal(snapshot.text, '');
+    assert.equal(fs.readFileSync(snapshot.spillPath, 'utf8'), 'receipt-123\n');
+    assert.equal(store.preview().active, 1);
+    h.resolve(); await h.handle.done;
+    assert.equal(store.preview().storedBytes, 2 * 70012);
+    assert.equal(store.preview().active, 0);
+  }
+});
+
+test('storage: a failed pipe attachment preserves the running provider and releases its lease exactly once', async () => {
+  for (const failure of ['access', 'subscribe']) {
+    const store = createArtifactStore(() => ({}));
+    const pending = Promise.withResolvers();
+    const pipe = new PassThrough();
+    let calls = 0;
+    const provider = { spawn() {
+      calls++;
+      return { done: pending.promise, stderr: pipe, get stdout() {
+        if (failure === 'access') throw Error('access failed');
+        const stream = new PassThrough();
+        stream.once = () => { throw Error('subscribe failed'); };
+        return stream;
+      } };
+    } };
+    const adapter = createNativeOutputAdapter(provider, { OutputCollector: MemoryCollector,
+      artifactStore: store, artifactPolicyValidated: true });
+    const handle = adapter.spawn({ stdio: { stdout: { maxBytes: 32 }, stderr: { maxBytes: 32 } } });
+    pipe.end('preserved');
+    await handle.outputSettled;
+    assert.equal(store.preview().active, 1);
+    assert.equal(handle.outputFacts().stdout.streamError.message, `${failure} failed`);
+    assert.equal(handle.outputFacts().stdout.complete, false);
+    assert.equal(handle.collected.stderr.readFrom(0).text, 'preserved');
+    const outcome = { exitCode: 7 };
+    pending.resolve(outcome);
+    assert.equal(await handle.done, outcome);
+    assert.equal(calls, 1);
+    assert.equal(store.preview().active, 0);
+    assert.equal(store.preview().reservedBytes, 0);
+  }
 });

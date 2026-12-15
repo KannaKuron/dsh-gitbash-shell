@@ -206,7 +206,9 @@ export function createNativeExecutor(ctx, deps) {
         const outputConfig = { ...outputOptions, ...request.output, artifactPolicyValidated: true }
         // Capability/encoding validation is pure and precedes directory creation.
         createNativeOutputAdapter(provider, { ...outputConfig, artifactDirectory: undefined })
-        if (outputConfig.artifactDirectory === undefined) {
+        // The shared store reserves at the checked spawn seam and creates a
+        // directory only on first spill. Retain explicit owners for embedders.
+        if (outputConfig.artifactDirectory === undefined && outputConfig.artifactStore === undefined) {
           if (typeof deps.createArtifactDirectory !== 'function') throw new Error('gitbash_native: no trusted artifact directory owner is configured')
           requireEnabled()
           requireNativePolicy(ctx, exec, sandboxModule)
