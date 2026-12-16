@@ -15,6 +15,7 @@ import * as localBashModule from '@deepseek-ai/dsh-bash-local'
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local'
 import { OutputCollector } from '@deepseek-ai/dsh-subprocess-local/output'
 import { LocalJobRegistry } from '@deepseek-ai/dsh-jobs-local'
+import * as jobTools from '@deepseek-ai/dsh-tool-jobs'
 import { SystemPrompt } from './host-runtime.mjs'
 import { listedTools } from '../src/tool-face.js'
 import * as shellEnv from '@deepseek-ai/dsh-shell-env'
@@ -68,8 +69,12 @@ async function fixture(t, { jobs = false, controller = true, artifactFactory, ar
   agent.ctx = agentScope.ctx
   disposers.push(() => agentScope.dispose())
   if (jobs) {
-    await mount(LocalJobRegistry, { pumpPollMs: 5 })
-    if (controller) await mount({ inject: ['jobs'], apply(ctx) { ctx.jobs.attachController('native-preview-controller') } })
+    await mount(LocalJobRegistry, { pumpPollMs: 5, ...jobs })
+    if (controller === 'tools') {
+      Object.assign(agent, { status: 'running', inbox: { nextStep: [], remove() {}, insert() {} }, inject() {} })
+      agent.session.append = () => {}
+      await mount(jobTools, { completionDelivery: 'quiet' })
+    } else if (controller) await mount({ inject: ['jobs'], apply(ctx) { ctx.jobs.attachController('native-preview-controller') } })
   }
   const deps = { toolsModule, sandboxModule, localBashModule, experimentalEnabled: () => experimental,
     createScope(parent) { const scope = createScope(parent); scopes.push(scope); return scope },
@@ -208,6 +213,89 @@ for (const scenario of ['default', 'save-all', 'reverse-promoted', 'zero-quota',
     assert.equal(store.preview().storedBytes, 2 * 294924)
   })
 }
+
+for (const [scenario, retainBytes] of [
+  ['early'], ['reverse'], ['save-all'], ['late'], ['promotion'],
+  ['fits', 49164], ['overflow', 49160], ['fast-exit', 16384], ['small-early', 16384],
+  ['closed-before-promotion', 49160], ['zero', 49160], ['partial-write', 49160],
+]) test(`job_output keeps both receipts after cursor advancement: ${scenario}`, { timeout: 20000 }, async t => {
+  const store = countedStore({ saveAll: scenario === 'save-all', ...(scenario === 'zero' && { quotaMiB: 0 }) })
+  const f = await fixture(t, { jobs: { retainBytes }, controller: 'tools', artifactStore: store })
+  if (scenario === 'partial-write') {
+    const write = fs.writeSync
+    t.mock.method(fs, 'writeSync', (fd, bytes, offset, length, ...rest) => {
+      if (Buffer.isBuffer(bytes) && bytes.toString('utf8', 0, 12) === 'receipt-123\n') {
+        if (offset) throw Object.assign(Error('short write'), { code: 'ENOSPC' })
+        return write(fd, bytes, offset, 4, ...rest)
+      }
+      return write(fd, bytes, offset, length, ...rest)
+    })
+  }
+  const promotion = scenario.endsWith('promotion')
+  const fast = scenario === 'fast-exit'
+  const [short, long] = scenario === 'reverse' ? ['stderr', 'stdout'] : ['stdout', 'stderr']
+  const count = retainBytes ? 1 : 6
+  const gate = path.join(DIR, randomUUID())
+  const code = `const fs=require('node:fs'), gate=${JSON.stringify(gate)};
+    process.${short}.end('receipt-123\\n');
+    const watchdog=setTimeout(()=>process.exit(91),12000);
+    let n=0; const timer=setInterval(()=>{
+      if(!${fast} && !fs.existsSync(gate+n)) return;
+      if(n<${count}) process.${long}.write(Buffer.alloc(49152,65+n));
+      else {clearInterval(timer); clearTimeout(watchdog)}
+      if(++n===${count}) process.${long}.end();
+    },5)`
+  const started = f.run(request(code, promotion ? { timeoutMs: 2800 } : { run_in_background: true }))
+  const owner = f.agent.id
+  await waitFor(() => f.jobs.list(owner).length, 'job registration')
+  const { id } = f.jobs.list(owner)[0]
+  const output = async () => {
+    const result = await executeTool(f.root.get('tools'), { agent: f.agent, name: 'job_output',
+      callId: randomUUID(), arguments: { job_id: id }, signal: new AbortController().signal })
+    assert.equal(result.isError, false, result.content[0].text)
+    return result.content[0].text
+  }
+  if (!fast) {
+    for (let n = 0; n <= count; n++) {
+      await waitFor(() => f.jobs.get(id, owner).output.total === 12 + n * 49152, `pull ${n}`)
+      if (n < count) fs.writeFileSync(gate + n, '', { flag: 'wx' })
+    }
+    if (scenario !== 'fits') assert.ok(f.jobs.get(id, owner).output.earliest >= 12)
+    if (['early', 'reverse', 'save-all', 'small-early'].includes(scenario)) assert.match(await output(), /status: running/)
+  }
+  const admission = await started
+  assert.equal(admission.value?.kind, promotion ? 'promoted' : 'background', admission.content[0].text.slice(-200))
+  assert.equal(admission.value.jobId, id)
+  if (promotion) assert.doesNotMatch(admission.value.output, /receipt-123/)
+  if (!fast) fs.writeFileSync(gate + count, '', { flag: 'wx' })
+  const view = await f.jobs.wait(id, 5000, owner)
+  assert.equal(view.status, 'completed')
+  assert.equal(view.output.total, 12 + 49152 * count)
+  assert.equal(f.spawned.length, 1)
+  assert.equal(store.settlements, 1)
+  assert.equal(store.preview().active, 0)
+  const replies = [await output(), await output()]
+  if (scenario === 'fits') assert.match(replies[0], /receipt-123/)
+  const expected = { [short]: Buffer.from('receipt-123\n'), [long]: Buffer.concat(Array.from({ length: count }, (_, i) => Buffer.alloc(49152, 65 + i))) }
+  for (const reply of replies) {
+    assert.match(reply, /status: completed, exit code: 0/)
+    assert.ok(reply.includes(view.detail))
+    for (const [name, bytes] of Object.entries(expected)) {
+      const detail = view.detail.split(name + ': ')[1]?.split(/; (?:stdout|stderr): /)[0] ?? ''
+      if (scenario === 'zero' || (scenario === 'partial-write' && name === short)) {
+        assert.match(detail, /(?:limit reached|ENOSPC).*full output unavailable/)
+        assert.doesNotMatch(detail, /full (output|raw): /)
+        continue
+      }
+      for (const kind of ['output', 'raw']) {
+        const file = detail.split('full ' + kind + ': ')[1]?.split('; ')[0]
+        assert.ok(file && reply.includes(file), `${name} full ${kind} missing from ${view.detail}`)
+        assert.deepEqual(fs.readFileSync(file), bytes)
+      }
+    }
+    if (retainBytes && !['zero', 'partial-write'].includes(scenario)) assert.doesNotMatch(reply, /blindly retry/)
+  }
+})
 
 for (const fault of ['access', 'subscribe']) test(`P1-02 ToolRuntime preserves ${fault} failure, peer text and exit 7`, async t => {
   const store = countedStore({})
@@ -555,7 +643,9 @@ test('installed Core native: Jobs background, consuming reads and final encoding
   assert.match(text, /READY/)
   assert.match(text, /LATE/)
   assert.doesNotMatch(text, /native output facts|native producer|do not blindly retry/)
-  assert.equal(view.detail, 'exit code: 0')
+  const { decoded, raw } = f.spawned[0].handle.outputFacts().stdout.artifact
+  assert.equal(view.detail, `exit code: 0; stdout: full output: ${decoded.path}; full raw: ${raw.path}`)
+  for (const file of [decoded, raw]) assert.equal(fs.readFileSync(file.path, 'utf8'), text)
   assert.equal(second.job.detail, view.detail)
   assert.equal(f.jobs.read(id, f.agent.id).chunks.length, 0)
   assert.throws(() => f.jobs.read(id, 'another-owner'), /another session/)

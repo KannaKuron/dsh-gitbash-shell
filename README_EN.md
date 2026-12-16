@@ -184,7 +184,11 @@ Both companions join the Windows own-bash agent scope without replacing official
 |---|---|---|
 | `nativeQuotaMiB` | 256 | Disk allowance shared by agents during this activation, integer 0–4096. Zero disables new files. Existing writers keep their reservations when the limit falls. |
 | `nativeRetentionHours` | 24 | Advisory expiry after 1–8760 hours. Reclaimable bytes remain zero while reader lifetimes are unknown. |
-| `nativeSaveAll` | false | Clean short text stays in memory by default. Enable this to request files for short text too. Raw streams, overflow and decoding errors can require files regardless. |
+| `nativeSaveAll` | false | Clean short foreground output stays in memory by default. Enable this to save it too. Raw streams, overflow and decoding errors can require files regardless. |
+
+Background and timeout-promoted `gitbash_native` jobs try to save both streams within the existing quota, even for short receipts.
+Jobs shares one buffer across streams and does not expose its capacity. A final read can evict a receipt, so even a small job can use disk space.
+Each terminal `job_output` reports the available text and raw files by stream. Check for partial files or missing output before repeating a command with side effects.
 
 Incomplete files are reported separately from the producer's exit status. Never retry a command just because storage failed. Unloading or restarting resets the counters and leaves completed files in place. The plugin never scans previous directories or purges files automatically.
 
@@ -236,6 +240,7 @@ output encodings.
   UTF-8 and GBK, and an already-corrupted string cannot recover the original bytes.
 - **run_code** preserves data like `/c/orders` or `/tmp/cache` by default. Only Legacy attempts literal conversion. Tagged or interpolated templates may remain unchanged. Smart is unavailable because lexical analysis cannot prove filesystem intent. Declared local fields such as `read.file_path` still translate.
 - **Native results** show output and exit status on success. Stream errors include reasons and available artifact paths. PTC keeps structured `outputFacts`. Background job details remain available via `job_output` after consuming the output.
+- **Preset changes** preserve the existing tools when the host first records an unchanged preset. A restricted preset such as Chat withdraws the plugin tools immediately. Switching back exposes eligible tools on the first step and calls wait for their new implementations.
 - **Security**: Experimental native execution refuses restricted calls before execution while experimentalNative is ON; this is not restored confinement. A file-tool policy denial never authorizes a shell/native retry.
 
 ## Config

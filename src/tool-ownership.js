@@ -7,6 +7,12 @@ export async function prepareToolOwnership(ctx) {
   if (typeof host?.scopeChainOf === 'function') scopeModule = host
 }
 
+// The opaque parent identifies the actual mounted revision, even when two
+// revisions share a preset id. A missing identity cannot prove a no-op.
+export function presetScope(agent) {
+  return scopeModule?.scopeParentOf?.(agent)
+}
+
 /** Inspect each owner's own view: a child's mask must not erase ownership.
  *
  * dsh 0.2.3-alpha.3 removed `schemas()`/`definitions()`; `getAll(scope)` is the

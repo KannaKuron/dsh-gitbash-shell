@@ -127,7 +127,7 @@ export function nativeToolDefinition({ toolsModule, background = false, execute 
   })
 }
 
-function streamDetail(name, stream, facts) {
+function streamDetail(name, stream, facts, includeFiles) {
   const notes = []
   const { raw, decoded } = facts?.artifact ?? {}
   const error = issue => `${issue.code}: ${issue.message}`
@@ -146,33 +146,37 @@ function streamDetail(name, stream, facts) {
   if (!notes.length && (facts?.complete === false || facts?.reliableText === false)) notes.push('incomplete output')
   if (decoded?.capReached) notes.push('decoded file limit reached')
   if (raw?.capReached) notes.push('raw file limit reached')
-  if (!notes.length) return
-
-  const fullText = stream.spillPath ?? (decoded?.complete ? decoded.path : undefined)
+  const warning = notes.length > 0
+  if (!warning && !includeFiles) return
+  const fullText = decoded && !decoded.complete ? undefined : stream.spillPath ?? decoded?.path
   if (fullText) notes.push(`full output: ${fullText}`)
   else if (decoded?.path) notes.push(`partial text: ${decoded.path}`)
   if (raw?.path) notes.push(`${raw.complete ? 'full' : 'partial'} raw: ${raw.path}`)
+  if (!notes.length) return
   if (!fullText && !(raw?.complete && raw.path)) notes.push('full output unavailable')
-  return `${name}: ${notes.join('; ')}`
+  return { text: `${name}: ${notes.join('; ')}`, warning }
 }
 
 // Both foreground rendering and job_output use the producer's actual outcome.
 // Keep the full structured facts on the SDK value, independent of this summary.
-function nativeDetail(value) {
+function nativeDetail(value, includeFiles = false) {
   const parts = [value.status === 'running' ? 'running' : `exit code: ${value.exitCode ?? 'unknown'}`]
   if (value.status === 'killed') parts.push('killed')
   if (value.signal) parts.push(`signal: ${value.signal}`)
   if (value.timedOut) parts.push(`timed out after ${value.timeoutMs}ms`)
   if (value.aborted) parts.push('aborted')
   const facts = value.outputFacts
-  const diagnostics = []
+  const diagnostics = [], saved = []
   if (facts?.projectionError !== undefined) diagnostics.push(`output facts unavailable: ${facts.projectionError}`)
   else if (!facts || facts.unavailable) diagnostics.push('output facts unavailable')
   for (const name of ['stdout', 'stderr']) {
-    const note = streamDetail(name, value[name], facts?.[name])
-    if (note) diagnostics.push(note)
+    const note = streamDetail(name, value[name], facts?.[name], includeFiles)
+    if (!note) continue
+    if (note.warning) diagnostics.push(note.text)
+    else saved.push(note.text)
   }
-  if (diagnostics.length) parts.push(...diagnostics, 'do not blindly retry the command')
+  parts.push(...diagnostics, ...saved)
+  if (diagnostics.length) parts.push('do not blindly retry the command')
   return parts.join('; ').replace(/[\r\n]+/g, ' ')
 }
 
@@ -206,19 +210,20 @@ export function createNativeToolModule(deps) {
         // re-deriving it from a jobs service that may have arrived later.
         const startJob = (jobs, request, exec) => {
           let proc
+          const delivery = { background: request.run_in_background === true }
           const id = jobs.start({ kind: 'gitbash-native', label: request.description,
             ...(exec.agent ? { owner: exec.agent.id } : {}), output: processSources(() => proc),
             run: () => processJob(async signal => {
-              proc = await executor.execute(request, exec, { signal, onExpiry: 'none' })
+              proc = await executor.execute(request, exec, { signal, onExpiry: 'none', delivery })
               return proc
             }, async started => {
               // done has already sealed decoding and released this operation's scope.
               const result = await started.result()
               // job_output includes terminal detail even after consuming the ring.
-              return { status: result.status === 'killed' ? 'killed' : 'completed', detail: nativeDetail(result) }
+              return { status: result.status === 'killed' ? 'killed' : 'completed', detail: nativeDetail(result, delivery.background) }
             }),
           })
-          return { id, process: () => proc }
+          return { id, process: () => proc, delivery }
         }
         const execute = async (args, exec) => {
           // prepare resolves policy BEFORE ensure/path/env/artifact work.
@@ -251,6 +256,7 @@ export function createNativeToolModule(deps) {
                 await jobs.wait(attached.id, 10000, owner)
                 throw new Error(`native preparation timed out; job ${attached.id} was cancelled, inspect job_output before retrying`)
               }
+              attached.delivery.background = true
               const read = jobs.read(attached.id, owner)
               // A ring eviction can report gapBefore even when its pull source
               // was lossless. This consuming read must preserve both loss facts.
@@ -278,6 +284,7 @@ export function createNativeToolModule(deps) {
       }
       let currentJobs
       const refresh = registerExperimentalTool(ctx, () => definition(currentJobs !== undefined), deps.experimentalEnabled, {
+        registrationSlot: deps.registrationSlot,
         scope: deps.scope, log: deps.log, warn: deps.warn, onRegistrationChange: deps.onRegistrationChange, mountSignal: deps.mountSignal,
       })
       ctx.inject(['jobs'], jobCtx => {

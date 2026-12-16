@@ -321,7 +321,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
     ? sandboxModule.sandboxPermissionsDescription
     : (subject) => `The narrowest wider sandbox mode for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
 
-  return {
+  const module = {
     // workingDirectory is NOT a service on every host this plugin claims
     // compatibility with (0.2.0-rc.2 has none — issue #27). A missing hard
     // inject leaves the whole module fiber permanently INACTIVE: apply() never
@@ -333,13 +333,50 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
       let ownBash
       const onRegistered = typeof config?.onRegistered === 'function' ? config.onRegistered : undefined
       const register = (definition) => {
-        const unregister = registerForMount(ctx.tools, definition, config.mountSignal, warn)
-        ownBash = definition
+        const slot = config.slot
+        const unregister = slot?.waiting
+          ? slot.install(definition)
+          : registerForMount(ctx.tools, definition, config.mountSignal, warn)
+        ownBash = slot?.definition ?? definition
         onRegistered?.()
         return unregister
       }
       if (routing) ctx.systemPrompt.context?.({ name: 'gitbash-shell:step-routing', order: 127,
         text: context => stepRoutingHintFor(context, ctx.tools, routing, ownBash) })
+      const backgroundEnabled = config?.enableRunInBackground ?? true
+      const bashTool = module.buildBash(ctx, config)
+      if (config.slot) ctx.effect(() => () => config.slot.dispose())
+      try {
+        ctx.systemPrompt.section({
+          name: 'tool:bash',
+          order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'),
+          text: 'Check the [exit code: N] marker on every bash result; investigate failures before moving on.',
+        })
+      } catch (error) {
+        warn(`bash tool prompt section failed: ${error?.message ?? error}`)
+      }
+
+      // The background surface follows the registry (index.ts:536, verbatim).
+      if (!backgroundEnabled) {
+        register(bashTool(undefined))
+        return
+      }
+      let foregroundOnly = ctx.get('jobs') === undefined ? register(bashTool(undefined)) : undefined
+      ctx.inject(['jobs'], (jobCtx) => {
+        foregroundOnly?.()
+        foregroundOnly = undefined
+        const unregister = register(bashTool(jobCtx.jobs))
+        jobCtx.effect(() => () => {
+          unregister()
+          try {
+            // Cordis FiberState.ACTIVE is the numeric enum member 2.
+            if (ctx.fiber?.state === 2) foregroundOnly = register(bashTool(undefined))
+          } catch { /* the scope is going away */ }
+        })
+      })
+    },
+    buildBash(ctx, config) {
+      const routing = config.routing
       const backgroundEnabled = config?.enableRunInBackground ?? true
       const promoteOnTimeout = (config?.promoteOnTimeout ?? true) && backgroundEnabled
       // The capability fact rides the executor's constructor read of
@@ -382,19 +419,8 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         ctx, toolsModule, sandboxModule, llmModule, escalationModes, warn,
       })
 
-      // Cross-call guidance belongs in the prompt rather than one-call schema prose.
-      try {
-        ctx.systemPrompt.section({
-          name: 'tool:bash',
-          order: ctx.systemPrompt.getSectionOrder('TOOL_BASH'),
-          text: 'Check the [exit code: N] marker on every bash result; investigate failures before moving on.',
-        })
-      } catch (error) {
-        warn(`bash tool prompt section failed: ${error?.message ?? error}`)
-      }
-
       /** One registration of the `bash` tool (index.ts:262, shell → executor). */
-      const bashTool = (jobs) => {
+      return (jobs, execute) => {
         const background = jobs !== undefined
         const promote = background && promoteOnTimeout
 
@@ -685,7 +711,10 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             }],
             presentationMeta: (_args, value) => bashPresentationMeta(value, escalationModes),
           },
-          execute: executeBody,
+          execute: execute ?? (async (args, exec) => {
+            config.mountSignal?.throwIfAborted()
+            return executeBody(args, exec)
+          }),
           presentCall: presentBashCall,
           presentResult: presentBashResult,
         })
@@ -698,25 +727,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         } })
         return definition
       }
-
-      // The background surface follows the registry (index.ts:536), verbatim.
-      if (!backgroundEnabled) {
-        register(bashTool(undefined))
-        return
-      }
-      let foregroundOnly = ctx.get('jobs') === undefined ? register(bashTool(undefined)) : undefined
-      ctx.inject(['jobs'], (jobCtx) => {
-        foregroundOnly?.()
-        foregroundOnly = undefined
-        const unregister = register(bashTool(jobCtx.jobs))
-        jobCtx.effect(() => () => {
-          unregister()
-          try {
-            // Cordis FiberState.ACTIVE is the numeric enum member 2.
-            if (ctx.fiber?.state === 2) foregroundOnly = register(bashTool(undefined))
-          } catch { /* the scope is going away */ }
-        })
-      })
     },
   }
+  return module
 }

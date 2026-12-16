@@ -2,7 +2,7 @@ import { hasProgramEntry, listedToolNames } from './tool-face.js'
 import { mountProgramRouting } from './tool-routing.js'
 import { summarizeAgents } from './diagnostics.js'
 import { AgentMount } from './agent-mount.js'
-import { toolNameOccupied } from './tool-ownership.js'
+import { presetScope, toolNameOccupied } from './tool-ownership.js'
 /**
  * dsh-gitbash-shell/inline-tools — runtime shell-tool patching for the OFFICIAL
  * presets on Windows (v0.35.0; route B since v0.39.0).
@@ -288,6 +288,11 @@ export function mountInlineTools(ctx, deps) {
   }
   /** Resolved once per process: { executor, executorScope, module }. */
   let bashOnce
+  let prepared
+  const routingFor = (agent, state) => ({
+    scope: agent,
+    options: (caller = agent) => ({ pwshVisible: state.toolFace.pwshVisible, ...deps.routingOptions?.(caller) }),
+  })
   // Cordis scopes without an explicit tools injection reject property access.
   // Keep this lookup on the agent, never on the plugin's global context.
   const agentTools = agent => agent.ctx?.get?.('tools') ?? agent.ctx?.tools
@@ -357,12 +362,16 @@ export function mountInlineTools(ctx, deps) {
         const module = createBashToolModule({ executor: mounted.executor, log, warn, ...hostModules })
         const extraModules = []
         if (typeof deps.translatePath === 'function') {
-          const { createPathToolModule, PATH_TOOL_NAME } = await untilDisposed(import('./path-tool.js'), controller.signal)
-          extraModules.push({ name: PATH_TOOL_NAME, create: (scope, onRegistrationChange, mountSignal) => createPathToolModule({
-            onRegistrationChange, mountSignal,
+          const { createPathToolModule, buildPathToolDefinition, PATH_TOOL_NAME } = await untilDisposed(import('./path-tool.js'), controller.signal)
+          const pathOptions = scope => ({
             toolsModule: hostModules.toolsModule, translate: deps.translatePath, experimentalEnabled,
             pathToolEnabled: deps.pathToolEnabled, log, warn, scope,
-          }) })
+          })
+          extraModules.push({ name: PATH_TOOL_NAME,
+            definition: scope => buildPathToolDefinition(pathOptions(scope)),
+            create: (scope, onRegistrationChange, mountSignal, registrationSlot) => createPathToolModule({
+              ...pathOptions(scope), onRegistrationChange, mountSignal, registrationSlot,
+            }) })
           try {
             const localBashModule = await untilDisposed(resolveHostModule(ctx, '@deepseek-ai/dsh-bash-local'), controller.signal)
             const outputModule = await untilDisposed(resolveHostModule(ctx, '@deepseek-ai/dsh-subprocess-local/output'), controller.signal)
@@ -371,21 +380,24 @@ export function mountInlineTools(ctx, deps) {
               throw new Error('public native executor/OutputCollector capability unavailable')
             }
             const { createNativeOutputAdapter } = await untilDisposed(import('./native-output.js'), controller.signal)
-            const { createNativeToolModule } = await untilDisposed(import('./native-tool.js'), controller.signal)
-            extraModules.push({ name: 'gitbash_native', create: (scope, onRegistrationChange, mountSignal) => createNativeToolModule({
-              onRegistrationChange, mountSignal,
-              toolsModule: hostModules.toolsModule, sandboxModule: hostModules.sandboxModule,
-              localBashModule, createScope, translateMsysPath: deps.translatePath,
-              createNativeOutputAdapter, outputOptions: { OutputCollector: outputModule?.OutputCollector, artifactStore: deps.artifactStore },
-              createArtifactDirectory: deps.createArtifactDirectory, experimentalEnabled, log, warn, scope,
-              slot: tracked.get(scope)?.native,
-            }) })
+            const { createNativeToolModule, nativeToolDefinition } = await untilDisposed(import('./native-tool.js'), controller.signal)
+            extraModules.push({ name: 'gitbash_native',
+              definition: (scope, background, execute) => nativeToolDefinition({ toolsModule: hostModules.toolsModule, background, execute }),
+              create: (scope, onRegistrationChange, mountSignal, registrationSlot) => createNativeToolModule({
+                onRegistrationChange, mountSignal, registrationSlot,
+                toolsModule: hostModules.toolsModule, sandboxModule: hostModules.sandboxModule,
+                localBashModule, createScope, translateMsysPath: deps.translatePath,
+                createNativeOutputAdapter, outputOptions: { OutputCollector: outputModule?.OutputCollector, artifactStore: deps.artifactStore },
+                createArtifactDirectory: deps.createArtifactDirectory, experimentalEnabled, log, warn, scope,
+                slot: tracked.get(scope)?.native,
+              }) })
           } catch (error) {
             if (controller.signal.aborted) throw error
             warn(`native tool capability unavailable; bash/path tools remain available: ${error?.message ?? error}`)
           }
         }
-        return { executor: mounted.executor, executorScope, module, extraModules }
+        prepared = { executor: mounted.executor, executorScope, module, extraModules }
+        return prepared
       } catch (error) {
         if (executorScope) await executorScope.dispose()
         throw error
@@ -423,10 +435,8 @@ export function mountInlineTools(ctx, deps) {
       const { promise: waitRegistered, resolve: onRegistered } = Promise.withResolvers()
       const fiber = scope.ctx.plugin({ ...module, apply(toolCtx, config) {
         toolCtx.effect?.(() => () => { registered.bash = false })
-        return module.apply(toolCtx, { ...config, mountSignal: state.controller.signal, onRegistered() { registered.bash = true; onRegistered() }, routing: {
-          scope: agent,
-          options: (caller = agent) => ({ pwshVisible: state.toolFace.pwshVisible, ...deps.routingOptions?.(caller) }),
-        } })
+        return module.apply(toolCtx, { ...config, mountSignal: state.controller.signal, slot: state.slots.bash,
+          onRegistered() { registered.bash = true; onRegistered() }, routing: routingFor(agent, state) })
       } })
       await untilDisposed(fiber, state.controller.signal)
       if (!isLive(agent, state)) return
@@ -443,7 +453,7 @@ export function mountInlineTools(ctx, deps) {
         let extraFiber
         try {
           let applied = false
-          const module = extra.create(agent, active => { registered[extra.name] = active }, state.controller.signal)
+          const module = extra.create(agent, active => { registered[extra.name] = active }, state.controller.signal, state.slots[extra.name])
           extraFiber = scope.ctx.plugin({ ...module, async apply(extraCtx, config) {
             await module.apply(extraCtx, config)
             applied = true
@@ -458,6 +468,7 @@ export function mountInlineTools(ctx, deps) {
         } catch (error) {
           if (!isLive(agent, state)) return
           await extraFiber?.dispose()
+          state.slots[extra.name]?.dispose()
           warn(`${extra.name} activation failed; bash remains available: ${error?.message ?? error}`)
           // A failed native mount must not leave the eager slot behind: the
           // tool would be visible but unusable for the agent's whole life.
@@ -493,10 +504,12 @@ export function mountInlineTools(ctx, deps) {
       if (!isLive(agent, state) || state.scope !== scope) return
       retained = true
       hidePwsh(agent, state)
+      state.visible = new Set(faceNames(agent))
       log('own bash tool activated for this agent (Git Bash execution; official pwsh tool real but hidden by default)')
     } catch (error) {
       if (isLive(agent, state)) {
         state.mountFailed = true
+        state.releaseSlots()
         state.releaseMasks(warn)
         warn(`own bash tool activation failed for this agent: ${error?.message ?? error}`)
         // The eager slot advertised the native tool before this mount. If the
@@ -525,8 +538,8 @@ export function mountInlineTools(ctx, deps) {
    * is exactly the churn this fixes. If native capability is missing we
    * advertise nothing.
    */
-  const NATIVE_SLOT_WAIT_MS = 15000
-  const waitForNativeSlot = (slot, signal) => new Promise((resolve, reject) => {
+  const SLOT_WAIT_MS = 15000
+  const waitForSlot = (slot, signal) => new Promise((resolve, reject) => {
     if (slot.impl) return resolve()
     if (slot.error) return reject(slot.error)
     if (signal?.aborted) return reject(signal.reason ?? new Error('tool call aborted'))
@@ -543,7 +556,7 @@ export function mountInlineTools(ctx, deps) {
       cleanup()
       reject(error)
     }
-    timer = setTimeout(() => fail(new Error('gitbash_native is still initializing; retry after this step')), NATIVE_SLOT_WAIT_MS)
+    timer = setTimeout(() => fail(new Error(`${slot.definition.name} is still initializing; retry after this step`)), SLOT_WAIT_MS)
     timer.unref?.()
     signal?.addEventListener?.('abort', onAbort, { once: true })
     slot.ready.then(() => {
@@ -554,57 +567,33 @@ export function mountInlineTools(ctx, deps) {
     }, fail)
   })
 
-  const ensureNativeSlot = (agent, state) => {
-    if (state.native || state.nativeFailed || !deps.nativeContract || state.toolFace?.experimental === false) return
-    let jobs
-    try { jobs = agent.ctx?.get?.('jobs') } catch { jobs = undefined }
-    if (!jobs) return
-    // A foreign or earlier owner of the name wins: never shadow a tool we did
-    // not create.
-    try { if (toolNameOccupied(tools(ctx), 'gitbash_native', agent)) return }
-    catch (error) { warn(`gitbash_native eager slot skipped: ${error?.message ?? error}`); return }
-    let resolveReady
-    let rejectReady
-    const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject })
+  const registerSlot = (agent, name, build, background) => {
+    if (toolNameOccupied(tools(ctx), name, agent)) return
+    const { promise: ready, resolve: resolveReady, reject: rejectReady } = Promise.withResolvers()
     ready.catch(() => { /* a slot nobody calls must not become an unhandled rejection */ })
     let slot
     const execute = async (args, exec) => {
       if (slot.error) throw slot.error
-      if (!slot.impl) await waitForNativeSlot(slot, exec?.signal)
+      if (!slot.impl) await waitForSlot(slot, exec?.signal)
       if (slot.error) throw slot.error
-      if (!slot.impl) throw new Error('gitbash_native is not ready in this session')
+      if (!slot.impl) throw new Error(`${name} is not ready in this session`)
       return slot.impl(args, exec)
     }
-    let definition
-    try {
-      definition = deps.nativeContract({ background: true, execute })
-    } catch (error) {
-      state.nativeFailed = true
-      warn('gitbash_native eager slot creation failed; the legacy late path stays in use: ' + (error?.message ?? error))
-      return
-    }
+    const definition = build(execute)
     let disposer
-    try {
-      disposer = agentTools(agent).register(definition)
-      if (typeof disposer !== 'function') throw new Error('tools.register returned no disposer')
-    } catch (error) {
-      state.nativeFailed = true
-      warn('gitbash_native eager slot registration failed; the legacy late path stays in use: ' + (error?.message ?? error))
-      return
-    }
     slot = {
-      background: true, impl: null, error: null, installed: false, disposed: false,
-      ready,
+      definition, background, impl: null, error: null, installed: false, disposed: false, ready,
+      get waiting() { return !slot.disposed && !slot.installed },
       install(realDefinition) {
-        if (slot.disposed || slot.installed) return
+        if (!slot.waiting) return
         const realExecute = realDefinition?.execute
         if (typeof realExecute !== 'function') {
-          slot.fail(new Error('gitbash_native real executor definition is invalid'))
-          return
+          throw new Error(`${name} real executor definition is invalid`)
         }
         slot.impl = realExecute
         slot.installed = true
         resolveReady()
+        return () => slot.dispose()
       },
       fail(error) {
         if (slot.disposed || slot.error) return
@@ -614,14 +603,51 @@ export function mountInlineTools(ctx, deps) {
       dispose() {
         if (slot.disposed) return
         slot.disposed = true
-        slot.error ??= new Error('gitbash_native was withdrawn from this session')
+        slot.error ??= new Error(`${name} was withdrawn from this session`)
         slot.impl = null
+        slot.definition = undefined
         try { disposer() } catch { /* registration already gone */ }
         rejectReady(slot.error)
       },
     }
-    state.native = slot
-    log('gitbash_native eager slot registered for this agent (stable from step 1; the real executor installs behind it)')
+    disposer = agentTools(agent).register(definition)
+    if (typeof disposer !== 'function') throw new Error('tools.register returned no disposer')
+    return slot
+  }
+
+  const ensureNativeSlot = (agent, state) => {
+    if (state.native || state.nativeFailed || !deps.nativeContract || state.toolFace?.experimental === false) return
+    try {
+      if (!agent.ctx?.get?.('jobs')) return
+      state.native = registerSlot(agent, 'gitbash_native', execute => deps.nativeContract({ background: true, execute }), true)
+      if (state.native) log('gitbash_native eager slot registered for this agent (stable from step 1; the real executor installs behind it)')
+    } catch (error) {
+      state.nativeFailed = true
+      warn('gitbash_native eager slot skipped: ' + (error?.message ?? error))
+    }
+  }
+
+  // Selection is a broadcast. Register from the already loaded module builders
+  // in this stack, and let the new agent fibers supply the actual executors.
+  const restoreSlots = (agent, state) => {
+    if (!prepared || !agent.ctx.get('shellEnv') || !agent.ctx.get('systemPrompt')) return
+    const jobs = agent.ctx.get('jobs')
+    const config = { routing: routingFor(agent, state) }
+    const reserve = (name, build) => {
+      try {
+        const slot = registerSlot(agent, name, build, !!jobs)
+        if (slot) state.slots[name] = slot
+      } catch (error) { warn(`${name} first-step registration skipped: ${error?.message ?? error}`) }
+    }
+    reserve('bash', execute => prepared.module.buildBash(agent.ctx, config)(jobs, execute))
+    if (!state.slots.bash) return
+    hidePwsh(agent, state)
+    if (!experimentalEnabled()) return
+    for (const extra of prepared.extraModules) {
+      if (extra.name === 'gitbash_native' && (state.native || !agent.ctx.get('subprocess'))) continue
+      if (extra.name === 'gitbash_to_native_path' && deps.pathToolEnabled?.() === false) continue
+      reserve(extra.name, execute => ({ ...extra.definition(agent, !!jobs, execute), execute }))
+    }
   }
 
   const disposeNativeSlot = (state) => {
@@ -655,12 +681,12 @@ export function mountInlineTools(ctx, deps) {
     }).catch((error) => warn(`own bash tool cleanup failed: ${error?.message ?? error}`))
   }
 
-  const reconcile = (agent, { attempt = 0 } = {}) => {
+  const reconcile = (agent, { attempt = 0, selected = false } = {}) => {
     if (closed || !agent?.ctx) return
     // Undo ONLY our mask before observing the face. getAll() reflects the
     // agent's restriction mask, so the previous deny must be lifted first.
     const state = tracked.get(agent) ?? new AgentMount()
-    if (state.rebinding) return state.rebinding
+    state.parent = presetScope(agent)
     tracked.set(agent, state)
     state.releaseMasks(warn)
     const names = faceNames(agent)
@@ -716,6 +742,7 @@ export function mountInlineTools(ctx, deps) {
     if (!nativeWanted) disposeNativeSlot(state)
     else if (!state.native && !state.nativeFailed) ensureNativeSlot(agent, state)
     if (needs.needsBash && !state.scope) {
+      if (selected) restoreSlots(agent, state)
       startBash(agent, state)
     }
     // v0.41.0: keep the ops shell denial attached while our bash owns the
@@ -724,7 +751,7 @@ export function mountInlineTools(ctx, deps) {
     // claims the scope before its asynchronous stages) gets the denial
     // re-attached here, so a reconcile fired by a switch flip or a re-show
     // never leaves the pair visible.
-    if (state.scope && !state.denyOpsShell) {
+    if ((state.scope || state.slots.bash) && !state.denyOpsShell) {
       const opsShell = names.filter((name) => OPS_SHELL_TOOLS.includes(name))
       if (opsShell.length > 0) {
         try {
@@ -779,7 +806,14 @@ export function mountInlineTools(ctx, deps) {
     // bash yet (step 1 missing, step 2 present).
     ctx.on('agent/created', ({ agent } = {}) => {
       try {
-        const pending = reconcile(agent)
+        let pending = reconcile(agent)
+        const state = tracked.get(agent)
+        if (state?.parent && !prepared && !state.pending) {
+          // An agent may start on a restricted preset. Prepare the shared
+          // builders during serial creation without registering any tools.
+          const warm = untilDisposed(bashOncePromise(), state.controller.signal)
+          pending = Promise.allSettled([pending, warm])
+        }
         // Wait for the registration, but never turn a registration failure
         // into a failed `agents.create()`: provideBash already logs its own
         // failures, and the host's serial emission rejects the whole
@@ -796,19 +830,22 @@ export function mountInlineTools(ctx, deps) {
       if (closed || !sessionId || !agentPreset) return
       for (const [agent, previous] of tracked) {
         if ((agent.session?.id ?? agent.id) !== sessionId) continue
+        const parent = presetScope(agent)
+        if (parent && parent === previous.parent && previous.visible) {
+          const names = faceNames(agent)
+          if (names.length === previous.visible.size && names.every(name => previous.visible.has(name))) continue
+        }
         const state = new AgentMount()
         if (previous.toolFace) state.toolFace = { ...previous.toolFace, names: [] }
         tracked.set(agent, state)
-        const task = previous.dispose(warn).then(() => {
-          if (!isLive(agent, state)) return
-          state.rebinding = undefined
-          // The selected composition is already committed; Chat isn't a
-          // partially constructed Standard and must not start the boot retry.
-          return reconcile(agent, { attempt: 5 })
-        }).catch(error => warn(`preset tool refresh failed: ${error?.message ?? error}`))
-        state.rebinding = task
+        const task = previous.dispose(warn).catch(error => warn(`preset cleanup failed: ${error?.message ?? error}`))
         pending.add(task)
         void task.finally(() => pending.delete(task))
+        // dispose() has already withdrawn the old registrations and masks.
+        // The new composition is committed, so skip the boot retry.
+        if (!isLive(agent, state)) continue
+        try { reconcile(agent, { attempt: 5, selected: true }) }
+        catch (error) { warn(`preset tool refresh failed: ${error?.message ?? error}`) }
       }
     })
     // A tool-face switch edit arrives as a volatile update on the LIVE row.
