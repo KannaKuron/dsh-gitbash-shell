@@ -787,10 +787,12 @@ export async function apply(ctx, config = {}) {
       ctx.inject(['webServer'], (wctx) => {
         try {
           const route = '/dsh-gitbash-shell/api/status'
-          const read = () => {
-            // LIVE re-read (issue #13): the popup must see what the executor
-            // actually resolves NOW, not a value frozen at apply() time.
-            const resolution = resolveGitBashCached({ configured: readConfiguredBashPath(), fresh: true })
+          const read = (fresh = false) => {
+            // Reuse the executor's validated result on routine reads. The key
+            // includes the live configured path, so editing bashPath still
+            // triggers a fresh resolution. The guided popup can explicitly
+            // request a recheck after the environment changes.
+            const resolution = resolveGitBashCached({ configured: readConfiguredBashPath(), fresh })
             return {
               ok: resolution.ok,
               platform: process.platform,
@@ -804,7 +806,9 @@ export async function apply(ctx, config = {}) {
             }
           }
           const handler = (req, res) => {
-            const text = JSON.stringify(read())
+            let fresh = false
+            try { fresh = new URL(req.url, 'http://localhost').searchParams.get('fresh') === '1' } catch {}
+            const text = JSON.stringify(read(fresh))
             res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) })
             res.end(text)
           }

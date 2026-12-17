@@ -1428,27 +1428,118 @@ test('better-sidebar 0.32 terminal selection rides webTerminals (issue #47)', as
   const end = client.indexOf('function MissingBashPopup(', start)
   const body = client.slice(start, end)
   const selected = []
-  const fetchStub = async () => ({ ok: true, json: async () => ({ platform: 'win32', ok: true, resolved: 'C:/Git/bin/bash.exe' }) })
-  const installFor = (value) => {
-    const service = { selectShell: (path) => { selected.push(path) } }
+  const fetches = []
+  const installFor = (value, fetchOverride, selectShellOverride) => {
+    const current = { ...value }
+    let notify = () => {}
+    const service = { selectShell: (path) => selectShellOverride ? selectShellOverride(path) : selected.push(path) }
     const ctx = {
       inject: (names, callback) => callback({ get: (name) => (name === 'webTerminals' ? service : undefined) }),
       effect: (factory) => { factory() },
     }
     const scope = {
-      getSnapshot: () => ({ status: 'ready', value }),
-      subscribe: () => () => {},
+      getSnapshot: () => ({ status: 'ready', value: current }),
+      subscribe: (callback) => { notify = callback; return () => {} },
     }
+    const fetchStub = fetchOverride || (async (url) => {
+      fetches.push(url)
+      return { ok: true, json: async () => ({ platform: 'win32', ok: true,
+        resolved: current.bashPath === 'R:/Git/bin/bash.exe' ? current.bashPath : 'C:/Git/bin/bash.exe' }) }
+    })
     const install = new Function('fetch', 'API_PATH', 'TAG', body + '\nreturn installTerminalShellAdoption')(fetchStub, 'status', 'test')
     install(ctx, scope)
+    return { update(patch) { Object.assign(current, patch); notify() } }
   }
-  installFor({ adoptSidebar: true })
+  const settings = installFor({ adoptSidebar: true, bashPath: 'Q:/Git/bin/bash.exe' })
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(selected, ['C:/Git/bin/bash.exe'], 'the live switch adopts the verified path')
+  assert.equal(fetches.length, 1)
+  settings.update({ experimentalNative: false })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(fetches.length, 1, 'unrelated setting changes do not refetch the status route')
+  settings.update({ bashPath: 'R:/Git/bin/bash.exe' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(fetches.length, 2, 'a path change rechecks the resolver')
+  assert.deepEqual(selected, ['C:/Git/bin/bash.exe', 'R:/Git/bin/bash.exe'])
   selected.length = 0
   installFor({ adoptSidebar: false })
   await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(selected, [], 'adoptSidebar: false stays untouched')
+  assert.equal(fetches.length, 2, 'disabled sidebar adoption makes no status request')
+
+  selected.length = 0
+  let attempts = 0
+  const retry = installFor({ adoptSidebar: true, bashPath: 'T:/Git/bin/bash.exe' }, async () => {
+    attempts++
+    if (attempts === 1) throw new Error('transient status failure')
+    return { ok: true, json: async () => ({ platform: 'win32', ok: true, resolved: 'T:/Git/bin/bash.exe' }) }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(attempts, 1)
+  retry.update({ experimentalNative: false })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(attempts, 2, 'a transient fetch failure leaves the relevant status read retryable')
+  assert.deepEqual(selected, ['T:/Git/bin/bash.exe'])
+
+  selected.length = 0
+  let selectAttempts = 0
+  const retrySelect = installFor({ adoptSidebar: true, bashPath: 'U:/Git/bin/bash.exe' }, null, (path) => {
+    if (selectAttempts++ === 0) throw new Error('transient sidebar write failure')
+    selected.push(path)
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(selectAttempts, 1)
+  retrySelect.update({ experimentalNative: false })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(selected, ['C:/Git/bin/bash.exe'], 'a failed sidebar write can retry with unchanged relevant settings')
+
+  let missingRouteCalls = 0
+  const missingRoute = installFor({ adoptSidebar: true, bashPath: 'W:/Git/bin/bash.exe' }, async () => {
+    missingRouteCalls++
+    return { ok: false, status: 404 }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  missingRoute.update({ experimentalNative: false })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(missingRouteCalls, 1, 'an older host without the status route does not retry every settings update')
+
+  let serverAttempts = 0
+  const serverRetry = installFor({ adoptSidebar: true, bashPath: 'X:/Git/bin/bash.exe' }, async () => {
+    serverAttempts++
+    return serverAttempts === 1
+      ? { ok: false, status: 503 }
+      : { ok: true, json: async () => ({ platform: 'win32', ok: true, resolved: 'X:/Git/bin/bash.exe' }) }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  serverRetry.update({ experimentalNative: false })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(serverAttempts, 2, 'a server failure remains retryable')
+  assert.deepEqual(selected, ['C:/Git/bin/bash.exe', 'X:/Git/bin/bash.exe'])
+
+  selected.length = 0
+  let deferredAttempts = 0
+  let releaseFirst
+  const sameKeyWhileBusy = installFor({ adoptSidebar: true, bashPath: 'Y:/Git/bin/bash.exe' }, () => {
+    deferredAttempts++
+    if (deferredAttempts === 1) return new Promise((resolve) => { releaseFirst = () => resolve({ ok: false, status: 503 }) })
+    return Promise.resolve({ ok: true, json: async () => ({ platform: 'win32', ok: true, resolved: 'Y:/Git/bin/bash.exe' }) })
+  })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(deferredAttempts, 1)
+  sameKeyWhileBusy.update({ adoptSidebar: true, bashPath: 'Y:/Git/bin/bash.exe' })
+  releaseFirst()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(deferredAttempts, 2, 'a same-key notification during a failed request remains queued for retry')
+  assert.deepEqual(selected, ['Y:/Git/bin/bash.exe'])
+
+  selected.length = 0
+  let releaseStatus
+  const pending = installFor({ adoptSidebar: true, bashPath: 'V:/Git/bin/bash.exe' }, () => new Promise((resolve) => { releaseStatus = resolve }))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  pending.update({ adoptSidebar: false })
+  releaseStatus({ ok: true, json: async () => ({ platform: 'win32', ok: true, resolved: 'V:/Git/bin/bash.exe' }) })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(selected, [], 'a late response cannot adopt after the switch is turned off')
 })
 
 // ── peer dedupe against dsh-ptc-cordis-preset (v0.25.0, their issue #7) ──────
@@ -1951,9 +2042,13 @@ test('bash resolution: the explicit tier is LAZY, never frozen at apply time (is
   // the settings-service detour that reads '' before the service is injected
   assert.match(src, /rowBashPath\(config\)/)
   assert.doesNotMatch(src, /settingsBashPath\(ctx\)/, 'the settings detour is retired from the host half')
-  // the status route re-reads LIVE — the popup must see what the executor
-  // resolves NOW, so a settled row stops the "could NOT be resolved" popup
-  assert.match(src, /resolveGitBashCached\(\{ configured: readConfiguredBashPath\(\), fresh: true \}\)/)
+  // Routine status reads share the live-path-keyed resolver cache. Only an
+  // explicit popup recheck bypasses it.
+  assert.match(src, /const read = \(fresh = false\) => \{/)
+  assert.match(src, /resolveGitBashCached\(\{ configured: readConfiguredBashPath\(\), fresh \}\)/)
+  assert.match(src, /searchParams\.get\('fresh'\) === '1'/)
+  const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
+  assert.match(client, /API_PATH \+ "\?fresh=1"/)
   // a boot failure with an EMPTY explicit tier is not final: the settle poll
   // re-reads and notifies the adoptions
   assert.match(src, /printBashResolution\('settled', settled\)/)
@@ -1967,6 +2062,88 @@ test('bash resolution: the explicit tier is LAZY, never frozen at apply time (is
   // and the merged tier still prefers the executor row's own config
   assert.equal(effectiveConfiguredBashPath('E:/exec/bin/bash.exe', 'E:/row/bin/bash.exe'), 'E:/exec/bin/bash.exe')
   assert.equal(effectiveConfiguredBashPath('', 'E:/row/bin/bash.exe'), 'E:/row/bin/bash.exe')
+})
+
+test('bash resolution cache reuses a verdict until the configured path changes or refresh is explicit', async () => {
+  const { resolveGitBashCached, resetGitBashMemo } = await import('../src/bash-path.js')
+  resetGitBashMemo()
+  let probes = 0
+  const base = fakeIo(gitTree('Q:/Git'))
+  const io = new Proxy(base, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver)
+      if (typeof value !== 'function') return value
+      return (...args) => { probes++; return value(...args) }
+    },
+  })
+  try {
+    const first = resolveGitBashCached({ configured: 'Q:/Git/bin/bash.exe', platform: 'win32', io })
+    const afterFirst = probes
+    assert.equal(first.ok, true)
+    assert.ok(afterFirst > 0)
+    const reused = resolveGitBashCached({ configured: 'Q:/Git/bin/bash.exe', platform: 'win32', io: new Proxy({}, { get() { throw Error('cached result must not probe') } }) })
+    assert.equal(reused, first)
+    assert.equal(probes, afterFirst)
+
+    const changed = resolveGitBashCached({ configured: 'R:/Git/bin/bash.exe', platform: 'win32', io })
+    assert.equal(changed.ok, false)
+    assert.ok(probes > afterFirst, 'a changed configured path resolves immediately')
+
+    const beforeRefresh = probes
+    resolveGitBashCached({ configured: 'Q:/Git/bin/bash.exe', platform: 'win32', io, fresh: true })
+    assert.ok(probes > beforeRefresh, 'an explicit refresh bypasses the memo')
+
+    const originalNow = Object.getOwnPropertyDescriptor(globalThis.performance, 'now')
+    let now = 10_000
+    Object.defineProperty(globalThis.performance, 'now', { configurable: true, value: () => now })
+    try {
+      resetGitBashMemo()
+      const missing = resolveGitBashCached({ configured: 'R:/Git/bin/bash.exe', platform: 'win32', io })
+      const afterMissing = probes
+      assert.equal(missing.ok, false)
+      now += 29_999
+      assert.equal(resolveGitBashCached({ configured: 'R:/Git/bin/bash.exe', platform: 'win32', io }), missing)
+      assert.equal(probes, afterMissing, 'a negative resolution is reused during its short TTL')
+      now += 1
+      const retried = resolveGitBashCached({ configured: 'R:/Git/bin/bash.exe', platform: 'win32', io })
+      assert.equal(retried.ok, false)
+      assert.notEqual(retried, missing)
+      assert.ok(probes > afterMissing, 'a negative resolution expires so a changed environment can recover')
+
+      resetGitBashMemo()
+      let slowProbes = 0
+      const slowBase = fakeIo(gitTree(''))
+      const slowIo = new Proxy(slowBase, {
+        get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver)
+          if (typeof value !== 'function') return value
+          return (...args) => {
+            slowProbes++
+            if (slowProbes === 1) now += 31_000
+            return value(...args)
+          }
+        },
+      })
+      const slowMissing = resolveGitBashCached({ configured: 'S:/Git/bin/bash.exe', platform: 'win32', io: slowIo })
+      const afterSlow = slowProbes
+      assert.equal(slowMissing.ok, false)
+      assert.equal(resolveGitBashCached({ configured: 'S:/Git/bin/bash.exe', platform: 'win32', io }), slowMissing,
+        'the negative TTL starts after a slow synchronous probe finishes')
+      assert.equal(slowProbes, afterSlow)
+      now += 29_999
+      assert.equal(resolveGitBashCached({ configured: 'S:/Git/bin/bash.exe', platform: 'win32', io }), slowMissing)
+      assert.equal(slowProbes, afterSlow)
+      const beforeSlowRetry = probes
+      now += 1
+      assert.notEqual(resolveGitBashCached({ configured: 'S:/Git/bin/bash.exe', platform: 'win32', io }), slowMissing)
+      assert.ok(probes > beforeSlowRetry)
+    } finally {
+      if (originalNow) Object.defineProperty(globalThis.performance, 'now', originalNow)
+      else delete globalThis.performance.now
+    }
+  } finally {
+    resetGitBashMemo()
+  }
 })
 
 test('executor row lookup reads entries() only (dsh >=0.2.2-rc.1 subtree layout)', async () => {

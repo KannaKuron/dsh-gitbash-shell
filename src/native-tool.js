@@ -149,9 +149,12 @@ function streamDetail(name, stream, facts, includeFiles) {
   const warning = notes.length > 0
   if (!warning && !includeFiles) return
   const fullText = decoded && !decoded.complete ? undefined : stream.spillPath ?? decoded?.path
-  if (fullText) notes.push(`full output: ${fullText}`)
-  else if (decoded?.path) notes.push(`partial text: ${decoded.path}`)
-  if (raw?.path) notes.push(`${raw.complete ? 'full' : 'partial'} raw: ${raw.path}`)
+  if (fullText && raw?.path === fullText) notes.push(`full output and original bytes share one file: ${fullText}`)
+  else {
+    if (fullText) notes.push(`full output: ${fullText}`)
+    else if (decoded?.path) notes.push(`partial text: ${decoded.path}`)
+    if (raw?.path) notes.push(`${raw.complete ? 'full' : 'partial'} raw: ${raw.path}`)
+  }
   if (!notes.length) return
   if (!fullText && !(raw?.complete && raw.path)) notes.push('full output unavailable')
   return { text: `${name}: ${notes.join('; ')}`, warning }

@@ -3,6 +3,16 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.60.2 — 2026-12-18
+
+**范围** fix / perf / test
+
+- **Bash 状态路由** [#61](https://github.com/KannaKuron/dsh-gitbash-shell/issues/61) 普通状态读取复用按 bashPath 配置的解析缓存，路径变化立即重新探测，弹窗通过 fresh=1 显式刷新。失败结果在探测完成后缓存 30 秒，避免慢探测返回时缓存已经过期。侧栏只在相关设置变化时读取，同键通知在请求期间到达且请求失败时会合并为一次重试。
+- **真实宿主验证** [#62](https://github.com/KannaKuron/dsh-gitbash-shell/issues/62) CI 增加 Windows 宿主预览矩阵，覆盖声明的最低版本 DSH 0.2.2-rc.1、0.2.2-rc.5 和 0.3.0-rc.2，并检查原生 Windows 进程绑定。
+- **后台输出去重** [#63](https://github.com/KannaKuron/dsh-gitbash-shell/issues/63) 对符合条件的短 UTF-8 后台输出共享一份 raw/decoded 物理文件，同时保留各自事实。部分写入失败时回滚并恢复原始字节优先级。双流紧额测试确保 stdout 先完成 raw-first 恢复，再处理 stderr。
+- **效率测量** 使用真实 Windows 子进程和宿主 `OutputCollector` 对照运行 30 次，每个任务向 stdout、stderr 各写 32 KiB；文件数由 120 降为 60，同步文件操作由 360 降为 180，写入量由 3,932,160 字节降为 1,966,080 字节。为同步写入各增加 5 ms 的受控延迟后，最大事件循环间隔由 74.284 ms 降至 41.657 ms，P99 由 69.403 ms 降至 32.997 ms。该延迟用于压力对照，不代表真实慢盘性能。
+- **验证** `npm test` 489/489；Windows 真实宿主预览 DSH 0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.2 分别 139/139、139/139、140/140，三套原生 Koffi 绑定均可加载。
+
 ## v0.60.1 — 2026-12-16
 
 **类型**: fix / docs（合并 [PR #60](https://github.com/KannaKuron/dsh-gitbash-shell/pull/60)，感谢 @youyv）

@@ -30,3 +30,40 @@ jobs:
         run: npm test
       - name: Check published file list without running package scripts
         run: npm pack --dry-run --ignore-scripts
+
+  host-preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fixture: rc1
+            host: DSH 0.2.2-rc.1 (declared minimum)
+          - fixture: rc5
+            host: DSH 0.2.2-rc.5
+          - fixture: rc2
+            host: DSH 0.3.0-rc.2
+    name: Real Windows host preview (${{ matrix.host }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.9.0'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/host-fixtures/${{ matrix.fixture }}/package-lock.json
+          package-manager-cache: false
+      - name: Install plugin test dependencies
+        run: npm ci --ignore-scripts --omit=optional
+      - name: Install pinned DSH host runtime fixture
+        working-directory: tests/host-fixtures/${{ matrix.fixture }}
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify native Windows process binding is available
+        working-directory: tests/host-fixtures/${{ matrix.fixture }}
+        run: node -e "require('koffi').load('kernel32.dll')"
+      - name: Run real-host preview suite
+        env:
+          DSH_PREVIEW_HOST_DIR: ${{ github.workspace }}/tests/host-fixtures/${{ matrix.fixture }}
+        run: npm run test:preview
