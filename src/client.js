@@ -3308,6 +3308,7 @@ window.__ModuleLoader__.load({
 					toolsData === null && toolErr === "" ? E("p", { className: "gb-hint" }, t("tools.loading")) : null,
 					toolErr !== "" ? E("p", { className: "gb-error" }, toolErr) : null,
 					toolsData !== null && !wingetOk ? E("p", { className: "gb-error" }, t("tools.nowinget")) : null,
+					toolsData !== null && !wingetOk && toolsData.winget && toolsData.winget.detail ? E("p", { className: "gb-hint" }, toolsData.winget.detail) : null,
 					toolRows.length > 0 ? E("div", { className: "gb-tools" },
 						/* ONE row per tool, and the row itself carries the progress: the
 						   tool being worked on shows a spinner, whether it is being

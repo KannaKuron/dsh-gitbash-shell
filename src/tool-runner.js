@@ -26,10 +26,10 @@
  */
 
 import { spawn } from 'node:child_process'
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 
 import {
   TOOLCHAIN, classifyToolState, classifyWingetResult, describeProvider,
@@ -50,6 +50,36 @@ export const NETWORK_RETRY_PATTERN = /failed to download, waiting a bit and retr
 const NETWORK_RETRY_WINDOW_MS = 120_000
 /** Hard cap on the collected output of one run (mirrors the old maxBuffer). */
 const OUTPUT_CAP_BYTES = 16 * 1024 * 1024
+
+/**
+ * Resolve the current user's App Installer execution alias directly. A DSH
+ * desktop process can inherit a PATH that predates the WindowsApps alias, even
+ * while winget is installed and callable from a newly opened terminal.
+ */
+export function resolveWingetExecutable(options = {}) {
+  const platform = typeof options.platform === 'string' ? options.platform : process.platform
+  if (platform !== 'win32') return 'winget'
+
+  const env = options.env && typeof options.env === 'object' ? options.env : process.env
+  let localAppData = typeof env.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : ''
+  if (localAppData === '' && typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim() !== '') {
+    localAppData = win32.join(env.USERPROFILE.trim(), 'AppData', 'Local')
+  }
+  if (!win32.isAbsolute(localAppData)) return 'winget'
+
+  const aliasPath = win32.join(localAppData, 'Microsoft', 'WindowsApps', 'winget.exe')
+  const isPresent = typeof options.isPresent === 'function'
+    ? options.isPresent
+    : (file) => {
+        // App Execution Aliases are reparse points. statSync follows the alias
+        // target and can fail with EACCES although Windows can launch the alias.
+        try {
+          const entry = lstatSync(file)
+          return entry.isFile() || entry.isSymbolicLink()
+        } catch { return false }
+      }
+  try { return isPresent(aliasPath) ? aliasPath : 'winget' } catch { return 'winget' }
+}
 
 /** Kill a whole process tree. */
 function killTree(child) {
@@ -114,7 +144,8 @@ export function defaultRunnerIo(options = {}) {
       return new Promise((resolve) => {
         let settled = false
         const flags = {}
-        const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+        const executable = String(file).toLowerCase() === 'winget' ? resolveWingetExecutable() : file
+        const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
         current = { child, flags }
         let output = ''
         let bytes = 0
@@ -248,10 +279,15 @@ export async function probeToolchain(io) {
   try { hits = scanCommands(io, TOOLCHAIN) } catch { hits = new Map() }
 
   if (!wingetOk) {
+    const detail = versionRun.timedOut === true
+      ? 'winget --version timed out'
+      : (versionRun.code === 0
+          ? 'winget --version returned no version'
+          : (tailLine(versionRun.output) || `winget --version exited with code ${versionRun.code}`))
     // Without winget nothing can be installed or upgraded; still report what is
     // on the machine so the card explains itself instead of showing an error.
     return {
-      winget: { ok: false, version: '' },
+      winget: { ok: false, version: '', detail },
       tools: TOOLCHAIN.map((tool) => rowFor(tool, { hits, owned: undefined, upgradable: false, wingetOk: false })),
       sourceNote: '',
     }
