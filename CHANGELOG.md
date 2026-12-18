@@ -3,6 +3,13 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.60.3 — 2026-12-18
+
+**类型** fix / test
+
+- **终端工具下载与更新** [#65](https://github.com/KannaKuron/dsh-gitbash-shell/issues/65) 直接探测当前用户 App Installer 的 `WindowsApps\winget.exe` 应用执行别名，避免 DSH 进程的 PATH 未包含 WindowsApps 时误报 winget 未安装。用 `lstat` 识别别名重解析点，并在探测失败时把诊断信息显示在工具卡中。
+- **验证** `npm test` 493/493。当前 Windows 环境移除 WindowsApps PATH 项后，winget 1.30.320 仍可完成只读工具状态探测。
+
 ## v0.60.2 — 2026-12-18
 
 **类型**: fix / perf / test（合并 [PR #64](https://github.com/KannaKuron/dsh-gitbash-shell/pull/64)，感谢 @youyv）

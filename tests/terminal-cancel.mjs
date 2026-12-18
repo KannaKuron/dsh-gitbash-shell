@@ -208,6 +208,7 @@ test('the card renders cancel, elapsed, the tail line and per-kind verdicts', ()
   assert.ok(clientSource.includes('tools.kind.timeout'), 'timeout verdict copy is wired')
   assert.ok(clientSource.includes('tools.kind.network'), 'network verdict copy is wired')
   assert.ok(clientSource.includes('tools.cancelledNote'), 'the finished-cancelled note is wired')
+  assert.ok(clientSource.includes('toolsData.winget.detail'), 'winget probe failures display their launch detail')
   // Skipped entries never print a failure detail line.
   assert.ok(clientSource.includes('entry.kind !== "skipped"'))
 })

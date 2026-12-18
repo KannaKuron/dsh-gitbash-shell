@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { lstatSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { rewriteCodePaths, translateGlobArguments, _internal } from '../src/index.js'
 import { scanCommands } from '../src/toolchain.js'
-import { defaultRunnerIo, probeToolchain, runToolJob } from '../src/tool-runner.js'
+import { defaultRunnerIo, probeToolchain, resolveWingetExecutable, runToolJob } from '../src/tool-runner.js'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createBashToolModule } from '../src/bash-tool.js'
 
@@ -130,6 +130,53 @@ function runnerFixture({ exportCode = 0, text = inventory } = {}) {
   }
   return { io, files, calls, removed, exports }
 }
+
+test('winget resolution: prefer the per-user App Installer alias when PATH omits WindowsApps', () => {
+  const localAppData = 'C:\\Users\\example\\AppData\\Local'
+  const aliasPath = path.win32.join(localAppData, 'Microsoft', 'WindowsApps', 'winget.exe')
+  const lookedUp = []
+  assert.equal(resolveWingetExecutable({
+    platform: 'win32',
+    env: { LOCALAPPDATA: localAppData, PATH: 'C:\\Windows\\System32' },
+    isPresent: candidate => { lookedUp.push(candidate); return candidate === aliasPath },
+  }), aliasPath)
+  assert.deepEqual(lookedUp, [aliasPath])
+
+  assert.equal(resolveWingetExecutable({
+    platform: 'win32',
+    env: { USERPROFILE: 'C:\\Users\\example', PATH: 'C:\\Windows\\System32' },
+    isPresent: candidate => candidate === aliasPath,
+  }), aliasPath, 'USERPROFILE can recover when LOCALAPPDATA is absent')
+  assert.equal(resolveWingetExecutable({
+    platform: 'win32', env: { LOCALAPPDATA: localAppData }, isPresent: () => false,
+  }), 'winget', 'retain normal PATH lookup when the alias is not installed')
+  assert.equal(resolveWingetExecutable({ platform: 'linux', env: {}, isPresent: () => true }), 'winget')
+})
+
+test('winget resolution: recognize the local App Installer reparse-point alias', t => {
+  if (process.platform !== 'win32') return t.skip('Windows App Installer alias is Windows-only')
+  const localAppData = process.env.LOCALAPPDATA || (process.env.USERPROFILE
+    ? path.win32.join(process.env.USERPROFILE, 'AppData', 'Local')
+    : '')
+  if (!localAppData) return t.skip('no current-user local app data directory')
+  const aliasPath = path.win32.join(localAppData, 'Microsoft', 'WindowsApps', 'winget.exe')
+  let alias
+  try { alias = lstatSync(aliasPath) } catch { return t.skip('App Installer execution alias is not installed') }
+  assert.ok(alias.isFile() || alias.isSymbolicLink())
+  assert.equal(resolveWingetExecutable(), aliasPath)
+})
+
+test('winget probe: report launch failures for the tools panel to display', async () => {
+  const f = runnerFixture()
+  f.io.run = async () => ({ code: -1, output: 'spawn C:\\Users\\example\\WindowsApps\\winget.exe ENOENT' })
+  const status = await probeToolchain(f.io)
+  assert.deepEqual(status.winget, {
+    ok: false,
+    version: '',
+    detail: 'spawn C:\\Users\\example\\WindowsApps\\winget.exe ENOENT',
+  })
+  assert.ok(status.tools.every(row => row.state === 'missing'))
+})
 
 test('R05: overlapping status and auto upgrade own different export files and retain the installed build', async () => {
   const f = runnerFixture(), a = latch(), b = latch(), startedA = latch(), startedB = latch()
