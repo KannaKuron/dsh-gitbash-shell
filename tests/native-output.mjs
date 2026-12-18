@@ -342,6 +342,28 @@ test('background output beyond the retained-memory cap keeps its independent spi
   assert.notEqual(facts.artifact.raw.path, facts.artifact.decoded.path);
 });
 
+test('short UTF8 output closed before promotion still shares raw and decoded files', async t => {
+  const f = ownedStore(t, { quotaMiB: 1 });
+  const disposition = { maxBytes: 64 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+  const delivery = { background: false };
+  const h = f.run({ delivery, stderrDisposition: disposition }, disposition);
+  const bytes = Buffer.from('early EOF then promoted after the wait budget', 'utf8');
+  h.real.stdout.end(bytes);
+  h.real.stderr.end();
+  await h.handle.outputSettled;
+  assert.deepEqual(h.handle.outputFacts().stdout.artifact, {}, 'deferred output must not claim files before process settlement');
+  delivery.background = true; // jobs.wait reported running, so the foreground call becomes a background job.
+  h.resolve();
+  await h.handle.done;
+  const facts = h.handle.outputFacts();
+  assert.ok(facts.stdout.artifact.raw?.complete && facts.stdout.artifact.decoded?.complete);
+  assert.equal(facts.stdout.artifact.raw.path, facts.stdout.artifact.decoded.path);
+  assert.equal(facts.stdout.artifact.raw.bytes, bytes.length);
+  assert.deepEqual(fs.readFileSync(facts.stdout.artifact.raw.path), bytes);
+  assert.equal(facts.budget.artifactBytes, bytes.length);
+  assert.equal(f.store.preview().storedBytes, bytes.length);
+});
+
 test('a failed shared write is rolled back before raw-first recovery, and a shared close failure invalidates both facts', async t => {
   {
     const f = ownedStore(t, { quotaMiB: 1 });

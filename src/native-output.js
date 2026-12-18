@@ -172,7 +172,10 @@ export function createNativeOutputAdapter(provider, options = {}) {
       signal?.removeEventListener('abort', onAbort);
       throw error;
     }).finally(() => {
-      if (deferred) for (const owner of owners) owner.sealFiles(config.delivery.background);
+      if (deferred) for (const owner of owners) {
+        if (config.delivery.background) owner.dedupeRawDecoded()
+        owner.sealFiles(config.delivery.background)
+      }
       settleLease();
     });
     const collected = { ...real.collected };
