@@ -57,8 +57,9 @@ function alignedEnd(bytes, end) {
  * the caller. Alternatively a trusted store supplies a lazy per-spawn lease.
  * artifactPolicyValidated is only a misuse guard, NOT a sandbox grant: the
  * native executor must enforce its actual resolved danger-only policy first.
- * This adapter never creates directories, chmods, removes files or grants access.
- * The caller owns artifact retention/removal after all readers have finished.
+ * This adapter never creates directories, chmods or grants access. It may remove
+ * only its own incomplete staging artifact before publishing output facts; the
+ * caller owns completed artifact retention/removal after all readers finish.
  *
  * maxTotalBytes bounds adapter-owned byte payload reservations + artifact bytes,
  * not provider/Node pipe buffers, JS object overhead or copies retained by callers.
@@ -150,7 +151,10 @@ export function createNativeOutputAdapter(provider, options = {}) {
         deferred = true;
         return;
       }
-      for (const owner of owners) owner.sealFiles(preserve);
+      for (const owner of owners) {
+        if (preserve) owner.dedupeRawDecoded()
+        owner.sealFiles(preserve)
+      }
     });
     // Observe success AND rejection immediately. Decoding/storage NEVER changes
     // process outcome or converts a successful side-effecting process into a
@@ -168,7 +172,10 @@ export function createNativeOutputAdapter(provider, options = {}) {
       signal?.removeEventListener('abort', onAbort);
       throw error;
     }).finally(() => {
-      if (deferred) for (const owner of owners) owner.sealFiles(config.delivery.background);
+      if (deferred) for (const owner of owners) {
+        if (config.delivery.background) owner.dedupeRawDecoded()
+        owner.sealFiles(config.delivery.background)
+      }
       settleLease();
     });
     const collected = { ...real.collected };
@@ -254,11 +261,33 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
       }
     } catch (error) { target.error = failure(error, 'NATIVE_OUTPUT_SPILL'); recordStorage(error); }
   }
+  function discardArtifact(kind) {
+    const target = artifacts[kind];
+    if (!target) return true;
+    if (target.fd !== undefined) {
+      try { fs.closeSync(target.fd); target.fd = undefined; }
+      catch (error) { target.error ??= failure(error, 'NATIVE_OUTPUT_SPILL_CLOSE'); recordStorage(error); return false; }
+    }
+    if (target.path) {
+      try { fs.unlinkSync(target.path); }
+      catch (error) {
+        if (error?.code !== 'ENOENT') { target.error ??= failure(error, 'NATIVE_OUTPUT_SPILL_REMOVE'); recordStorage(error); return false; }
+      }
+    }
+    budget.artifactBytes = Math.max(0, budget.artifactBytes - target.bytes);
+    target.bytes = 0;
+    target.capReached = false;
+    target.error = undefined;
+    target.path = undefined;
+    target.sealed = false;
+    return true;
+  }
   // Stage complete decoder chunks, never arbitrary slices of UTF8. A clean
   // short stream can discard both buffers. Once either fills, preserve the
   // whole prefix and batch subsequent writes; there is no async write queue.
   const pending = {};
   let spilled = false;
+  let dedupeFallback = false;
   function flush(kind) {
     const block = pending[kind];
     if (!block?.used) return;
@@ -351,9 +380,57 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
     return budget.lease?.saveAll || spilled || decodedUtf8Bytes > cap || label === 'raw' ||
       decodeError || storageError || streamError || !naturalEOF || aborted;
   }
+  function dedupeRawDecoded() {
+    // A clean short UTF-8 stream has identical source and normalized bytes.
+    // Share one complete file only while both full byte sequences are still
+    // buffered and can fit every stream and operation quota. Any partial,
+    // decoded, oversized, or already-spilled output keeps separate artifacts.
+    if (label !== 'utf-8' || !naturalEOF || aborted || decodeError || storageError || streamError || !decoder || decodedUtf8Bytes > cap ||
+        spilled || artifacts.raw || artifacts.decoded) return false
+    const raw = pending.raw, decoded = pending.decoded
+    if (!raw?.used || !decoded?.used || raw.used !== rawBytes || decoded.used !== decodedUtf8Bytes ||
+        rawBytes !== decodedUtf8Bytes || !raw.bytes.subarray(0, raw.used).equals(decoded.bytes.subarray(0, decoded.used))) return false
+    const decodedLimit = Math.min(mode.spillMax ?? config.maxSpillBytes, config.maxSpillBytes)
+    if (rawBytes > config.maxSpillBytes || rawBytes > decodedLimit || rawBytes > budget.limit - budget.artifactBytes) return false
+
+    // Keep the source-byte artifact canonical. If a filesystem write fails
+    // after a partial write, its bytes can be rolled back before the normal
+    // raw-first fallback, so the original output does not lose the shared
+    // operation quota to an incomplete decoded file.
+    const source = artifact('raw')
+    if (!source) return false
+    writeArtifact('raw', raw.bytes.subarray(0, raw.used))
+    if (source.error || source.capReached || source.bytes !== rawBytes || !source.path) {
+      dedupeFallback = discardArtifact('raw')
+      return false
+    }
+    const alias = artifact('decoded')
+    if (!alias) return false
+    alias.alias = source
+    raw.used = 0
+    decoded.used = 0
+    return true
+  }
   function sealFiles(preserve) {
     if (preserve) {
       flush('raw');
+      // A failed shared-write attempt may have been rolled back above. If the
+      // ordinary raw-first fallback now saved every original byte, reuse that
+      // complete file for its identical normalized UTF-8 view as well.
+      const raw = artifacts.raw, decoded = pending.decoded
+      if (dedupeFallback && label === 'utf-8' && naturalEOF && !aborted && !decodeError && !streamError &&
+          !spilled && decodedUtf8Bytes <= cap && !artifacts.decoded &&
+          !raw?.error && !raw?.capReached && raw?.path && raw.bytes === rawBytes &&
+          decoded?.used === decodedUtf8Bytes && decodedUtf8Bytes === rawBytes &&
+          rawBytes > 0 && raw.bytes === decodedUtf8Bytes &&
+          raw.bytes === decoded.used) {
+        const alias = artifact('decoded')
+        if (alias && !alias.path && !alias.fd && !alias.error) {
+          alias.alias = raw
+          pending.raw.used = 0
+          decoded.used = 0
+        }
+      }
       flush('decoded');
     }
     delete pending.raw;
@@ -365,6 +442,16 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
         target.fd = undefined;
       }
       target.sealed = true;
+    }
+    for (const target of Object.values(artifacts)) {
+      if (!target.alias) continue
+      const source = target.alias
+      target.path = source.path
+      target.bytes = source.bytes
+      target.capReached = source.capReached
+      target.error = source.error
+      target.sealed = source.sealed
+      delete target.alias
     }
   }
   const onEnd = () => finish('end');
@@ -395,7 +482,7 @@ function makeOwner(name, mode, cap, config, budget, scratchBytes) {
     };
   } });
   return {
-    name, reader, settled: settledPromise, finish, needsFiles, sealFiles, isSettled: () => settled,
+    name, reader, settled: settledPromise, finish, needsFiles, dedupeRawDecoded, sealFiles, isSettled: () => settled,
     markAborted() { aborted = true; },
     attachmentFailed(error) {
       streamError ??= failure(error, 'NATIVE_OUTPUT_ATTACH');

@@ -210,7 +210,7 @@ for (const scenario of ['default', 'save-all', 'reverse-promoted', 'zero-quota',
       return
     }
     assert.equal(receipt?.toString(), 'receipt-123\n')
-    assert.equal(store.preview().storedBytes, 2 * 294924)
+    assert.equal(store.preview().storedBytes, 2 * 294912 + 12, 'the short receipt is stored once while the larger spilled output retains both facts')
   })
 }
 
@@ -285,6 +285,12 @@ for (const [scenario, retainBytes] of [
       if (scenario === 'zero' || (scenario === 'partial-write' && name === short)) {
         assert.match(detail, /(?:limit reached|ENOSPC).*full output unavailable/)
         assert.doesNotMatch(detail, /full (output|raw): /)
+        continue
+      }
+      const shared = detail.split('full output and original bytes share one file: ')[1]?.split('; ')[0]
+      if (shared) {
+        assert.ok(reply.includes(shared), `${name} shared output missing from ${view.detail}`)
+        assert.deepEqual(fs.readFileSync(shared), bytes)
         continue
       }
       for (const kind of ['output', 'raw']) {
@@ -644,6 +650,7 @@ test('installed Core native: Jobs background, consuming reads and final encoding
   assert.match(text, /LATE/)
   assert.doesNotMatch(text, /native output facts|native producer|do not blindly retry/)
   const { decoded, raw } = f.spawned[0].handle.outputFacts().stdout.artifact
+  assert.notEqual(decoded.path, raw.path, 'output above its retained-memory cap keeps separate artifacts')
   assert.equal(view.detail, `exit code: 0; stdout: full output: ${decoded.path}; full raw: ${raw.path}`)
   for (const file of [decoded, raw]) assert.equal(fs.readFileSync(file.path, 'utf8'), text)
   assert.equal(second.job.detail, view.detail)

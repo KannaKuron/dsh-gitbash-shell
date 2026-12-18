@@ -101,6 +101,16 @@ test('native render: distinguish raw bytes from truncated text and incomplete fi
   assert.match(text, /full output unavailable/)
 })
 
+test('native render: one shared UTF8 artifact is described once for model output', () => {
+  const value = nativeResult('retained tail')
+  value.stdout.truncated = true
+  value.outputFacts.stdout.lossy = true
+  value.outputFacts.stdout.artifact.raw.path = value.outputFacts.stdout.artifact.decoded.path
+  const text = renderNativeResult(value)
+  assert.match(text, /full output and original bytes share one file: C:\/scratch\/native-out-decoded\.log/)
+  assert.doesNotMatch(text, /full raw:/)
+})
+
 test('native render: storage errors and missing facts preserve producer status', () => {
   const storage = nativeResult()
   storage.outputFacts.stdout = { ...storage.outputFacts.stdout, complete: false, storageError: { code: 'NATIVE_OUTPUT_STORAGE', message: 'collector unavailable' } }

@@ -3480,25 +3480,57 @@ window.__ModuleLoader__.load({
 			var selected = "";
 			var busy = false;
 			var stopped = false;
-			function adopt() {
-				if (stopped || busy || !service || typeof service.selectShell !== "function") return;
+			var lastSettingsKey = null;
+			var queued = false;
+			function adopt(notification) {
+				if (stopped || !service || typeof service.selectShell !== "function") return;
 				var value = null;
 				try {
 					var snap = scope && typeof scope.getSnapshot === "function" ? scope.getSnapshot() : null;
 					value = snap && snap.status === "ready" && snap.value && typeof snap.value === "object" ? snap.value : null;
 				} catch (error_) { value = null; }
-				if (value === null || value.adoptSidebar === false) return;
+				if (value === null) return;
+				/* The scope notifies for every plugin setting. Only the selected
+				   shell path and this adoption switch can affect this request. */
+				var settingsKey = (value.adoptSidebar === false ? "0" : "1") + "\n" + (typeof value.bashPath === "string" ? value.bashPath : "");
+				if (busy) { if (notification) queued = true; return; }
+				if (settingsKey === lastSettingsKey) return;
+				lastSettingsKey = settingsKey;
+				if (value.adoptSidebar === false) return;
 				busy = true;
 				Promise.resolve(fetch(API_PATH, { headers: { accept: "application/json" } }))
-					.then(function (response) { return response.ok ? response.json() : null; })
-					.then(function (data) {
-						if (stopped || !data || data.platform !== "win32" || data.ok !== true) return;
-						var path = typeof data.resolved === "string" ? data.resolved : "";
-						if (path === "" || path === selected) return;
-						try { service.selectShell(path); selected = path; } catch (error_) { /* older service */ }
+					.then(function (response) {
+						if (!response.ok) {
+							if (response.status >= 500) lastSettingsKey = null;
+							return { statusRouteError: true };
+						}
+						return response.json();
 					})
-					.catch(function () { /* status route absent on an older host */ })
-					.then(function () { busy = false; });
+					.then(function (data) {
+						if (stopped || !data) { lastSettingsKey = null; return; }
+						if (data.statusRouteError) return;
+						if (data.platform !== "win32") return;
+						if (data.ok !== true) { lastSettingsKey = null; return; }
+						var current = null;
+						try {
+							var latest = scope && typeof scope.getSnapshot === "function" ? scope.getSnapshot() : null;
+							current = latest && latest.status === "ready" && latest.value && typeof latest.value === "object" ? latest.value : null;
+						} catch (error_) { current = null; }
+						if (!current) { lastSettingsKey = null; return; }
+						var currentKey = (current.adoptSidebar === false ? "0" : "1") + "\n" + (typeof current.bashPath === "string" ? current.bashPath : "");
+						if (currentKey !== settingsKey) { queued = true; return; }
+						if (current.adoptSidebar === false) return;
+						var path = typeof data.resolved === "string" ? data.resolved : "";
+						if (path === "") { lastSettingsKey = null; return; }
+						if (path === selected) return;
+						try { service.selectShell(path); selected = path; }
+						catch (error_) { lastSettingsKey = null; /* a later settings notification can retry */ }
+					})
+					.catch(function () { lastSettingsKey = null; /* transient failure can retry on a later setting notification */ })
+					.then(function () {
+						busy = false;
+						if (queued) { queued = false; adopt(); }
+					});
 			}
 			try {
 				ctx.inject(["webTerminals"], function (tctx) {
@@ -3507,7 +3539,7 @@ window.__ModuleLoader__.load({
 				});
 			} catch (error_) { /* terminal service is optional */ }
 			if (scope && typeof scope.subscribe === "function") {
-				var unsubscribe = scope.subscribe(adopt);
+				var unsubscribe = scope.subscribe(function () { adopt(true); });
 				if (typeof ctx.effect === "function") {
 					ctx.effect(function () {
 						return function () {
@@ -3561,7 +3593,7 @@ window.__ModuleLoader__.load({
 				   leading slash lands on the plugin route at the origin root AND
 				   behind a prefix-stripping proxy. */
 				try {
-					Promise.resolve(fetch(API_PATH, { headers: { accept: "application/json" } }))
+					Promise.resolve(fetch(API_PATH + "?fresh=1", { headers: { accept: "application/json" } }))
 						.then(function (response) { return response.ok ? response.json() : null })
 						.then(function (data) {
 							if (!alive || !data || data.platform !== "win32" || data.ok !== false) return;

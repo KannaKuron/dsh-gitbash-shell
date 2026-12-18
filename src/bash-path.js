@@ -428,20 +428,27 @@ export function defaultIo() {
  * Process-wide memo of the resolution. The translation layer and the executor
  * MUST agree — a split ("translation resolved Q:/Git, the executor still looks
  * at C:/...") is exactly issue #11 — so both read this one cache. A failed
- * resolution is cached too: re-probing on every command would spawn `reg` and
- * `bash` repeatedly, and the diagnosed failure is stable within a boot.
+ * resolution is briefly cached to avoid spawning `reg` and `bash` on every
+ * command, then expires so an installation or environment change can recover
+ * without restarting DSH.
  * @param {object} [options] - as {@link resolveGitBash}, plus `fresh` to bypass.
  * @returns {object} the memoized resolution.
  */
 const memoized = new Map()
+const FAILED_RESOLUTION_TTL_MS = 30_000
+const monotonicNow = () => typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now()
 
 export function resolveGitBashCached(options = {}) {
   const key = (typeof options.configured === 'string' ? options.configured.trim() : '')
     + '\u0000' + (options.platform ?? process.platform)
-  if (options.fresh === true || !memoized.has(key)) {
-    memoized.set(key, resolveGitBash(options))
+  const now = monotonicNow()
+  const cached = memoized.get(key)
+  const failedExpired = cached && !cached.resolution.ok && now - cached.cachedAt >= FAILED_RESOLUTION_TTL_MS
+  if (options.fresh === true || !cached || failedExpired) {
+    const resolution = resolveGitBash(options)
+    memoized.set(key, { resolution, cachedAt: monotonicNow() })
   }
-  return memoized.get(key)
+  return memoized.get(key).resolution
 }
 
 /**

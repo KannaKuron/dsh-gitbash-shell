@@ -10,13 +10,14 @@
  *   node tests/align-official.mjs [/path/to/deepseek-harness]
  *   DSH_HARNESS_SRC=/path/to/deepseek-harness node tests/align-official.mjs
  *
- * Two host generations are supported from v0.59.0 (owner constraint), so the
- * audit runs against BOTH preset texts and picks the row dialect by what the
- * host actually ships:
+ * Two host generations are supported from v0.59.0 (owner constraint). The
+ * audit pins the declared minimum 0.2.2-rc.1, a later 0.2.2-rc.5 release and
+ * the current 0.3.0-rc.2 release, then picks the row dialect by host content:
  *
  *   dsh-v0.3.0-rc.1  (and 0.2.3-alpha.4): tool-registry-ptc, tool-document,
  *                    tool-cordis on standard, plugin-manager gated on profile
  *                    context everywhere.
+ *   dsh-v0.2.2-rc.1: tool-executor-ptc without the later tool-office row.
  *   dsh-v0.2.2-rc.5: tool-executor-ptc, tool-office, no tool-cordis on
  *                    standard, PTC hard-disables plugin-manager.
  *
@@ -41,6 +42,12 @@ import { minimalPluginsFor, pluginsFor } from '../src/compositions.js'
  * tool-schedule, plugin-market, compaction, office/document) are package-probed
  * at runtime, so oursOf passes the full-probe hostExtras set below. */
 const GENERATIONS = {
+  'dsh-v0.2.2-rc.1': {
+    standard: '3006cc3780cddaa7fb0089e5854e6bbef4409cf1d425930fd835226b95660afd',
+    cordis: '0e8f611644b3c36249808c4d7eb7a40d78006d04da6b55eef1a42797a5a34355',
+    ptc: 'ce02148b1fd575cc93071744180468cd305bdcd50dbfdd3b9b0605c5281d283d',
+    minimal: 'a2a9ba1c9c392a45466708f18bc0aefbf300577f9b544dc06049f73a8a5b3267',
+  },
   'dsh-v0.3.0-rc.1': {
     standard: 'c218f397bd59dc25064388c06e0940d21d6bf303bb8e2575c23eda283fbb6a2a',
     cordis: '43cdb2f654f0cc19da79da62cd3940215114b3ca298321ca6b1ec33aedccd3ca',
@@ -62,7 +69,8 @@ function generationOf(standardText) {
   const ids = rowsOf(standardText).map((row) => row.id)
   if (ids.includes('tool-office')) return 'dsh-v0.2.2-rc.5'
   if (ids.includes('tool-document')) return 'dsh-v0.3.0-rc.1'
-  throw new Error('cannot tell this preset generation (neither tool-office nor tool-document on standard)')
+  if (ids.includes('tool-skill')) return 'dsh-v0.2.2-rc.1'
+  throw new Error('cannot tell this preset generation (no known tool-office, tool-document, or tool-skill row)')
 }
 
 /** Only minimal's persistent terminal differs from the official shell rows.
@@ -167,9 +175,11 @@ function oursOf(variant, platform, generation) {
   // this audit. This pure composition module has no imports or runtime effects.
   const source = readFileSync(new URL('../src/compositions.js', import.meta.url), 'utf8').replace(/^export /gm, '')
   const compose = new Function('process', source + '\nreturn pluginsFor')({ platform: platform === 'win32' ? 'win32' : 'linux' })
-  const dialect = generation === 'dsh-v0.2.2-rc.5'
-    ? { toolOffice: true, toolExecutorPtc: true }
-    : { office: true, toolRegistryPtc: true }
+  const dialect = generation === 'dsh-v0.2.2-rc.1'
+    ? { toolExecutorPtc: true }
+    : generation === 'dsh-v0.2.2-rc.5'
+      ? { toolOffice: true, toolExecutorPtc: true }
+      : { office: true, toolRegistryPtc: true }
   return flatten(compose({
     kind,
     skillsDir: kind === 'cordis' || kind === 'standard' ? '<skillsDir>' : undefined,

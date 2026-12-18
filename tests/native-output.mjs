@@ -16,6 +16,7 @@ class MemoryCollector {
   seal() {}
 }
 function harness(options = {}, disposition = { maxBytes: 1024 }) {
+  const { stderrDisposition = { maxBytes: 1024 }, ...adapterOptions } = options;
   let resolve, reject;
   const outcome = { exitCode: 17, signal: null };
   const real = {
@@ -25,8 +26,8 @@ function harness(options = {}, disposition = { maxBytes: 1024 }) {
     waitForExit(signal) { assert.equal(this, real); return Promise.resolve(signal); },
   };
   const provider = { calls: [], spawn(spec) { assert.equal(this, provider); this.calls.push(spec); return real; } };
-  const facade = createNativeOutputAdapter(provider, { OutputCollector: MemoryCollector, drainTimeoutMs: 10, ...options });
-  const spec = { argv: ['fixed-producer'], cwd: '.', graceMs: 10, stdio: { stdin: 'ignore', stdout: disposition, stderr: { maxBytes: 1024 } }, signal: options.signal };
+  const facade = createNativeOutputAdapter(provider, { OutputCollector: MemoryCollector, drainTimeoutMs: 10, ...adapterOptions });
+  const spec = { argv: ['fixed-producer'], cwd: '.', graceMs: 10, stdio: { stdin: 'ignore', stdout: disposition, stderr: stderrDisposition }, signal: options.signal };
   const handle = facade.spawn(spec);
   return { provider, facade, real, handle, spec, outcome, resolve: () => resolve(outcome), reject,
     async finish() { real.stdout.end(); real.stderr.end(); resolve(outcome); return handle.done; } };
@@ -267,6 +268,180 @@ function ownedStore(t, settings = {}) {
     run: (opts, spec) => harness({ artifactStore: store, artifactPolicyValidated: true, ...opts }, spec) };
 }
 
+test('background short UTF8 keeps raw and decoded facts while sharing each physical file', async t => {
+  const f = ownedStore(t, { quotaMiB: 1 });
+  const disposition = { maxBytes: 64 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+  const h = f.run({ delivery: { background: true }, stderrDisposition: disposition }, disposition);
+  const bytes = Buffer.from('\ufeff中文😀\ufffd\n', 'utf8');
+  for (const name of ['stdout', 'stderr']) for (const byte of bytes) h.real[name].write(Buffer.from([byte]));
+  await h.finish();
+
+  const facts = h.handle.outputFacts();
+  const paths = new Set();
+  for (const name of ['stdout', 'stderr']) {
+    const { raw, decoded } = facts[name].artifact;
+    assert.ok(raw.complete && decoded.complete);
+    assert.equal(raw.path, decoded.path);
+    assert.equal(raw.bytes, bytes.length);
+    assert.equal(decoded.bytes, bytes.length);
+    assert.deepEqual(fs.readFileSync(raw.path), bytes, 'the shared file remains the exact original UTF8 bytes');
+    assert.equal(h.handle.collected[name].readFrom(0).spillPath, decoded.path);
+    assert.equal(h.handle.collected[name].readFrom(0).text, bytes.toString('utf8'), 'BOM, split code points and cursors stay normalized');
+    paths.add(raw.path);
+  }
+  assert.equal(paths.size, 2, 'each stream owns one physical file');
+  assert.equal(facts.budget.artifactBytes, bytes.length * 2, 'shared bytes count once against the operation quota');
+  assert.equal(f.store.preview().storedBytes, bytes.length * 2);
+});
+
+test('background raw, non-UTF8 and invalid UTF8 outputs keep separate or raw-only artifacts', async t => {
+  const cases = [
+    { name: 'raw', options: { stdoutEncoding: 'raw' }, bytes: Buffer.from('raw bytes'), decoded: false },
+    { name: 'gbk', options: { stdoutEncoding: 'gbk' }, bytes: Buffer.from('d6d0cec4', 'hex'), decoded: true },
+    { name: 'invalid UTF8', options: {}, bytes: Buffer.from([0xff, 0x41]), decoded: true, error: true },
+  ];
+  for (const item of cases) {
+    const f = ownedStore(t, { quotaMiB: 1 });
+    const disposition = { maxBytes: 64 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+    const h = f.run({ ...item.options, delivery: { background: true }, stderrDisposition: disposition }, disposition);
+    h.real.stdout.write(item.bytes);
+    await h.finish();
+    const facts = h.handle.outputFacts().stdout;
+    assert.ok(facts.artifact.raw?.complete, item.name);
+    if (item.decoded) {
+      assert.ok(facts.artifact.decoded?.path, item.name);
+      if (!item.error) assert.ok(facts.artifact.decoded.complete, item.name);
+      assert.notEqual(facts.artifact.raw.path, facts.artifact.decoded.path, item.name);
+    } else assert.equal(facts.artifact.decoded, undefined, item.name);
+    if (item.error) assert.ok(facts.decodeError, item.name);
+  }
+});
+
+test('background output that already spilled past the staging block is not deduplicated', async t => {
+  const f = ownedStore(t, { quotaMiB: 1 });
+  const disposition = { maxBytes: 100 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+  const h = f.run({ delivery: { background: true }, stderrDisposition: disposition }, disposition);
+  const bytes = Buffer.alloc(70 * 1024, 65);
+  h.real.stdout.write(bytes);
+  await h.finish();
+  const facts = h.handle.outputFacts().stdout;
+  assert.ok(facts.artifact.raw?.complete && facts.artifact.decoded?.complete);
+  assert.notEqual(facts.artifact.raw.path, facts.artifact.decoded.path);
+  assert.equal(fs.readFileSync(facts.artifact.raw.path).byteLength, bytes.length);
+  assert.equal(fs.readFileSync(facts.artifact.decoded.path).byteLength, bytes.length);
+});
+
+test('background output beyond the retained-memory cap keeps its independent spill files', async t => {
+  const f = ownedStore(t, { quotaMiB: 1 });
+  const disposition = { maxBytes: 8, spill: { maxBytes: 8 * 1024 * 1024 } };
+  const h = f.run({ delivery: { background: true }, stderrDisposition: disposition }, disposition);
+  h.real.stdout.write(Buffer.from('short but above the collector cap'));
+  await h.finish();
+  const facts = h.handle.outputFacts().stdout;
+  assert.ok(facts.artifact.raw?.complete && facts.artifact.decoded?.complete);
+  assert.notEqual(facts.artifact.raw.path, facts.artifact.decoded.path);
+});
+
+test('short UTF8 output closed before promotion still shares raw and decoded files', async t => {
+  const f = ownedStore(t, { quotaMiB: 1 });
+  const disposition = { maxBytes: 64 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+  const delivery = { background: false };
+  const h = f.run({ delivery, stderrDisposition: disposition }, disposition);
+  const bytes = Buffer.from('early EOF then promoted after the wait budget', 'utf8');
+  h.real.stdout.end(bytes);
+  h.real.stderr.end();
+  await h.handle.outputSettled;
+  assert.deepEqual(h.handle.outputFacts().stdout.artifact, {}, 'deferred output must not claim files before process settlement');
+  delivery.background = true; // jobs.wait reported running, so the foreground call becomes a background job.
+  h.resolve();
+  await h.handle.done;
+  const facts = h.handle.outputFacts();
+  assert.ok(facts.stdout.artifact.raw?.complete && facts.stdout.artifact.decoded?.complete);
+  assert.equal(facts.stdout.artifact.raw.path, facts.stdout.artifact.decoded.path);
+  assert.equal(facts.stdout.artifact.raw.bytes, bytes.length);
+  assert.deepEqual(fs.readFileSync(facts.stdout.artifact.raw.path), bytes);
+  assert.equal(facts.budget.artifactBytes, bytes.length);
+  assert.equal(f.store.preview().storedBytes, bytes.length);
+});
+
+test('a failed shared write is rolled back before raw-first recovery, and a shared close failure invalidates both facts', async t => {
+  {
+    const f = ownedStore(t, { quotaMiB: 1 });
+    const disposition = { maxBytes: 64 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+    const h = f.run({ delivery: { background: true }, stderrDisposition: disposition }, disposition);
+    const bytes = Buffer.from('open failure fallback');
+    const original = fs.openSync; let opens = 0;
+    fs.openSync = function (...args) {
+      if (opens++ === 0) throw Object.assign(new Error('controlled shared open failure'), { code: 'EIO' });
+      return original.apply(this, args);
+    };
+    let facts;
+    try { h.real.stdout.write(bytes); await h.finish(); facts = h.handle.outputFacts().stdout; }
+    finally { fs.openSync = original; }
+    assert.ok(facts.storageError);
+    assert.ok(facts.artifact.raw.complete && facts.artifact.decoded.complete, 'a one-shot open failure is retried through the raw-first path');
+    assert.equal(facts.artifact.raw.path, facts.artifact.decoded.path);
+    assert.deepEqual(fs.readFileSync(facts.artifact.raw.path), bytes);
+  }
+  {
+    const f = ownedStore(t, { quotaMiB: 1 });
+    const disposition = { maxBytes: 64 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+    const h = f.run({ delivery: { background: true }, stderrDisposition: disposition }, disposition);
+    const bytes = Buffer.from('write failure fallback');
+    const original = fs.writeSync; let writes = 0;
+    fs.writeSync = function (...args) {
+      if (writes++ === 0) throw Object.assign(new Error('controlled shared write failure'), { code: 'EIO' });
+      return original.apply(this, args);
+    };
+    let facts;
+    try { h.real.stdout.write(bytes); await h.finish(); facts = h.handle.outputFacts().stdout; }
+    finally { fs.writeSync = original; }
+    assert.ok(facts.storageError);
+    assert.ok(facts.artifact.raw.complete && facts.artifact.decoded.complete, 'a one-shot partial write failure is rolled back before retry');
+    assert.equal(facts.artifact.raw.path, facts.artifact.decoded.path);
+    assert.deepEqual(fs.readFileSync(facts.artifact.raw.path), bytes);
+  }
+  {
+    const f = ownedStore(t, { quotaMiB: 1 });
+    const disposition = { maxBytes: 1024, spill: { maxBytes: 100 } };
+    const h = f.run({ maxSpillBytes: 100, delivery: { background: true }, stderrDisposition: disposition }, disposition);
+    const bytes = Buffer.alloc(80, 65);
+    const original = fs.writeSync; let writes = 0;
+    fs.writeSync = function (fd, buffer, offset, length) {
+      if (writes++ === 0) return original.call(fs, fd, buffer, offset, 40);
+      if (writes === 2) throw Object.assign(new Error('controlled partial shared write'), { code: 'EIO' });
+      return original.call(fs, fd, buffer, offset, length);
+    };
+    let facts;
+    try { h.real.stdout.write(bytes); h.real.stderr.write(bytes); await h.finish(); facts = h.handle.outputFacts(); }
+    finally { fs.writeSync = original; }
+    assert.ok(facts.stdout.storageError);
+    assert.equal(facts.stdout.artifact.raw.path, facts.stdout.artifact.decoded.path);
+    assert.ok(facts.stdout.artifact.raw.complete && facts.stdout.artifact.decoded.complete,
+      'stdout rollback is followed immediately by its raw-first recovery');
+    assert.deepEqual(fs.readFileSync(facts.stdout.artifact.raw.path), bytes);
+    assert.equal(facts.stderr.artifact.raw.bytes, 20, 'stdout receives the first raw-byte quota after rollback');
+    assert.equal(facts.stderr.artifact.raw.complete, false);
+    assert.equal(facts.budget.artifactBytes, 100, 'the rolled-back partial write is refunded before stdout recovery');
+  }
+  {
+    const f = ownedStore(t, { quotaMiB: 1 });
+    const disposition = { maxBytes: 64 * 1024, spill: { maxBytes: 8 * 1024 * 1024 } };
+    const h = f.run({ delivery: { background: true }, stderrDisposition: disposition }, disposition);
+    const original = fs.closeSync;
+    fs.closeSync = function (...args) { original.apply(this, args); throw Object.assign(new Error('controlled shared close failure'), { code: 'EIO' }); };
+    let facts;
+    try { h.real.stdout.write('close failure shared output'); await h.finish(); facts = h.handle.outputFacts().stdout; }
+    finally { fs.closeSync = original; }
+    assert.ok(facts.artifact.decoded.error);
+    assert.ok(facts.artifact.raw.error, 'the raw alias inherits the shared file close failure');
+    assert.equal(facts.artifact.raw.path, facts.artifact.decoded.path);
+    assert.equal(facts.artifact.raw.complete, false);
+    assert.equal(facts.artifact.decoded.complete, false);
+    assert.equal(h.handle.collected.stdout.readFrom(0).spillPath, undefined);
+  }
+});
+
 test('storage: small clean text stays in memory; live save-all, raw and strict EOF retain exact bytes', async t => {
   const settings = {};
   const f = ownedStore(t, settings);
@@ -343,6 +518,8 @@ test('storage: cancellation and premature close flush partial buffers; provider 
     assert.equal(f.store.preview().active, 0);
     const facts = h.handle.outputFacts().stdout;
     assert.equal(facts.artifact.raw.complete, false);
+    assert.ok(facts.artifact.decoded?.path);
+    assert.notEqual(facts.artifact.raw.path, facts.artifact.decoded.path, 'interrupted streams never share artifacts');
     assert.equal(fs.readFileSync(facts.artifact.raw.path, 'utf8'), 'partial');
     assert.equal(h.handle.collected.stdout.readFrom(0).spillPath, undefined);
   }
@@ -379,7 +556,9 @@ test('P1-01 storage keeps an early EOF until the other stream seals', async () =
     assert.equal(fs.readFileSync(snapshot.spillPath, 'utf8'), 'receipt-123\n');
     assert.equal(store.preview().active, 1);
     h.resolve(); await h.handle.done;
-    assert.equal(store.preview().storedBytes, 2 * 70012);
+    const facts = h.handle.outputFacts()[short];
+    assert.equal(facts.artifact.raw.path, facts.artifact.decoded.path, 'the short receipt uses one shared UTF8 file');
+    assert.equal(store.preview().storedBytes, 2 * 70000 + 12);
     assert.equal(store.preview().active, 0);
   }
 });
