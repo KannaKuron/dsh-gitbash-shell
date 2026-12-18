@@ -5,10 +5,11 @@
 
 ## v0.60.3 — 2026-12-18
 
-**类型** fix / test
+**类型**: fix / test（合并 [PR #66](https://github.com/KannaKuron/dsh-gitbash-shell/pull/66)，感谢 @youyv）
 
 - **终端工具下载与更新** [#65](https://github.com/KannaKuron/dsh-gitbash-shell/issues/65) 直接探测当前用户 App Installer 的 `WindowsApps\winget.exe` 应用执行别名，避免 DSH 进程的 PATH 未包含 WindowsApps 时误报 winget 未安装。用 `lstat` 识别别名重解析点，并在探测失败时把诊断信息显示在工具卡中。
-- **验证** `npm test` 493/493。当前 Windows 环境移除 WindowsApps PATH 项后，winget 1.30.320 仍可完成只读工具状态探测。
+- **PR 作者验证**：Windows 本机移除 WindowsApps PATH 项后，winget 1.30.320 仍可完成只读工具状态探测（22 个工具状态）；`npm test` 493/493。未执行真实安装或升级。
+- **发布复核**：PR 的 7 项 CI 全部通过（Ubuntu / Windows 的 Node.js 24、24.9.0 四项单测，以及 DSH 0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.2 三套 Windows 真实宿主预览）。本机 macOS 完整 `npm test` 493 项：491 通过、0 失败、2 项平台跳过。本机未复跑 Windows 预览或完整 GUI。
 
 ## v0.60.2 — 2026-12-18
 
