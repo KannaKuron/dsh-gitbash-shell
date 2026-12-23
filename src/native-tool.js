@@ -211,10 +211,14 @@ export function createNativeToolModule(deps) {
         // In eager-slot mode the schema was fixed at agent/created; the real
         // module must keep the exact same background surface instead of
         // re-deriving it from a jobs service that may have arrived later.
-        const startJob = (jobs, request, exec) => {
+        const startJob = (jobs, request, exec, attached = false) => {
           let proc
           const delivery = { background: request.run_in_background === true }
+          const jobContract = typeof jobs.detach === 'function'
           const id = jobs.start({ kind: 'gitbash-native', label: request.description,
+            ...(jobContract ? { description: request.description } : {}),
+            ...(jobContract && exec.callId !== undefined ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } } : {}),
+            ...(attached && jobContract ? { attached: true } : {}),
             ...(exec.agent ? { owner: exec.agent.id } : {}), output: processSources(() => proc),
             run: () => processJob(async signal => {
               proc = await executor.execute(request, exec, { signal, onExpiry: 'none', delivery })
@@ -244,21 +248,26 @@ export function createNativeToolModule(deps) {
           if (background) {
             // No retry/fallback around admission: a host throwing after starting a
             // producer must not cause a second execution of a side-effecting call.
-            const attached = startJob(jobs, request, exec)
+            const attached = startJob(jobs, request, exec, true)
             const owner = exec.agent?.id
+            const release = (settled) => {
+              if (settled.status !== 'running' && settled.status !== 'stopping') jobs.remove(attached.id, owner)
+              else if (typeof jobs.detach === 'function') jobs.detach(attached.id, owner)
+            }
             let view
             try { view = await jobs.wait(attached.id, executor.waitBudget(request), owner, exec.signal) }
             catch (error) {
               jobs.kill(attached.id, owner, 'tool call aborted')
-              await jobs.wait(attached.id, 10000, owner)
+              release(await jobs.wait(attached.id, 10000, owner))
               throw error
             }
             if (view.status === 'running' || view.status === 'stopping') {
               if (!attached.process()) {
                 jobs.kill(attached.id, owner, 'timed out during native preparation')
-                await jobs.wait(attached.id, 10000, owner)
+                release(await jobs.wait(attached.id, 10000, owner))
                 throw new Error(`native preparation timed out; job ${attached.id} was cancelled, inspect job_output before retrying`)
               }
+              if (typeof jobs.detach === 'function') jobs.detach(attached.id, owner)
               attached.delivery.background = true
               const read = jobs.read(attached.id, owner)
               // A ring eviction can report gapBefore even when its pull source

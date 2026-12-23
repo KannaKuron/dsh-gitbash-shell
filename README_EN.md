@@ -20,8 +20,8 @@
 ### Host requirement & preset alignment
 
 Since v0.59.0 the host floor is **dsh >= 0.2.2-rc.1**, and one build serves
-two host generations: **0.2.2-rc.5** (same generation as 0.2.3-alpha.4) and
-**0.3.0-rc.1 / 0.3.0-rc.2**. The gate reads `engines.dsh` (ignoring the peer whenever that
+three host generations: **0.2.2-rc.5** (same generation as 0.2.3-alpha.4),
+**0.3.0-rc.1 through 0.3.0-rc.5**, and **0.4.0-alpha.1**. The gate reads `engines.dsh` (ignoring the peer whenever that
 field exists; `semver` evaluates with `includePrerelease: true`).
 `peerDependencies` mirrors the same range and stays `optional`.
 Generation differences are always detected at RUNTIME, never by version
@@ -30,11 +30,12 @@ branch: tool-face observation (`getAll` vs `definitions`/`schemas`,
 vs `exec.environment`+`ctx.environments`, `src/exec-host-bash.js`), the PTC
 root row (`tool-registry-ptc` vs `tool-executor-ptc`), the office tool
 (`tool-document` vs `tool-office`), whether standard carries `tool-cordis`,
-and whether PTC hard-disables the manager. The four variants are committed JS
+whether `progress-updates` is available, whether the `workflow-ptc` and
+`tool-workflow` packages remain, and whether PTC hard-disables the manager. Host composition selects the modern or legacy row layout from those packages rather than a version number. The four variants are committed JS
 row sets in `src/compositions.js`, mirroring the official
 standard/minimal/ptc/cordis split plus the Git Bash delta;
-`tests/align-official.mjs` audits BOTH host preset texts row by row (rc.1
-checkout, or `DSH_PRESET_DIR` pointing at an installed
+`tests/align-official.mjs` audits each host generation's preset texts row by row (rc.1, rc.5, and
+alpha.1 checkouts, or `DSH_PRESET_DIR` pointing at an installed
 `@deepseek-ai/dsh-web-app/presets`). **Preset ids
 never change** (`code-gitbash` kept its historical id when dsh 0.1.2 renamed
 the built-in `code` to `ptc` — sessions are pinned to ids, and a rename would
@@ -56,10 +57,19 @@ image-only `tool-fs` keeps `edit` off and therefore `apply_patch` off too. The
 newer PTC root row is `tool-registry-ptc`; the older generation keeps
 `tool-executor-ptc`, `tool-office`, no `tool-cordis` on standard and a
 hard-disabled PTC manager — the probe switches automatically and composition
-tests lock both dialects. `dsh.compatibility.dshReleases` records
-0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2. Isolated Windows tests
-cover rc.5, rc.1 and rc.2. The alpha.4 entry comes from earlier testing.
-The four rc.2 variants use the rc.1 preset layout.
+tests lock each dialect. On 0.4.0-alpha.1, `progress-updates` follows
+`persona`, the delegation group and workflow rows are removed, and the three
+subagent rows move to the root after compaction and before `tool-ask-user`.
+Cordis adds the Harness-customization sentence to its persona. The native and
+PTC registry rows remain, and no retired tool-presentation package is used.
+Tool copy describes progress updates and subagents rather than a workflow.
+`dsh.compatibility.dshReleases` records 0.2.2-rc.5 / 0.2.3-alpha.4 /
+0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1. Isolated Windows tests cover rc.5,
+rc.1 and rc.2; alpha.1 was verified this round in an isolated macOS Web
+instance for variant registration and mounting, not on Windows. The alpha.4
+entry comes from earlier testing. The rc.2 through rc.5 variants use the rc.1
+layout; the four official preset texts are byte-identical from rc.1 through
+rc.5 (sha256 checked).
 
 **Guidance and preset selection.** Optional recommendations require a tool visible
 in the current step. An existing Bash provider retains its definition. TypeScript
@@ -68,7 +78,11 @@ mixed roots and `code_run` without inferring SDK bindings or rewriting third-par
 programs. Switching an unused session to Chat removes this plugin's Bash, native
 and path tools from that session only.
 
-**Jobs and output.** Remote background Bash returns the host's job ID. New native
+**Jobs and output.** On hosts with `JobRegistry.detach`, foreground Bash and
+Native jobs register with `attached: true` and stay out of the model-visible
+`job_list`/task list until promoted to the background. Promotion or caller
+finish calls `detach` to release the foreground hidden state; terminal jobs are
+removed. Older hosts keep their original path. Remote background Bash returns the host's job ID. New native
 calls use the current Jobs service; admitted work stays with the original instance.
 A missing service or controller rejects a background request instead of running it
 in the foreground. When either stream needs a file, both streams are considered

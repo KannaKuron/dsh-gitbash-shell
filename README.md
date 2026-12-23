@@ -92,16 +92,16 @@ dsh-ptc-cordis-preset 的 `PTC 创造模式` 用户 preset 均不受影响、自
 
 ### 宿主要求与 preset 对齐
 
-自 v0.59.0 起宿主下限为 **dsh >= 0.2.2-rc.1**,同一份代码同时服务两代宿主:
-**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)与 **0.3.0-rc.1、0.3.0-rc.2**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
-两代差异一律**运行时探测**,绝不按版本号分支:工具面观测(`getAll` vs
+自 v0.59.0 起宿主下限为 **dsh >= 0.2.2-rc.1**,同一份代码同时兼容三代宿主:
+**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)、**0.3.0-rc.1 至 0.3.0-rc.5** 与 **0.4.0-alpha.1**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
+各代差异一律**运行时探测**,绝不按版本号分支:工具面观测(`getAll` vs
 `definitions`/`schemas`,`src/tool-face.js`)、远端执行宿主(`exec.host`+`ctx.execHosts` vs
 `exec.environment`+`ctx.environments`,`src/exec-host-bash.js`)、PTC 根行
 (`tool-registry-ptc` vs `tool-executor-ptc`)、文档工具(`tool-document` vs `tool-office`)、
-standard 是否带 `tool-cordis`、PTC 是否硬关 manager —— 全部由包身份/服务形状判定。
+是否提供 `progress-updates`、是否仍带 `workflow-ptc`/`tool-workflow`、standard 是否带 `tool-cordis`、PTC 是否硬关 manager —— 全部由包身份/服务形状判定。
 四个变体的行集是 `src/compositions.js` 里已提交的 JS 数据,镜像官方
 standard/minimal/ptc/cordis 行切分并叠加 Git Bash 增量;`tests/align-official.mjs` 对
-**两代官方 preset 文本**分别逐行对齐(rc.1 checkout,或 `DSH_PRESET_DIR` 指向已安装的
+**各代官方 preset 文本**逐行对齐(rc.1、rc.5、alpha.1 checkout,或 `DSH_PRESET_DIR` 指向已安装的
 `@deepseek-ai/dsh-web-app/presets`)。
 **preset id 保持 `code-gitbash` 不变**——会话钉在 id 上,dsh 0.1.2 把内置 `code`
 改名 `ptc` 时本插件的变体 id 就没有跟随(改名会让已固定的会话报 preset not found)。
@@ -113,7 +113,7 @@ preset 另有插件市场(`tool-plugin-market`)与原生文档工具(`tool-docum
 挂载时按 `ctx.baseUrl` 探测这些包,可用才纳入对应变体;剥掉某个包的 profile 只降级
 该行,不会拒绝整棵 preset 挂载。
 
-**双代行方言**:0.3.0-rc.1 与 0.2.3-alpha.4 的四份 preset 行集相同(rc.1 只新增
+**各代行方言**:0.3.0-rc.1 与 0.2.3-alpha.4 的四份 preset 行集相同(rc.1 只新增
 chat 预设、preset `order` 位移,既有行文本未变),因此新代行切分沿用:官方全工具 preset 的
 `tool-fs` 行不带 `config: { applyPatch: false }`——`apply_patch` 跟随 `edit` 默认开启,
 本插件的 standard/cordis/ptc 变体同步;极简变体的 image-only `tool-fs` 仍关闭 `edit`,因此
@@ -124,12 +124,13 @@ chat 预设、preset `order` 位移,既有行文本未变),因此新代行切分
 `config: { interrupt: false }`,manager 行跟 `profileContext`,market 行三套都存在、
 仅 cordis 跟 `profileContext`(standard/ptc 恒关)。
 旧代(0.2.2-rc.5)PTC 根行是 `tool-executor-ptc`、文档工具是 `tool-office`、standard
-不带 `tool-cordis`、PTC 硬关 manager —— 探测到旧包时自动切换,组合测试锁两代。
-`dsh.compatibility.dshReleases` 登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2。Windows 隔离宿主测试覆盖 rc.5、rc.1 和 rc.2。alpha.4 沿用已有记录。rc.2 的四个变体沿用 rc.1 行结构。
+不带 `tool-cordis`、PTC 硬关 manager —— 探测到旧包时自动切换,组合测试锁各代。
+**0.4.0-alpha.1 行方言**:官方在 `persona` 后加入 `progress-updates`,删除 `delegation` 组与 `workflow-ptc`/`tool-workflow`,把 `tool-subagent-control`、`tool-subagent`、`tool-subagent-fork` 提到根级(`compaction` 之后、`tool-ask-user` 之前;取消 `interrupt`)。PTC 根行沿用 `tool-registry-ptc`/`tool-registry-native`,不引用已移除的 `@deepseek-ai/dsh-agent-tool-presentation`。`cordis` 变体的 persona 追加定制 DeepSeek Harness 的说明,三套全工具变体的工具文案同步为进度更新和子代理。
+`dsh.compatibility.dshReleases` 登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1。Windows 隔离宿主测试覆盖 rc.5、rc.1 和 rc.2;alpha.1 在本轮以 macOS 隔离 Web 实例验证四变体注册与挂载,Windows 真机尚未覆盖。alpha.4 沿用已有记录。rc.2 至 rc.5 的四个变体沿用 rc.1 行结构(rc.3 至 rc.5 的四份官方 preset 文本 sha256 与 rc.1 相同)。
 
 **提示与预设切换**：只有当前步骤确认可用的工具才会出现在补充建议中。已有其他 Bash 时不抢占其定义；TypeScript `run_code` 的 Strict 或 Legacy 说明仍随实际方言提供。诊断识别混合根和 `code_run`，不据此假定 SDK 或改写第三方程序。空白会话切到 Chat 会撤下本插件的 Bash、Native 和路径工具，其他会话不受影响。
 
-**任务与输出**：远端后台 Bash 返回宿主的任务编号。Native 新调用使用当前 Jobs，旧任务仍归原实例；服务或控制器缺失时，后台请求会被拒绝，不转前台。双流中一条需要写文件时，另一条即使已结束也一并尝试保存，避免晚读时丢掉短回执。配额不足、写入失败或管道接入失败时，请检查各流的完整性和真实退出码，不要自动重跑。
+**任务与输出**：在提供 `JobRegistry.detach` 的宿主上,前台 Bash 与 Native 作业以 `attached: true` 登记,转后台前不出现在模型可见的 `job_list`/任务列表;超时转后台或调用方结束时经 `detach` 解除前台隐藏状态,终态以 `remove` 回收,旧宿主保持原路径。远端后台 Bash 返回宿主的任务编号。Native 新调用使用当前 Jobs，旧任务仍归原实例；服务或控制器缺失时，后台请求会被拒绝，不转前台。双流中一条需要写文件时，另一条即使已结束也一并尝试保存，避免晚读时丢掉短回执。配额不足、写入失败或管道接入失败时，请检查各流的完整性和真实退出码，不要自动重跑。
 
 ## 安装(公开 npm 插件,推荐)
 

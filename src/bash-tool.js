@@ -59,6 +59,9 @@ import {
 /** The official abort code (`@deepseek-ai/dsh-tools` TOOL_ABORTED). */
 const TOOL_ABORTED = 'ABORTED'
 
+/** Marks a registry refusal proved to happen before the job starter ran. */
+const PRODUCER_NOT_STARTED = Symbol('bash producer not started')
+
 /** Official DSH_* managed-environment prefix (subprocess types.ts:13). */
 const DSH_ENV_PREFIX = 'DSH'
 
@@ -111,13 +114,13 @@ function presentBashCall(args) {
       title: args.command,
       kind: 'execute',
       rawInput: args.command,
-      content: [{ type: 'text', text: args.description }],
+      ...(args.description !== undefined ? { content: [{ type: 'text', text: args.description }] } : {}),
     }
   }
   return {
     card: 'terminal',
     title: args.command,
-    description: args.description,
+    ...(args.description !== undefined ? { description: args.description } : {}),
     ...(args.workdir !== undefined ? { cwd: args.workdir } : {}),
   }
 }
@@ -272,7 +275,7 @@ function validateBashArgs(args, effectiveMode, validateEscalation) {
   if (typeof args.command !== 'string' || args.command.trim().length === 0) {
     throw new Error('invalid command: expected a non-empty string')
   }
-  if (typeof args.description !== 'string' || args.description.trim().length === 0) {
+  if (args.description !== undefined && (typeof args.description !== 'string' || args.description.trim().length === 0)) {
     throw new Error('invalid description: expected a non-empty string')
   }
   if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) {
@@ -320,6 +323,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
   const sandboxPermissionsDescription = typeof sandboxModule?.sandboxPermissionsDescription === 'function'
     ? sandboxModule.sandboxPermissionsDescription
     : (subject) => `The narrowest wider sandbox mode for a one-shot retry of the exact ${subject} the sandbox just denied; the retry asks the user for approval.`
+  const escalationSchemaFields = sandboxModule?.ESCALATION_SCHEMA_FIELDS?.command
 
   const module = {
     // workingDirectory is NOT a service on every host this plugin claims
@@ -389,7 +393,11 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
       const resolveSandboxPolicy = (exec) => {
         if (defaultMode === undefined) return undefined
         const policy = ctx.get('sandboxPolicy')
-        return policy ? policy.resolve(exec?.agent === undefined ? {} : { session: exec.agent.session }) : undefined
+        if (!policy) return undefined
+        const request = {}
+        if (exec?.agent !== undefined) request.session = exec.agent.session
+        if (exec?.parent?.token !== undefined) request.parent = exec.parent.token
+        return policy.resolve(request)
       }
 
       const approveBashEscalation = async (mode, justification, exec, standingPolicy, host, environment) => {
@@ -424,31 +432,45 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         const background = jobs !== undefined
         const promote = background && promoteOnTimeout
 
-        const startJob = (registry, args, exec, spec) => {
+        const startJob = (registry, args, exec, spec, attached = false) => {
           let proc
           let stopped
-          const id = registry.start({
-            kind: 'bash',
-            label: args.command,
-            ...(exec.agent ? { owner: exec.agent.id } : {}),
-            output: processSources(() => proc),
-            run: () => {
-              const hooks = processJob(
-                async (signal) => {
-                  proc = await executor.execute({ ...spec, signal })
-                  return proc
-                },
-                (started) => processOutcome(started, escalationModes),
-              )
-              return {
-                done: hooks.done,
-                cancel: (reason) => {
-                  stopped = reason
-                  hooks.cancel(reason)
-                },
-              }
-            },
-          })
+          let runInvoked = false
+          const jobContract = typeof registry.detach === 'function'
+          let id
+          try {
+            id = registry.start({
+              kind: 'bash',
+              label: args.command,
+              ...(jobContract && args.description !== undefined ? { description: args.description } : {}),
+              ...(jobContract && exec.callId !== undefined ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } } : {}),
+              ...(attached && jobContract ? { attached: true } : {}),
+              ...(exec.agent ? { owner: exec.agent.id } : {}),
+              output: processSources(() => proc),
+              run: () => {
+                runInvoked = true
+                const hooks = processJob(
+                  async (signal) => {
+                    proc = await executor.execute({ ...spec, signal })
+                    return proc
+                  },
+                  (started) => processOutcome(started, escalationModes),
+                )
+                return {
+                  done: hooks.done,
+                  cancel: (reason) => {
+                    stopped = reason
+                    hooks.cancel(reason)
+                  },
+                }
+              },
+            })
+          } catch (error) {
+            if (!runInvoked && error !== null && (typeof error === 'object' || typeof error === 'function')) {
+              try { Object.defineProperty(error, PRODUCER_NOT_STARTED, { value: true }) } catch { /* frozen refusal fails closed */ }
+            }
+            throw error
+          }
           return { id, process: () => proc, stopped: () => stopped }
         }
 
@@ -459,6 +481,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             registry.kill(attached.id, owner, reason)
             const settled = await registry.wait(attached.id, timeoutMs, owner)
             if (settled.status !== 'running' && settled.status !== 'stopping') registry.remove(attached.id, owner)
+            else if (typeof registry.detach === 'function') registry.detach(attached.id, owner)
             return settled
           }
           let view
@@ -484,6 +507,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             }
           }
           if (view.status === 'running' || view.status === 'stopping') {
+            if (typeof registry.detach === 'function') registry.detach(attached.id, owner)
             const read = registry.read(attached.id, owner)
             const sandbox = attached.process()?.sandbox
             return {
@@ -510,7 +534,6 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         const parametersSpec = () => ({
           description: {
             type: 'string',
-            required: true,
             description: 'Clear, concise description of what this command does in active voice, '
               + '5-10 words (shown in the UI). Examples: "ls" → "List files in current directory"; '
               + '"git status" → "Show working tree status"; "npm install" → "Install package dependencies".',
@@ -526,7 +549,10 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           ...(background ? {
             run_in_background: { type: 'boolean', description: 'Run in the background and return a job id immediately (collect with job_output, stop with job_kill). No timeout applies.' },
           } : {}),
-          ...(escalationModes.length > 0 ? {
+          ...(escalationModes.length > 0 ? (escalationSchemaFields !== undefined ? {
+            sandbox_permissions: { ...escalationSchemaFields.sandbox_permissions, enum: [...escalationModes] },
+            justification: { ...escalationSchemaFields.justification },
+          } : {
             sandbox_permissions: {
               type: 'string',
               enum: [...escalationModes],
@@ -537,7 +563,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
               description: 'Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. '
                 + 'Use the language of the user’s current request.',
             },
-          } : {}),
+          }) : {}),
         })
 
         /**
@@ -597,6 +623,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             const jobId = jobs.start({
               kind: 'bash',
               label: args.command,
+              ...(args.description !== undefined ? { description: args.description } : {}),
               ...(exec.callId !== undefined ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId } } : {}),
               ...(exec.agent ? { owner: exec.agent.id } : {}),
               run: started.run,
@@ -675,8 +702,14 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             const spec = executor.resolve({ ...request, onExpiry: 'none' })
             // Admission can fail after run() has started. Never replay a
             // potentially side-effecting producer as a second foreground call.
-            const attached = startJob(jobs, args, exec, spec)
-            return waitOnJob(jobs, attached, exec, spec)
+            let attached
+            try {
+              attached = startJob(jobs, args, exec, spec, true)
+            } catch (error) {
+              if (error?.[PRODUCER_NOT_STARTED] !== true) throw error
+              warn(`bash: job registration refused, running in foreground with timeout kill: ${String(error)}`)
+            }
+            if (attached !== undefined) return waitOnJob(jobs, attached, exec, spec)
           }
           const spec = executor.resolve({ ...request, signal: exec.signal })
           const foreground = await executor.execute(spec)
@@ -718,14 +751,18 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           presentCall: presentBashCall,
           presentResult: presentBashResult,
         })
-        if (routing) Object.defineProperty(definition, 'description', { enumerable: true, get() {
+        const toolDefinition = {
+          ...definition,
+          parameters: { ...definition.parameters, required: ['description', 'command'] },
+        }
+        if (routing) Object.defineProperty(toolDefinition, 'description', { enumerable: true, get() {
           // A getAll wrapper may be projecting this very description (#53).
           // Only the step prompt has a captured tool set for companion hints.
           const own = { name: 'bash', description: bashDescription() }
           applyToolRouting([own], routing.options())
           return own.description
         } })
-        return definition
+        return toolDefinition
       }
     },
   }

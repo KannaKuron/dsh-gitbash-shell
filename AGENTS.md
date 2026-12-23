@@ -17,18 +17,21 @@
 - 下一轮适配重新从 `main` 开同名 `alpha适配` 分支,不复用上一轮的分支;已合并的旧分支可删。
 - 本纪律与各仓库的「变更记录纪律」并列:CHANGELOG 记录改了什么,分支记录这一轮改动的边界。
 
-## 宿主基线与双代兼容纪律(2026-12-13 起)
+## 宿主基线与多代兼容纪律(2026-12-13 起)
 
-- 运行时服务 `engines.dsh` 声明的下限(当前 `0.2.2-rc.1`),同一份代码同时覆盖**两代宿主**:
-  0.2.2-rc.5(与 0.2.3-alpha.4 同代)与 0.3.0-rc.1 / 0.3.0-rc.2。两代差异**一律运行时探测**(服务/包/方法形状,
-  `typeof` 与 `ctx.get`),绝不按版本号分支;探测点在 `src/tool-face.js`(工具面 getAll vs
-  definitions/schemas、根接口、exec.host 与 exec.environment 绑定)。两代远端适配从各自的
+- 运行时服务 `engines.dsh` 声明的下限(当前 `0.2.2-rc.1`),同一份代码兼容**三代宿主**:
+  0.2.2-rc.5(与 0.2.3-alpha.4 同代)、0.3.0-rc.1 至 0.3.0-rc.5,与 0.4.0-alpha.1。各代差异**一律运行时探测**
+  (服务/包/方法形状,`typeof` 与 `ctx.get`),绝不按版本号分支;探测点在 `src/tool-face.js`(工具面 getAll vs
+  definitions/schemas、根接口、exec.host 与 exec.environment 绑定)。远端适配从各自的
   ctx.execHosts / ctx.environments 取服务，执行与结果映射共用 `src/remote-bash.js`。
-  组合行由 `src/index.js` 的 `probeHostExtras` 探测(PTC 根行
-  tool-registry-ptc vs tool-executor-ptc、tool-document vs tool-office 等)。
+  组合行由 `src/index.js` 的 `probeHostExtras` 探测(PTC 根行 tool-registry-ptc vs tool-executor-ptc、
+  tool-document vs tool-office、progress-updates 以及 workflow-ptc/tool-workflow 是否存在)。
+  alpha.1 的根级 subagent 行、persona 文案和工具描述由 `hostExtras.progressUpdates`/`workflow` 选择;
+  Jobs 前台隐藏状态由 `JobRegistry.detach` 探测启用,description author 字段与
+  `ESCALATION_SCHEMA_FIELDS.command`/`SandboxPolicyRequest.parent` 按宿主导出或调用方能力传递。
   下限变更时同步 `package.json` / `dsh.plugin.json` / README / AGENTS / CHANGELOG 与测试;
-  删除任何旧路径前必须先证明两代都不再需要它(仅"新宿主能用"不够)。
-- 每次 dsh 大版本或破坏性 rc 适配,重做全仓审计:删除两代宿主都不再需要的设置面、物化资产与测试夹具;旧注释改写成当前契约,不把历史当现状。双代探测本身是当前契约,不得当成"历史探测"清掉。
+  删除任何旧路径前必须先证明各仍支持的宿主代都不再需要它(仅"新宿主能用"不够)。
+- 每次 dsh 大版本或破坏性 rc 适配,重做全仓审计:删除各代宿主都不再需要的设置面、物化资产与测试夹具;旧注释改写成当前契约,不把历史当现状。多代探测本身是当前契约,不得当成"历史探测"清掉。
 - 必须保留并写明理由:用户数据迁移(旧物化树、旧 profile 行字段)、跨插件主动兼容(dsh-ops / FastCtx / dsh-ptc-cordis-preset / better-sidebar / terminal bundle)、平台分支、可选官方能力的按包探测与降级。
 - 清理不得改变用户数据:只删 marker 判定为 unmodified 的旧物化树;用户手改或外来目录绝不碰。
 
@@ -60,7 +63,7 @@
 4) 发布 `gitBash` 宿主能力服务供 dsh-ptc-cordis-preset 联动。
 
 ## 核心不变量(改代码前必读)
-0. **声明式唯一路径(v0.32.0 起)**:宿主下限 `>=0.2.2-rc.1`(双代:0.2.2-rc.5 与 0.3.0-rc.1,差异运行时探测)(兼容门禁 `plugin-compatibility.ts` 优先读 `engines.dsh`,只要存在该字段就忽略 peer,`semver.satisfies` 以 `includePrerelease: true` 求值;peer 同步声明同一 range 并标 `peerDependenciesMeta.optional`,否则 autoInstallPeers 场景下对只有 prerelease 的 `@deepseek-ai/dsh` 解析失败),**era/物化/present/rows/detectPeerCoverage 已全部删除**——`apply()` 直走声明式注册 `runDeclarativeEra`(v0.35.0 起受 `variantPresets` 开关门控,默认关=desired 为空集,见 §4l),双代共走这一条声明式路径,差异只体现在 hostExtras 探测出的行方言。要点:四个变体由 `pluginsFor({ kind, skillsDir, hostExtras })` / `minimalPluginsFor({ bashPath })` 生成行集(`src/compositions.js`,镜像官方 0.3.0-rc.1 / 0.2.2-rc.5 两套 standard/minimal/ptc/cordis 行切分 + Git Bash 增量;可选行由 `hostExtras` 按包探测(见第 8 条);minimal 变体由 `minimalPluginsFor({ bashPath, hostExtras })` 生成;minimal 的 PTY 行 `bashPath` 由 index.js 经 `minimalPtyBashPath(readBashResolution)` 每次注册时懒解析喂入——解析失败兜底可见默认路径,见 §4h 的两条硬边界与 issue #15);cordis 变体的 skills 直接指向 `@deepseek-ai/dsh-agent-preset` 包旁目录(现场解析,不拷贝);**preset id 永不随官方改名**(`code-gitbash` 保持历史 id——会话钉在 id 上,改名即 preset not found);预设清单沿用行配置 `presets`(Config 的普通字段,改动触发重挂载);reconcile 必须**先退役再注册**(宿主 registry 拒绝重复 id,与 dsh-ptc-cordis-preset v0.16.0 的翻转教训同款)。**设置面**:host 半**顶层 await 经 `src/schemastery.js` 解析 schemastery** 并导出 `Config`(开关直接 `.volatile()`;拿不到 schemastery 时 `Config = undefined`,插件照常挂载;取哪一份由**语义能力**决定,见 §4k),apply 内 `makeLiveReader(ctx, config)` 供所有翻译层消费点(shellEnv 解析器、prompt 组装、tools/execute、post-execute、posix 指示闭包、adoptSidebar)逐次读取;client 半经 `configForms` 挂详情页设置卡;**挂载行 id `gitbash-shell`**(同时是 configForms key)。**绝不用顶层静态 peer import(v0.24.3 加固)**:`@deepseek-ai/schemastery` 是 peer,普通 Node 从本包位置解析不到它;顶层静态 import 一旦失败,dsh Loader 把插件行的导入失败当**非致命跳过**(`vendor/loader/src/config/entry.ts` `_init()`:logger.error + return,永不建 fiber)⇒ 本插件连 preset 变体、执行器接线与 client 半全部消失,而宿主日志全绿(与 dsh-better-workspace issue #9 同一失败类;已用"除静态 peer import 外完全相同"的夹具插件实证)。冒烟有"不得出现静态导入行"断言。**legacy settings 面已整体删除(v0.32.1)**:宿主侧的 namespace 注册块、makeLiveReader/dialectSettings 的 era 探测、四个 settings.get(ns) 读取器与 client 半的 settingsScope 注入 + settings.plugin.item 旧座位全部移除(宿主 settings 服务只余 describe/update;冒烟守卫「源码不得再出现 settings.register/SETTINGS_NAMESPACE」);设置面只剩行 Config + configForms 详情页卡这一条路。
+0. **声明式唯一路径(v0.32.0 起)**:宿主下限 `>=0.2.2-rc.1`(兼容 0.2.2-rc.5、0.3.0-rc.* 与 0.4.0-alpha.1,差异运行时探测)(兼容门禁 `plugin-compatibility.ts` 优先读 `engines.dsh`,只要存在该字段就忽略 peer,`semver.satisfies` 以 `includePrerelease: true` 求值;peer 同步声明同一 range 并标 `peerDependenciesMeta.optional`,否则 autoInstallPeers 场景下对只有 prerelease 的 `@deepseek-ai/dsh` 解析失败),**era/物化/present/rows/detectPeerCoverage 已全部删除**——`apply()` 直走声明式注册 `runDeclarativeEra`(v0.35.0 起受 `variantPresets` 开关门控,默认关=desired 为空集,见 §4l),各代共走这一条声明式路径,差异只体现在 hostExtras 探测出的行方言。要点:四个变体由 `pluginsFor({ kind, skillsDir, hostExtras })` / `minimalPluginsFor({ bashPath })` 生成行集(`src/compositions.js`,镜像官方 0.3.0-rc.1、0.2.2-rc.5 与 0.4.0-alpha.1 适用的 standard/minimal/ptc/cordis 行切分 + Git Bash 增量;可选行由 `hostExtras` 按包探测(见第 8 条);minimal 变体由 `minimalPluginsFor({ bashPath, hostExtras })` 生成;minimal 的 PTY 行 `bashPath` 由 index.js 经 `minimalPtyBashPath(readBashResolution)` 每次注册时懒解析喂入——解析失败兜底可见默认路径,见 §4h 的两条硬边界与 issue #15);cordis 变体的 skills 直接指向 `@deepseek-ai/dsh-agent-preset` 包旁目录(现场解析,不拷贝);**preset id 永不随官方改名**(`code-gitbash` 保持历史 id——会话钉在 id 上,改名即 preset not found);预设清单沿用行配置 `presets`(Config 的普通字段,改动触发重挂载);reconcile 必须**先退役再注册**(宿主 registry 拒绝重复 id,与 dsh-ptc-cordis-preset v0.16.0 的翻转教训同款)。**设置面**:host 半**顶层 await 经 `src/schemastery.js` 解析 schemastery** 并导出 `Config`(开关直接 `.volatile()`;拿不到 schemastery 时 `Config = undefined`,插件照常挂载;取哪一份由**语义能力**决定,见 §4k),apply 内 `makeLiveReader(ctx, config)` 供所有翻译层消费点(shellEnv 解析器、prompt 组装、tools/execute、post-execute、posix 指示闭包、adoptSidebar)逐次读取;client 半经 `configForms` 挂详情页设置卡;**挂载行 id `gitbash-shell`**(同时是 configForms key)。**绝不用顶层静态 peer import(v0.24.3 加固)**:`@deepseek-ai/schemastery` 是 peer,普通 Node 从本包位置解析不到它;顶层静态 import 一旦失败,dsh Loader 把插件行的导入失败当**非致命跳过**(`vendor/loader/src/config/entry.ts` `_init()`:logger.error + return,永不建 fiber)⇒ 本插件连 preset 变体、执行器接线与 client 半全部消失,而宿主日志全绿(与 dsh-better-workspace issue #9 同一失败类;已用"除静态 peer import 外完全相同"的夹具插件实证)。冒烟有"不得出现静态导入行"断言。**legacy settings 面已整体删除(v0.32.1)**:宿主侧的 namespace 注册块、makeLiveReader/dialectSettings 的 era 探测、四个 settings.get(ns) 读取器与 client 半的 settingsScope 注入 + settings.plugin.item 旧座位全部移除(宿主 settings 服务只余 describe/update;冒烟守卫「源码不得再出现 settings.register/SETTINGS_NAMESPACE」);设置面只剩行 Config + configForms 详情页卡这一条路。
 
 1. **执行器替换 full-access argv；Windows 未验证受限能力必须 fail-closed**:
    沙箱/生命周期基础设施沿用 `@deepseek-ai/dsh-bash-sandbox`;full-access 必须显式 Git for Windows
@@ -375,15 +378,18 @@
    `time-context`/`tool-schedule` 两行,极简 preset 新增 image-only `tool-fs` 与专属 compaction 组
    (`isolate` 仅 compaction、无 pruner),alpha.4 起全工具 preset 另有 `tool-plugin-market`
    (standard/ptc 关、cordis 随 profileContext);alpha.3 已把 `schedule_*` 从 subagent 的
-   `toolFilter.deny` 移除 ⇒ 插件侧**不再产出任何 toolFilter**。0.3.0-rc.1 的四份 preset 文本与 alpha.4 完全相同(sha256 未变,只新增 chat 预设与 order 位移)。
+   `toolFilter.deny` 移除 ⇒ 插件侧**不再产出任何 toolFilter**。0.3.0-rc.1 至 rc.5 的四份 preset 文本与 0.3.0-alpha.4 完全相同(sha256 核对相同;rc.1 只新增 chat 预设与 order 位移)。
+    0.4.0-alpha.1 在 persona 后加入 progress-updates、删除 delegation 组与 workflow-ptc/tool-workflow、
+    将三个 subagent 行提到根级,并在 cordis persona 追加定制 Harness 的说明;聊天预设新增的
+    optional-working-directory-context/tool-registry-native 不属于本插件的四个变体。
    宿主下限已是 `0.2.2-rc.1`,这些行仍由 `probeHostExtras(ctx)` 从 **`ctx.baseUrl`**(行挂载同一解析基准)逐包 `require.resolve`
    探测(time-context、tool-schedule、plugin-market/tools、compaction-basic、tool-document/tool-office、
-   tool-registry-ptc/tool-executor-ptc),可用才加行
+   tool-registry-ptc/tool-executor-ptc、progress-updates、workflow-ptc 与 tool-workflow),可用才加行
    (`timeContext`/`toolSchedule`/`pluginMarket` 仅 standard/ptc/cordis 三个 kind,`compaction`
    仅 minimal,`document` 仅 standard/ptc)。官方三套 full preset 自 alpha.3 起 `tool-fs` 无 config、
    `apply_patch` 随 `edit` 默认开启,本插件不再写 `applyPatch: false`;minimal 的 `tool-fs` 仍
    `read: false`/`edit: false`,因此 minimal 变体保持不提供 apply_patch。`tool-subagent-control` 现在
-   恒写 `interrupt: false`(0.2.3 的官方行方言),不再需要探针兼作方言判定。
+   恒写 `interrupt: false`;`modelSelection`/`modelDiscovery` 与 alpha.1 根级三个 subagent 行的配置一致。
    探测每 boot 一次、reconcile 重注册复用;任何解析异常降级为「不可用」。**不要**把这些行
    写成无条件(包缺失会拒绝整棵挂载)。官方下一版再加行时:先重跑
    `tests/align-official.mjs`(pins 换新 sha)再决定是否新增探测位。
@@ -446,9 +452,10 @@
       `schemas`/`definitions`/`selectExecutor`/`executable`,只余 `register`/`include`/`get`/`getAll`/
       `restrict`/`guard`/`execute`/`setRoot`。native root 的 `getAll(scope)` 列每个可见工具;PTC root
       只回 `run_code`(program bindings 故意不暴露在 `ctx.tools` 上)。
-      **双代现状**:0.2.2-rc.5 只有 `tool-executor-native`/`tool-executor-ptc` 与
-      `definitions`/`schemas`,0.3.0-rc.1 只有 `tool-registry-*` 与 `getAll`,本插件按探测结果产出对应方言
-      (`src/tool-face.js`、`probeHostExtras`)。
+      **各代现状**:0.2.2-rc.5 只有 `tool-executor-native`/`tool-executor-ptc` 与
+      `definitions`/`schemas`,0.3.0-rc.1 至 rc.5 与 0.4.0-alpha.1 只有 `tool-registry-*` 与 `getAll`
+      (alpha.1 删除 `@deepseek-ai/dsh-agent-tool-presentation` 与 workflow 包,新增 `progress-updates`),
+      本插件按探测结果产出对应方言(`src/tool-face.js`、`probeHostExtras`)。
       每次跟随升级必须额外核对:①`packages/core/tool-registry-*` / `tool-executor-*` 是否新增/改名
       (PTC 形的行名必须与当前代官方 preset 一致,不能只对最新代);②`packages/bundle/web-app/presets/*.patch.yml`
       里 `!!js` 条件行(如 `!!js "!ctx.get('profileContext')"`)对应的服务是否可从 ctx 读到
@@ -677,7 +684,7 @@
        `src/bash-tool.js` 的 `onRegistered?.()`,由 `waitRegistered` 有界等待确认;超时才抛
        `bash tool did not register for this agent`。extraModules 的 `applied` 标志保持。
      - **description getter 重入**。第三方 `getAll` 包装可在返回前投影工具 schema（`dsh-tool-manager` 的 `beforeRead` → `schemas`），投影又读取 `description`。自有 Bash getter 只读设置和本工具描述，禁止枚举注册表。改 getter 或 routing 时跑 `tests/compatibility-regressions.mjs` 的 issue #53 用例，验证直接读取及 `getAll` 内投影均不增加枚举次数。
-     - 可选工具提示由 `src/tool-routing.js` 的 `stepRoutingHintFor` 组装。新宿主取当前 agent 的 `toolStep.declarations` 与 `getAll(agent)` 中相同的定义，旧宿主取 `toolSet.view(agent)`。两代都须确认本插件的 Bash 在场。工具重名检查由 `src/tool-ownership.js` 负责。
+     - 可选工具提示由 `src/tool-routing.js` 的 `stepRoutingHintFor` 组装。新宿主取当前 agent 的 `toolStep.declarations` 与 `getAll(agent)` 中相同的定义，旧宿主取 `toolSet.view(agent)`。各代都须确认本插件的 Bash 在场。工具重名检查由 `src/tool-ownership.js` 负责。
      - **客户端「插件联动」fold 不再看 `configForms`**:ptc-cordis v0.29.0 的空 Config 不再服务
        `ptc-cordis` 命名空间,`snapshot.status === 'ready'` 恒假。判据改成
        `slots.entries('plugins.bundle.config')` 里是否存在 `options.key === 'dsh-ptc-cordis-preset'`
@@ -688,6 +695,8 @@
 ## 当前宿主测试与配置所有权
 
 - 宿主预览使用真实 Native/Ptc executor，`tools.execute({calls,...})` 返回 `results`；不得用旧单调用签名或给 registry 打兼容补丁。
+- alpha.1 Bash 与 Native 前台作业在启动前以 `attached: true` 注册,模型可见任务列表忽略这些行,插件诊断的 Jobs 计数也跳过它们。超时或调用方结束时,未终结作业先 `detach` 再读输出,终态一律 `remove`;旧宿主没有这些方法时不传新字段。前台受理在 producer 未启动时拒绝才可回退原前台执行,已启动后受理失败不得重放。
+- alpha.1 的 Bash `description` author 参数可省略,展示块仅在存在时携带;最终工具 schema 仍要求非空 `description` 与 `command`。升级参数 schema 先读官方 `ESCALATION_SCHEMA_FIELDS.command`,策略解析传递调用方与 `parent.token`。
 - 路由文案由自有 Bash definition 与 PTC prompt section 提供；`system-prompt/assemble` 不拥有工具声明，修改 `getAll()` 返回对象的副本不会进入模型请求。
 - 持久终端补全按宿主代际分两条：alpha.3+ 只给 `optional-terminal-panel` 的 `config.preferredShells` 补 `['bash']`（已有非 bash 首位/空数组/非字面量一律 `kept-user-choice`）；旧代际仍写 `shellPath`。旧 `optional-terminal-bash`/`optional-terminal-pwsh` 行只按本插件签名清理（bash disabled:false 且 shellPath 等于已验证 Git Bash、pwsh disabled:true 无 shellPath），任何额外字段都不动。整个读改写使用与 configEditor 相同的 profile 锁；`autoTerminalShell` 关闭或面板被禁用时一律只读。
 - dsh-ops 只恢复 `.gitbash-ops-ownership.json` 记录的实际修改字段；原有 false、不明来源的历史 false 和后续用户选择不得认领。恢复的是**原形状**：原本没有 override 的模式删除该字段，不写成显式 `bash: true`。重试计时器、正在进行的接管与恢复都由注入 scope 管理。
@@ -745,10 +754,11 @@
 ## 验证清单(改动后)
 
 1. `npm test` 全绿;
-2. 真机验证(隔离 `DSH_HOME` + 含 `@deepseek-ai/dsh-web-app` 的 profile):启动 →
+2. 真机验证(隔离 `DSH_HOME` + 含 `@deepseek-ai/dsh-web-app` 的 profile):默认 `variantPresets: false` 不注册变体;
+   在隔离 profile 的行配置打开 `variantPresets: true` 后启动 →
    `registered 4 preset(s) declaratively (standard-gitbash, minimal-gitbash, code-gitbash, cordis-gitbash)`
-   → 模式选择器出现四个 `* · Git Bash` 变体;Windows 上另验:新会话 bash 工具存在、
-   `command -v bash` 指向 Git 安装目录(mac 上 shell 解析失败日志为设计内行为)。
+   → 模式选择器出现四个 `* · Git Bash` 变体且可切换挂载、无 pageerror;Windows 上另验:新会话 bash 工具存在、
+   `command -v bash` 指向 Git 安装目录(mac 上 shell 解析失败日志为设计内行为,客户端状态路由只报既有 404 网络日志)。
 3. 组合改动后:用 cordis 会话跑 `agentPresets.standingKeyFor('<variant>')` 挂载校验;
 4. 旧物化残留清理改动:手造带 marker 的 unmodified 树 → 启动被删 + 日志;篡改文件成
    user-modified → 保留 + 提示;无 marker 的 foreign 目录 → 绝不碰。

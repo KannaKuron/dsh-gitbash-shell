@@ -3,6 +3,20 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.61.0 — 2026-12-24
+
+**类型**: feat / fix / test / docs（适配 DSH 0.4.0-alpha.1；保留 0.2.2-rc.5、0.3.0-rc.1 至 rc.5 兼容，`engines.dsh` 下限仍为 `>=0.2.2-rc.1`）
+
+- **宿主组合**　运行时探测新增 `progress-updates`、`workflow-ptc`、`tool-workflow` 包。提供 `progress-updates` 或缺少旧 workflow 包时，standard/PTC/cordis 在 persona 后启用进度更新、取消 delegation 组与 workflow 两行、把三个 subagent 行放到根级并沿用 `interrupt: false`、`modelSelection`、`modelDiscovery` 配置；cordis persona 增加定制 DeepSeek Harness 的说明，现代宿主的 standard/PTC 展示描述改为进度更新与子代理（不再宣称工作流）；旧宿主保持原行集、提示词与展示描述。PTC 继续使用 `tool-registry-ptc`/`tool-registry-native`，不引用已删除的 `@deepseek-ai/dsh-agent-tool-presentation`。`tests/align-official.mjs` 固定四份 alpha.1 官方 preset 的 sha256 并逐行对齐通过。
+- **Bash 前台作业与描述**　检测到 `JobRegistry.detach` 时，前台 Bash 以 `attached: true` 登记并携带 `description`/`toolCall`，转后台前不出现在模型可见的 `job_list` 中；超时提升先 `detach` 再读一次输出，调用方中止/准备超时先终止并清理，终态以 `remove` 回收。受理在 producer 尚未启动时同步失败会告警并回退原前台超时执行；producer 已启动后的任何失败都不重放。Bash 与 Native 的诊断 Jobs 计数排除 `attached` 行。Bash 的 author `description` 可省略且展示块仅在存在时携带，最终 schema 仍要求非空 `description` 与 `command`。
+- **Native 前台作业**　`gitbash_native` 同样使用 `attached`/`detach`：提升前隐藏、提升后 `delivery.background` 且只读一次，终态回收；调用方中止先 kill 并等待，再解除隐藏。直接后台调用不标记前台，没有 `detach` 的旧宿主沿用原路径。
+- **沙箱与权限参数**　Bash 升级权限字段优先复用官方 `ESCALATION_SCHEMA_FIELDS.command` 并保留本插件允许的模式，旧宿主回退原参数定义；解析策略时把调用方与 `parent.token` 传入宿主，使嵌套调用的已注册权限生效。
+- **全仓核对**　alpha.1 其余变更不触及本插件的消费面：`exec-host-policy` 改名、`agent/request-finish`、`AgentFactory.start`、`SessionPersistence` 新抽象成员、`auxiliary-model-*`、workspace/会话存储与持久终端均未由本插件直接实现或引用；`src/` 无已删除的 `agent-tool-presentation`、`workflow-engine`、`agentCarrier`、`parentAgentOptionsForDelegation` 等引用。官方 terminal-controller 行、shell/boot 图锚点与方言/接管逻辑不需要改动。
+- **单测**　`npm test`：506 项，504 通过、0 失败、2 项既有平台跳过。新增回归覆盖 alpha.1 进度更新行位置、三个根级 subagent 行及其配置/顺序、standard/PTC/cordis persona 文案与展示描述、旧代 workflow delegation 与文案保持，以及前台 attached 隐藏/成功提升 `detach`+`read` 一次/中止/终态 `remove`、同步受理拒绝仅启动一次、启动后失败不重放、省略及非法 `description`、官方升级 schema 与 `parent.token`、Native 提升/终态/直接后台/中止，以及诊断排除 attached 行。
+- **隔离真机（dsh 0.4.0-alpha.1，macOS arm64）**　以 `npm pack` 产物安装到独立 `DSH_HOME=/tmp/gitbash-shell-040a1` 的 web profile，使用 `/tmp/dsh-040a1` CLI 在 127.0.0.1:38471 启动。默认 `variantPresets: false` 日志确认 `progress-updates + root subagents` 的现代宿主行并启用行内补位；仅在隔离 profile 打开 `variantPresets: true` 后注册 `standard-gitbash`、`minimal-gitbash`、`code-gitbash`、`cordis-gitbash` 四个变体。用缓存 Chromium 经 CDP 打开隔离页面，逐个切换四种「Git Bash」模式，确认页面标题、编辑区与挂载完成，无 `pageerror`、无未捕获异常、无 `console.error`。日志中的 `patch: entry "better-sidebar" not found` 是可选联动缺失的既有诊断。
+- **真机限制**　本机为 macOS，未在 Windows 真机或桌面安装上验证 Git Bash 实际执行、PATH/终端接管与 Windows 原生进程；客户端在非 win32 上保持原有平台门，仍会探测只在 win32 注册的 `/dsh-gitbash-shell/api/status` 并留下两条既有 404 网络日志（不属于页面异常，本版未改其平台行为）。旧代宿主本轮仅以源码核对、官方 preset 哈希和单测回归确认，未重跑 Windows 真机。
+- **文档与发布元数据**　README 中英文与 AGENTS 同步多代运行时探测、alpha.1 行方言、前台作业语义和验证清单；`package.json`、`dsh.plugin.json`、`package-lock.json` 版本升至 0.61.0，`dsh.compatibility.dshReleases` 登记 0.4.0-alpha.1。
+
 ## v0.60.3 — 2026-12-18
 
 **类型**: fix / test（合并 [PR #66](https://github.com/KannaKuron/dsh-gitbash-shell/pull/66)，感谢 @youyv）

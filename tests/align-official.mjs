@@ -10,10 +10,12 @@
  *   node tests/align-official.mjs [/path/to/deepseek-harness]
  *   DSH_HARNESS_SRC=/path/to/deepseek-harness node tests/align-official.mjs
  *
- * Two host generations are supported from v0.59.0 (owner constraint). The
- * audit pins the declared minimum 0.2.2-rc.1, a later 0.2.2-rc.5 release and
- * the current 0.3.0-rc.2 release, then picks the row dialect by host content:
+ * Three host generations are supported. The audit pins the declared minimum
+ * 0.2.2-rc.1, a later 0.2.2-rc.5 release, 0.3.0-rc.2 and 0.4.0-alpha.1, then
+ * picks the row dialect by host content:
  *
+ *   dsh-v0.4.0-alpha.1: progress-updates after persona, root-level subagent
+ *                    tools without the retired workflow engine rows.
  *   dsh-v0.3.0-rc.1  (and 0.2.3-alpha.4): tool-registry-ptc, tool-document,
  *                    tool-cordis on standard, plugin-manager gated on profile
  *                    context everywhere.
@@ -42,6 +44,12 @@ import { minimalPluginsFor, pluginsFor } from '../src/compositions.js'
  * tool-schedule, plugin-market, compaction, office/document) are package-probed
  * at runtime, so oursOf passes the full-probe hostExtras set below. */
 const GENERATIONS = {
+  'dsh-v0.4.0-alpha.1': {
+    standard: '9319099c4137596bee93ce923f8b87ccb5144d99ebdd8c72748cd8b70c834358',
+    cordis: 'd55232524b2c635732be53bae96ec1a7d5d8e63df6518e2324d35359ab4398e0',
+    ptc: 'ad708c3b4e9734f90539e2b789838a3d2f049b3e079f89fab0341becde2f945a',
+    minimal: 'fe16a3f788cda556b6c03029e4310a01e666ba749a26eca657911a1e3a71afc2',
+  },
   'dsh-v0.2.2-rc.1': {
     standard: '3006cc3780cddaa7fb0089e5854e6bbef4409cf1d425930fd835226b95660afd',
     cordis: '0e8f611644b3c36249808c4d7eb7a40d78006d04da6b55eef1a42797a5a34355',
@@ -67,6 +75,7 @@ const GENERATIONS = {
  * installed package tree). */
 function generationOf(standardText) {
   const ids = rowsOf(standardText).map((row) => row.id)
+  if (ids.includes('progress-updates')) return 'dsh-v0.4.0-alpha.1'
   if (ids.includes('tool-office')) return 'dsh-v0.2.2-rc.5'
   if (ids.includes('tool-document')) return 'dsh-v0.3.0-rc.1'
   if (ids.includes('tool-skill')) return 'dsh-v0.2.2-rc.1'
@@ -175,11 +184,13 @@ function oursOf(variant, platform, generation) {
   // this audit. This pure composition module has no imports or runtime effects.
   const source = readFileSync(new URL('../src/compositions.js', import.meta.url), 'utf8').replace(/^export /gm, '')
   const compose = new Function('process', source + '\nreturn pluginsFor')({ platform: platform === 'win32' ? 'win32' : 'linux' })
-  const dialect = generation === 'dsh-v0.2.2-rc.1'
-    ? { toolExecutorPtc: true }
-    : generation === 'dsh-v0.2.2-rc.5'
-      ? { toolOffice: true, toolExecutorPtc: true }
-      : { office: true, toolRegistryPtc: true }
+  const dialect = generation === 'dsh-v0.4.0-alpha.1'
+    ? { office: true, toolRegistryPtc: true, progressUpdates: true, workflow: false }
+    : generation === 'dsh-v0.2.2-rc.1'
+      ? { toolExecutorPtc: true }
+      : generation === 'dsh-v0.2.2-rc.5'
+        ? { toolOffice: true, toolExecutorPtc: true }
+        : { office: true, toolRegistryPtc: true }
   return flatten(compose({
     kind,
     skillsDir: kind === 'cordis' || kind === 'standard' ? '<skillsDir>' : undefined,

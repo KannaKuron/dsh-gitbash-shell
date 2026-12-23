@@ -53,6 +53,9 @@ function jobCounts(tracked) {
     const rows = agent.ctx.get('jobs')?.list?.(owner)
     if (!Array.isArray(rows)) return
     for (const row of rows) {
+      // Foreground calls are attached until promoted; job_list exposes only
+      // detached background jobs.
+      if (row.attached === true) continue
       if (row.owner === undefined ? !includeUnowned : row.owner !== owner) continue
       if (row.status === 'running' || row.status === 'stopping') running++
       else if (['completed', 'killed', 'failed'].includes(row.status)) finished++

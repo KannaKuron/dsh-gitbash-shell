@@ -12,10 +12,12 @@ const request = patch => ({ description: 'Fixed native review sentinel', executa
 
 // Actual repository Cordis lifecycle; controlled Jobs/executor seam, no OS spawn,
 // artifacts, environment reads, profile changes or timers needed for promotion.
-async function promotionFixture(t, { lossy = false, gapBefore = false, gapChannel = 'stdout', spillPaths = [], mode = 'danger-full-access', controller = true } = {}) {
+async function promotionFixture(t, { lossy = false, gapBefore = false, gapChannel = 'stdout', spillPaths = [], mode = 'danger-full-access', controller = true, modern = false, wait: waitResult } = {}) {
   const root = new Context()
   const definitions = new Map()
   const disposers = []
+  const events = []
+  const entries = []
   const counts = { admission: 0, reads: 0, workspace: 0, artifact: 0, spawn: 0 }
   let finish, hooks, started
   const ready = new Promise(resolve => { started = resolve })
@@ -57,13 +59,39 @@ async function promotionFixture(t, { lossy = false, gapBefore = false, gapChanne
   const jobs = {
     start(spec) {
       counts.admission++
+      events.push(['start', spec])
       if (!controller) throw new Error('no job controller')
+      entries.push({ id: 'fixed-owned-job', attached: spec.attached === true })
       hooks = spec.run()
       return 'fixed-owned-job'
     },
-    async wait() { await ready; await Promise.resolve(); return { status: 'running' } },
-    read() { counts.reads++; return { chunks: counts.reads === 1 ? chunks : [], lossy, job } },
-    kill() { hooks.cancel('fixed cleanup') },
+    async wait(id, timeoutMs, owner, signal) {
+      events.push(['wait', id, timeoutMs, owner, signal !== undefined])
+      await ready
+      await Promise.resolve()
+      if (waitResult) return waitResult({ id, timeoutMs, owner, signal, entries, hooks, finish })
+      return { status: 'running' }
+    },
+    read(id, owner) {
+      events.push(['read', id, owner])
+      counts.reads++
+      return { chunks: counts.reads === 1 ? chunks : [], lossy, job }
+    },
+    kill(id, owner, reason) { events.push(['kill', id, owner, reason]); hooks.cancel(reason ?? 'fixed cleanup') },
+    ...(modern ? {
+      detach(id, owner) {
+        events.push(['detach', id, owner])
+        const entry = entries.find(value => value.id === id)
+        if (!entry) throw new Error('detach of unregistered job')
+        entry.attached = false
+      },
+      remove(id, owner) {
+        events.push(['remove', id, owner])
+        const index = entries.findIndex(value => value.id === id)
+        if (index < 0) throw new Error('remove of unregistered job')
+        entries.splice(index, 1)
+      },
+    } : {}),
   }
   for (const [name, service] of Object.entries({
     sandboxPolicy: { resolve: () => mode === undefined ? undefined : ({ mode }) },
@@ -86,9 +114,9 @@ async function promotionFixture(t, { lossy = false, gapBefore = false, gapChanne
     if (hooks) await hooks.done
     for (const dispose of disposers.reverse()) await dispose()
   })
-  return { counts, jobs,
-    run: () => definitions.get('gitbash_native').execute(request({ timeoutMs: 1000 }), {
-      agent: { id: 'fixed-owner', ctx: root, session: {} }, signal: new AbortController().signal,
+  return { counts, jobs, events, entries, ready, finishProcess: () => finish?.(),
+    run: (execOverrides = {}, patches = {}) => definitions.get('gitbash_native').execute(request({ timeoutMs: 1000, ...patches }), {
+      agent: { id: 'fixed-owner', ctx: root, session: {} }, signal: new AbortController().signal, ...execOverrides,
     }),
   }
 }
@@ -134,6 +162,79 @@ test('R04: controller admission refusal cannot start an executor', async t => {
   assert.equal(f.counts.admission, 1)
   assert.equal(f.counts.artifact, 0)
   assert.equal(f.counts.spawn, 0)
+})
+
+test('alpha1: native foreground attaches, stays out of job_list, then promotes by detaching once', async t => {
+  let visibleDuringWait
+  const f = await promotionFixture(t, { modern: true, wait({ entries }) {
+    visibleDuringWait = entries.filter(entry => entry.attached !== true)
+    return { status: 'running' }
+  } })
+  const value = await f.run({ callId: 'native-call', rootCallId: 'native-root' })
+  const spec = f.events.find(event => event[0] === 'start')[1]
+  assert.equal(spec.attached, true)
+  assert.equal(spec.description, request().description)
+  assert.deepEqual(spec.toolCall, { callId: 'native-call', rootCallId: 'native-root' })
+  assert.equal(spec.owner, 'fixed-owner')
+  assert.deepEqual(visibleDuringWait, [])
+  assert.equal(value.kind, 'promoted')
+  assert.equal(value.jobId, 'fixed-owned-job')
+  assert.equal(f.entries[0].attached, false, 'promoted job remains addressable and visible')
+  assert.equal(f.counts.reads, 1)
+  assert.deepEqual(f.events.map(event => event[0]), ['start', 'wait', 'detach', 'read'])
+  assert.equal(f.events.find(event => event[0] === 'wait')[4], true, 'wait receives the call signal')
+  assert.equal(f.events.find(event => event[0] === 'detach')[2], 'fixed-owner')
+})
+
+test('alpha1: native foreground that finishes while attached is removed without detach or read', async t => {
+  const f = await promotionFixture(t, { modern: true, wait({ finish }) { finish(); return { status: 'completed' } } })
+  const value = await f.run()
+  assert.equal(value.kind, 'foreground')
+  assert.equal(value.exitCode, 7)
+  assert.equal(f.counts.reads, 0)
+  assert.equal(f.entries.length, 0)
+  assert.deepEqual(f.events.map(event => event[0]), ['start', 'wait', 'remove'])
+})
+
+test('alpha1: native run_in_background starts visible without the foreground attached marker', async t => {
+  const f = await promotionFixture(t, { modern: true })
+  const value = await f.run({}, { timeoutMs: undefined, run_in_background: true })
+  assert.equal(value.kind, 'background')
+  assert.equal(value.jobId, 'fixed-owned-job')
+  const spec = f.events.find(event => event[0] === 'start')[1]
+  assert.equal(Object.hasOwn(spec, 'attached'), false)
+  assert.equal(f.entries[0].attached, false)
+  assert.equal(f.counts.reads, 0)
+  assert.deepEqual(f.events.map(event => event[0]), ['start'])
+  await f.ready
+  f.finishProcess()
+})
+
+test('alpha1: aborted native wait kills and detaches a job that remains stopping', async t => {
+  let waitStarted
+  const waiting = new Promise(resolve => { waitStarted = resolve })
+  let waits = 0
+  const f = await promotionFixture(t, { modern: true, wait({ signal }) {
+    waits++
+    if (waits === 1) {
+      waitStarted()
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('native wait aborted')), { once: true }))
+    }
+    return { status: 'running' }
+  } })
+  const control = new AbortController()
+  const call = f.run({ signal: control.signal })
+  await waiting
+  control.abort()
+  await assert.rejects(call, /native wait aborted/)
+  assert.equal(f.entries[0].attached, false)
+  const waitsSeen = f.events.filter(event => event[0] === 'wait')
+  assert.equal(waitsSeen.length, 2)
+  assert.equal(waitsSeen[0][4], true)
+  assert.equal(waitsSeen[1][4], false, 'cleanup wait has no caller signal')
+  assert.deepEqual(f.events.map(event => event[0]), ['start', 'wait', 'kill', 'wait', 'detach'])
+  assert.equal(f.events.find(event => event[0] === 'kill')[3], 'tool call aborted')
+  assert.equal(f.counts.reads, 0)
 })
 
 for (const [exitCode, detail] of [[null, 'exit code: null'], [undefined, 'exit code: unknown'], [7, 'exit code: 7'], [0, 'exit code: 0']]) {

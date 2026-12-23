@@ -103,7 +103,7 @@ test('runtime: pwsh switch/disposal never undo another owner\'s restriction', as
   assert.deepEqual(f.names(), ['bash'])
 })
 
-async function toolFixture(t, { jobs, executor, sandboxModule } = {}) {
+async function toolFixture(t, { jobs, executor, sandboxModule, policy, log = () => {} } = {}) {
   const root = new Context()
   const cleanups = []
   const definitions = new Map()
@@ -121,7 +121,7 @@ async function toolFixture(t, { jobs, executor, sandboxModule } = {}) {
     systemPrompt: { section() {}, getSectionOrder: () => 100 },
     shellEnv: { collect: () => ({ DSH_TEST: 'runtime-regression' }) },
     workingDirectory: { ensure: async () => 'D:/workspace' },
-    sandboxPolicy: { resolve: request => ({ mode: request.session?.header.mode ?? 'danger-full-access', workspaceRoot: request.session?.header.cwd ?? 'D:/workspace' }) },
+    sandboxPolicy: policy ?? { resolve: request => ({ mode: request.session?.header.mode ?? 'danger-full-access', workspaceRoot: request.session?.header.cwd ?? 'D:/workspace' }) },
   })) cleanups.push(root.provide(name, value))
   const registryFiber = root.plugin(FakeTools)
   cleanups.push(() => registryFiber.dispose())
@@ -137,7 +137,7 @@ async function toolFixture(t, { jobs, executor, sandboxModule } = {}) {
       ...(spec.sandboxPolicy ? { sandbox: { mode: spec.sandboxPolicy.mode, denied: false } } : {}),
     }) }),
   }
-  const module = createBashToolModule({ executor: executor ?? fallbackExecutor, toolsModule: { defineTool: (options) => options }, sandboxModule, log() {} })
+  const module = createBashToolModule({ executor: executor ?? fallbackExecutor, toolsModule: { defineTool: (options) => options }, sandboxModule, log })
   let toolCtx
   const apply = module.apply
   module.apply = (ctx, config) => { toolCtx = ctx; return apply(ctx, config) }
@@ -166,7 +166,8 @@ test('runtime: a host without the private executor projection omits PTC routing 
 test('runtime: typed author schema marks required flags without weakening nested outputs', async t => {
   const f = await toolFixture(t)
   const definition = f.definitions.get('bash')
-  assert.equal(definition.parameters.description.required, true)
+  assert.deepEqual(definition.parameters.required, ['description', 'command'])
+  assert.equal(definition.parameters.description.required, undefined)
   assert.equal(definition.parameters.command.required, true)
   const foreground = definition.output.schema.oneOf[2]
   assert.equal(foreground.properties.stdout.required, true)
@@ -325,3 +326,217 @@ test('runtime: ownership inspection uses the public getAll listing', () => {
   assert.deepEqual([...definitions.keys()], ['native']);
   assert.ok(logs.some(line => line.includes('native registered')));
 });
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise })
+  return { promise, resolve, reject }
+}
+
+function modernJobs(events, options = {}) {
+  const entries = new Map()
+  const state = { entries, hooks: undefined, next: 0 }
+  state.registry = {
+    start(spec) {
+      const id = `modern-job-${++state.next}`
+      events.push(['start', id, spec])
+      if (options.beforeRun) options.beforeRun(spec, id)
+      entries.set(id, { attached: spec.attached === true, spec })
+      state.hooks = spec.run()
+      if (options.afterRun) options.afterRun(spec, id)
+      return id
+    },
+    async wait(id, timeoutMs, owner, signal) {
+      events.push(['wait', id, timeoutMs, owner, signal !== undefined])
+      return options.wait ? options.wait(id, timeoutMs, owner, signal, state) : { status: 'running' }
+    },
+    detach(id, owner) {
+      events.push(['detach', id, owner])
+      entries.get(id).attached = false
+    },
+    read(id, owner) {
+      events.push(['read', id, owner])
+      return { chunks: [{ channel: 'stdout', text: 'still running\n' }], lossy: false, job: { output: { spillPaths: [] } } }
+    },
+    remove(id, owner) {
+      events.push(['remove', id, owner])
+      entries.delete(id)
+    },
+    kill(id, owner, reason) {
+      events.push(['kill', id, owner, reason])
+      if (options.kill) options.kill(id, owner, reason, state)
+    },
+  }
+  return state
+}
+
+test('alpha1: foreground bash is attached while waiting, then detaches and reads once on promotion', async t => {
+  const events = []
+  let visibleDuringWait
+  const released = deferred()
+  const launched = deferred()
+  const state = modernJobs(events, { async wait(_id, _timeout, _owner, _signal, jobs) {
+    await launched.promise
+    await Promise.resolve()
+    visibleDuringWait = [...jobs.entries.values()].filter(entry => entry.attached !== true).map(entry => entry.spec.label)
+    return { status: 'running' }
+  } })
+  const proc = { status: 'running', sandbox: { mode: 'danger-full-access' }, done: released.promise,
+    result: async () => { await released.promise; return { status: 'completed', exitCode: 0, signal: null } } }
+  let launches = 0
+  const executor = {
+    resolve: request => ({ ...request, workdir: request.workdir ?? 'D:/workspace', timeoutMs: 10 }),
+    async execute() { launches++; launched.resolve(); return proc },
+  }
+  const f = await toolFixture(t, { jobs: state.registry, executor })
+  const call = f.definitions.get('bash').execute({ command: 'sleep 30', description: 'Start a promoted command' },
+    { agent: { id: 'fixed-owner', session: { header: { mode: 'danger-full-access', cwd: 'D:/workspace' } } }, callId: 'call-1', rootCallId: 'root-1', signal: new AbortController().signal })
+  while (state.hooks === undefined) await new Promise(resolve => setImmediate(resolve))
+  const [id, record] = [...state.entries][0]
+  assert.equal(record.spec.attached, true)
+  assert.equal(record.spec.description, 'Start a promoted command')
+  assert.deepEqual(record.spec.toolCall, { callId: 'call-1', rootCallId: 'root-1' })
+  assert.equal(record.spec.owner, 'fixed-owner')
+  assert.deepEqual(visibleDuringWait, [], 'attached preparation is absent from job_list')
+  const value = await call
+  assert.equal(value.kind, 'promoted')
+  assert.equal(value.jobId, id)
+  assert.equal(value.timeoutMs, 10)
+  assert.match(value.output, /still running/)
+  assert.equal(record.attached, false, 'detached job remains addressable and becomes visible')
+  assert.equal(launches, 1)
+  assert.deepEqual(events.filter(event => event[0] !== 'start').map(event => event[0]), ['wait', 'detach', 'read'])
+  assert.equal(events.find(event => event[0] === 'wait')[4], true, 'wait receives the call signal')
+  assert.equal(events.find(event => event[0] === 'detach')[2], 'fixed-owner')
+  proc.status = 'completed'
+  proc.exitCode = 0
+  released.resolve()
+  await state.hooks.done
+})
+
+test('alpha1: abort while attached kills, waits, then detaches a still-stopping job', async t => {
+  const events = []
+  const launched = deferred()
+  const released = deferred()
+  let waits = 0
+  const state = modernJobs(events, {
+    wait(_id, _timeout, _owner, signal) {
+      waits++
+      if (waits === 1) return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('wait aborted')), { once: true }))
+      return { status: 'running' }
+    },
+    kill(_id, _owner, _reason, jobs) { jobs.hooks.cancel(_reason) },
+  })
+  const proc = { status: 'running', done: released.promise, kill() { events.push(['process-kill']) },
+    result: async () => { await released.promise; return { status: 'killed', exitCode: null, signal: 'SIGKILL' } } }
+  const executor = {
+    resolve: request => ({ ...request, workdir: request.workdir ?? 'D:/workspace', timeoutMs: 10 }),
+    async execute() { launched.resolve(); return proc },
+  }
+  const f = await toolFixture(t, { jobs: state.registry, executor })
+  const control = new AbortController()
+  const call = f.definitions.get('bash').execute({ command: 'sleep 30', description: 'Abort a foreground job' },
+    { agent: { id: 'fixed-owner', session: { header: { cwd: 'D:/workspace' } } }, signal: control.signal })
+  while (state.hooks === undefined) await new Promise(resolve => setImmediate(resolve))
+  await launched.promise
+  await new Promise(resolve => setImmediate(resolve))
+  control.abort()
+  await assert.rejects(call, error => error.code === 'ABORTED' && error.name === 'AbortError')
+  const names = events.map(event => event[0])
+  assert.deepEqual(names, ['start', 'wait', 'kill', 'process-kill', 'wait', 'detach'])
+  assert.equal(events.find(event => event[0] === 'kill')[3], 'tool call aborted')
+  assert.equal(events.find(event => event[0] === 'detach')[2], 'fixed-owner')
+  proc.status = 'killed'
+  proc.signal = 'SIGKILL'
+  released.resolve()
+  assert.equal((await state.hooks.done).status, 'killed')
+})
+
+test('alpha1: a synchronous admission refusal before run falls back once to foreground and warns', async t => {
+  const events = []
+  const state = modernJobs(events, { beforeRun(_spec, id) { events.push(['refused', id]); throw new Error('job admission refused') } })
+  let launches = 0
+  const executor = {
+    resolve: request => ({ ...request, workdir: request.workdir ?? 'D:/workspace', timeoutMs: 10 }),
+    async execute(spec) { launches++; return { result: async () => ({ exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: spec.timeoutMs,
+      stdout: { text: 'fallback ran', truncated: false }, stderr: { text: '', truncated: false } }) } },
+  }
+  const logs = []
+  const f = await toolFixture(t, { jobs: state.registry, executor, log: message => logs.push(message) })
+  const value = await f.definitions.get('bash').execute({ command: 'echo fallback', description: 'Fall back after admission refusal' },
+    { agent: { id: 'fixed-owner', session: { header: { cwd: 'D:/workspace' } } }, signal: new AbortController().signal })
+  assert.equal(value.kind, 'foreground')
+  assert.equal(value.stdout.text, 'fallback ran')
+  assert.equal(launches, 1)
+  assert.deepEqual(events.map(event => event[0]), ['start', 'refused'])
+  assert.ok(logs.some(line => /job registration refused, running in foreground/.test(line)))
+})
+
+test('alpha1: an admission error after run started is never replayed', async t => {
+  const events = []
+  let launches = 0
+  const state = modernJobs(events, { afterRun(_spec, id) { events.push(['uncertain', id]); throw new Error('admission failed after producer started') } })
+  const executor = { sandboxMode: undefined, resolve: request => request,
+    async execute() { launches++; return { result: async () => ({ exitCode: 0, stdout: { text: '' }, stderr: { text: '' } }) } } }
+  const f = await toolFixture(t, { jobs: state.registry, executor })
+  const call = f.definitions.get('bash').execute({ command: 'memory-only', description: 'Keep uncertain admission single-shot' },
+    { agent: { session: { header: {} } }, signal: new AbortController().signal })
+  await assert.rejects(call, /admission failed after producer started/)
+  await state.hooks.done
+  assert.equal(launches, 1)
+  assert.equal(events.find(event => event[0] === 'start')[2].attached, true)
+})
+
+test('alpha1: omitted bash description stays renderable while malformed supplied descriptions fail validation', async t => {
+  const f = await toolFixture(t)
+  const definition = f.definitions.get('bash')
+  assert.equal(Object.hasOwn(definition.presentCall({ command: 'echo ok' }), 'description'), false)
+  assert.equal(Object.hasOwn(definition.presentCall({ command: 'echo ok', run_in_background: true }), 'content'), false)
+  assert.deepEqual(definition.presentCall({ command: 'echo ok', description: 'Explain the command' }),
+    { card: 'terminal', title: 'echo ok', description: 'Explain the command' })
+  const value = await definition.execute({ command: 'echo ok' }, { signal: new AbortController().signal })
+  assert.equal(value.kind, 'foreground')
+  assert.equal(value.stdout.text, 'ok')
+  for (const description of ['', '   \t', null, 7]) {
+    await assert.rejects(() => definition.execute({ command: 'echo ok', description }, { signal: new AbortController().signal }), /invalid description: expected a non-empty string/)
+  }
+})
+
+test('alpha1: official escalation command fields and parent policy token are forwarded', async t => {
+  const policyRequests = []
+  const approvals = []
+  const sandboxModule = {
+    ESCALATION_SCHEMA_FIELDS: { command: {
+      sandbox_permissions: { type: 'string', description: 'Official permission description.' },
+      justification: { type: 'string', description: 'Official justification description.' },
+    } },
+    sandboxPermissionsDescription: () => 'stale fallback description',
+    validateEscalationArgs: () => {},
+    approveEscalation: async (request, context) => { approvals.push({ request, context }); return 'danger-full-access' },
+  }
+  const executor = {
+    sandboxMode: 'danger-full-access',
+    resolve: request => ({ ...request, timeoutMs: 10 }),
+    async execute(spec) { return { result: async () => ({ exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 10,
+      stdout: { text: 'approved', truncated: false }, stderr: { text: '', truncated: false }, sandbox: { mode: spec.sandboxPolicy.mode, denied: false } }) } },
+  }
+  const f = await toolFixture(t, { executor, sandboxModule, policy: { resolve(request) { policyRequests.push(request); return { mode: request.session.header.mode, workspaceRoot: request.session.header.cwd } } } })
+  const definition = f.definitions.get('bash')
+  assert.equal(definition.parameters.sandbox_permissions.description, 'Official permission description.')
+  assert.equal(definition.parameters.justification.description, 'Official justification description.')
+  assert.ok(definition.parameters.sandbox_permissions.enum.includes('danger-full-access'))
+  const session = { header: { mode: 'read-only', cwd: 'D:/child-workspace' } }
+  const signal = new AbortController().signal
+  const value = await definition.execute({ command: 'echo approved', description: 'Request a wider mode', sandbox_permissions: 'danger-full-access', justification: 'This exact command needs the wider mode.' },
+    { agent: { id: 'child', session }, parent: { token: 'parent-token' }, callId: 'call-7', signal })
+  assert.equal(value.kind, 'foreground')
+  assert.equal(value.sandbox.mode, 'danger-full-access')
+  assert.deepEqual(policyRequests[0], { session, parent: 'parent-token' })
+  assert.equal(approvals.length, 1)
+  assert.equal(approvals[0].request.requestedMode, 'danger-full-access')
+  assert.equal(approvals[0].context.callId, 'call-7')
+  assert.equal(approvals[0].context.toolName, 'bash')
+  await definition.execute({ command: 'echo plain', description: 'Use standing policy' }, { agent: { id: 'child', session }, signal })
+  assert.equal(Object.hasOwn(policyRequests[1], 'parent'), false)
+})

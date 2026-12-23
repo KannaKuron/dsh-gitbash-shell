@@ -520,7 +520,7 @@ test('manifest and package versions stay in sync', () => {
   assert.equal(pkg.engines.dsh, '>=0.2.2-rc.1')
   assert.equal(manifest.engines.dsh, pkg.engines.dsh)
   assert.equal(pkg.dsh.compatibility.dsh, pkg.engines.dsh)
-  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
+  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-alpha.1']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
   assert.equal(pkg.scripts.version !== undefined, true, 'the version script must exist so bumps stay in sync')
 })
 
@@ -1214,6 +1214,74 @@ test('compositions: the 0.2.2-rc.5 row dialect follows the probed host generatio
   assert.deepEqual(row(pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: modern }), 'tool-document'), { id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
 })
 
+test('compositions: alpha.1 moves progress updates and subagents to the root with the host layout', async () => {
+  const { pluginsFor, presetMetaFor } = await import('../src/compositions.js')
+  const row = (rows, id) => rows.find((r) => r.id === id)
+  const modern = { office: true, toolRegistryPtc: true, profileContext: true, progressUpdates: true, workflow: false }
+  const base = 'You are a coding agent powered by the {{model}} model.'
+  const subagents = [
+    { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control', config: { interrupt: false } },
+    { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true } },
+    { id: 'tool-subagent-fork', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'fork', toolName: 'subagent_fork' } },
+  ]
+  for (const kind of ['standard', 'ptc', 'cordis']) {
+    const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras: modern })
+    assert.deepEqual(rows.slice(0, 2), [
+      { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: base + (kind === 'cordis' ? ' You help the user customize DeepSeek Harness itself.' : '') } },
+      { id: 'progress-updates', name: '@deepseek-ai/dsh-progress-updates' },
+    ], kind)
+    assert.equal(row(rows, 'delegation'), undefined, kind)
+    assert.equal(rows.some((r) => r.id === 'workflow-ptc' || r.id === 'tool-workflow'), false, kind)
+    const at = rows.findIndex((r) => r.id === 'tool-subagent-control')
+    assert.ok(at > rows.findIndex((r) => r.id === 'compaction'), kind + ': subagents follow compaction')
+    assert.deepEqual(rows.slice(at, at + 3), subagents, kind + ': root subagent rows and configs')
+    assert.equal(rows[at + 3].id, 'tool-ask-user', kind + ': subagents immediately precede ask-user')
+  }
+  // Either capability selects the root layout; the old layout remains the default.
+  const option = { skillsDir: '/skills' }
+  for (const hostExtras of [{ progressUpdates: true }, { workflow: false }]) {
+    const rows = pluginsFor({ ...option, kind: 'standard', hostExtras })
+    assert.equal(row(rows, 'progress-updates') !== undefined, hostExtras.progressUpdates === true, 'the progress row requires its package')
+    assert.equal(row(rows, 'tool-subagent-control').config.interrupt, false)
+    assert.equal(row(rows, 'delegation'), undefined)
+  }
+  assert.ok(Array.isArray(row(pluginsFor({ ...option, kind: 'standard' }), 'delegation').config))
+  const modernStandard = presetMetaFor('standard-gitbash', modern)
+  assert.match(modernStandard.description, /进度更新和子代理/)
+  assert.doesNotMatch(modernStandard.description, /工作流|workflow/)
+  assert.equal(Object.hasOwn(modernStandard, 'rootSubagentDescription'), false)
+  const modernPtc = presetMetaFor('code-gitbash', modern)
+  assert.match(modernPtc.description, /通过 PTC 模式 SDK 呈现/)
+  assert.doesNotMatch(modernPtc.description, /工作流|workflow/i)
+  assert.equal(presetMetaFor('unknown', modern), undefined)
+})
+
+test('compositions: rc hosts retain workflow delegation, persona text and variant descriptions', async () => {
+  const { pluginsFor, presetMetaFor } = await import('../src/compositions.js')
+  const row = (rows, id) => rows.find((r) => r.id === id)
+  const base = 'You are a coding agent powered by the {{model}} model.'
+  const oldHosts = [
+    { office: true, toolRegistryPtc: true, profileContext: true, progressUpdates: false, workflow: true },
+    { toolOffice: true, toolExecutorPtc: true, profileContext: true, progressUpdates: false, workflow: true },
+  ]
+  for (const hostExtras of oldHosts) {
+    for (const kind of ['standard', 'ptc', 'cordis']) {
+      const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras })
+      assert.equal(rows.some((r) => r.id === 'progress-updates'), false)
+      assert.equal(rows.some((r) => r.id === 'tool-subagent-control'), false, kind + ': subagents stay in delegation')
+      assert.deepEqual(row(rows, 'persona').config, { prefix: base }, kind + ': rc cordis has no customization sentence')
+      const delegation = row(rows, 'delegation')
+      assert.deepEqual(delegation.isolate, { workflowEngine: true })
+      assert.deepEqual(delegation.config.map((r) => r.id), ['tool-subagent-control', 'tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow'])
+      assert.equal(row(delegation.config, 'workflow-ptc').disabled === true, kind === 'ptc')
+      assert.equal(row(delegation.config, 'tool-workflow').disabled === true, kind === 'ptc')
+    }
+    const standard = presetMetaFor('standard-gitbash', hostExtras)
+    assert.match(standard.description, /子代理和工作流/)
+    assert.match(presetMetaFor('code-gitbash', hostExtras).description, /默认不提供 workflow 工具/)
+  }
+})
+
 test('tool-face: one observation spans both host generations', async () => {
   const { listedTools, listedToolNames } = await import('../src/tool-face.js')
   const modern = { getAll: (scope) => [{ name: 'bash' }, { name: 'run_code', scope }] }
@@ -1241,8 +1309,8 @@ test('tool-face: one observation spans both host generations', async () => {
 
 test('probeHostExtras resolves from the host base and degrades to false', async () => {
   const { probeHostExtras } = await import('../src/index.js')
-  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, toolOffice: true, toolRegistryPtc: true, toolExecutorPtc: true, profileContext: false }
-  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, toolOffice: false, toolRegistryPtc: false, toolExecutorPtc: false, profileContext: false }
+  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, toolOffice: true, toolRegistryPtc: true, toolExecutorPtc: true, progressUpdates: true, workflow: true, profileContext: false }
+  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, toolOffice: false, toolRegistryPtc: false, toolExecutorPtc: false, progressUpdates: false, workflow: false, profileContext: false }
   assert.deepEqual(await probeHostExtras(undefined, () => true), all)
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-schedule'), { ...none, toolSchedule: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-document'), { ...none, office: true })
@@ -1250,6 +1318,9 @@ test('probeHostExtras resolves from the host base and degrades to false', async 
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-office'), { ...none, toolOffice: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-registry-ptc'), { ...none, toolRegistryPtc: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-executor-ptc'), { ...none, toolExecutorPtc: true })
+  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-progress-updates'), { ...none, progressUpdates: true })
+  assert.equal((await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-workflow-ptc')).workflow, false, 'workflow needs both retired packages')
+  assert.equal((await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-workflow')).workflow, false, 'workflow needs both retired packages')
   // a throwing resolver reads as "absent" — never rejects the boot
   assert.deepEqual(await probeHostExtras(undefined, (spec) => { if (spec === '@deepseek-ai/dsh-time-context') throw new Error('boom'); return false }), none)
   // default resolver from this test file's base: official host packages absent → all false
@@ -3479,7 +3550,8 @@ test('bash tool: the schema advertises background + escalation only when the com
   mod.apply(makeCtx({ start: () => 'j1', wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {} }), {})
   const def = registered[registered.length - 1]
   assert.equal(def.parameters.command.required, true)
-  assert.equal(def.parameters.description.required, true)
+  assert.deepEqual(def.parameters.required, ['description', 'command'])
+  assert.equal(def.parameters.description.required, undefined, 'execution may omit description')
   assert.equal(def.parameters.run_in_background !== undefined, true)
   assert.deepEqual(def.parameters.sandbox_permissions.enum, ['workspace-write', 'danger-full-access'])
   assert.match(def.parameters.sandbox_permissions.description, /esc\(command\)/)
@@ -3526,9 +3598,11 @@ test('bash tool: the defineTool path is taken when the host tools module resolve
   assert.equal(registered.length, 1)
   assert.equal(registered[0].viaDefineTool, true, 'the defineTool channel is preferred when available')
   assert.equal(seen[0].name, 'bash')
-  // The spec dialect: key-level required flags ride the property entries.
+  // Execution validation accepts an omitted description; the model-facing
+  // schema returned from defineTool keeps both author-required fields.
   assert.equal(seen[0].parameters.command.required, true)
-  assert.equal(seen[0].parameters.description.required, true)
+  assert.equal(seen[0].parameters.description.required, undefined)
+  assert.deepEqual(registered[0].parameters.required, ['description', 'command'])
   // The output union rides the same spec shape defineTool expects.
   assert.equal(seen[0].output.schema.oneOf.length, 3)
 })

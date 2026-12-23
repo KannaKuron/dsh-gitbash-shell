@@ -70,6 +70,19 @@ test('audit: only confirmed TypeScript programs receive JS translation; Python a
   assert.equal(programLanguageFor({ get() { throw Error('unavailable') } }), undefined)
 })
 
+test('alpha1: diagnostics counts only jobs visible to job_list', () => {
+  const rows = [
+    { id: 'attached-running', owner: 'alpha', status: 'running', attached: true },
+    { id: 'attached-done', owner: 'alpha', status: 'completed', attached: true },
+    { id: 'detached-running', owner: 'alpha', status: 'running', attached: false },
+    { id: 'unowned-finished', status: 'completed' },
+    { id: 'other-owner', owner: 'beta', status: 'running' },
+  ]
+  const jobs = { list: owner => rows.filter(row => row.owner === undefined || row.owner === owner) }
+  const agent = { id: 'alpha', ctx: { get: key => key === 'jobs' ? jobs : undefined } }
+  assert.deepEqual(summarizeAgents(new Map([[agent, {}]])).jobs, { running: 1, finished: 1 })
+})
+
 test('audit: ops ownership survives a separate process and never claims original false', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'gitbash-ops-receipt-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

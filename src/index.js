@@ -33,7 +33,7 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { PRESET_META, minimalPluginsFor, pluginsFor } from './compositions.js'
+import { minimalPluginsFor, pluginsFor, presetMetaFor } from './compositions.js'
 import { PRESET_IDS, rowBashPath, makeLiveReader, valueOf } from './row-config.js'
 import { isDelegatedAgent, dialectApplies, mountDialect } from './dialect-hooks.js'
 import { adoptSidebarShell, mountTerminalEditor, mountTerminalBundle, mountSidebar } from './terminal-integration.js'
@@ -354,17 +354,18 @@ function cleanupLegacyTrees(presetIds) {
  * @param {object} ctx - cordis context (any fiber of the running host).
  * @param {Function} [resolve] - predicate override for tests; receives a
  *   package specifier, resolves like `require.resolve`, returns boolean.
- * Two host generations share this branch (0.3.0-rc.1 and 0.2.2-rc.5), and a
- * few mirrored rows differ only by row dialect: the PTC registry row
- * (tool-registry-ptc vs tool-executor-ptc), the office tool
- * (tool-document vs tool-office) and whether the standard/PTC presets carry
- * tool-cordis / hard-disable the plugin manager. Their identity probes ride
- * the same mechanism, so the variant rows can mirror whichever host is
- * actually running.
+ * The supported host generations share this branch, and mirrored rows differ
+ * by row dialect: the PTC registry row (tool-registry-ptc vs
+ * tool-executor-ptc), the office tool (tool-document vs tool-office), the
+ * workflow/subagent composition (progress-updates plus root-level subagent
+ * rows when the host has progress-updates or lacks both workflow packages;
+ * an isolated group otherwise), and whether the standard/PTC presets carry tool-cordis or
+ * hard-disable the plugin manager. Their probes ride the same mechanism, so
+ * the variant rows follow the running host.
  * @returns {Promise<{timeContext: boolean, toolSchedule: boolean,
  *   pluginMarket: boolean, compaction: boolean, office: boolean,
  *   toolOffice: boolean, toolRegistryPtc: boolean, toolExecutorPtc: boolean,
- *   profileContext: boolean}>}
+ *   progressUpdates: boolean, workflow: boolean, profileContext: boolean}>}
  */
 export async function probeHostExtras(ctx, resolve) {
   let ok = resolve
@@ -379,7 +380,7 @@ export async function probeHostExtras(ctx, resolve) {
       ok = () => false
     }
   }
-  const [timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc] = await Promise.all([
+  const [timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflowPtc, toolWorkflow] = await Promise.all([
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-time-context')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-schedule')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-plugin-market/tools')).then(Boolean),
@@ -388,14 +389,18 @@ export async function probeHostExtras(ctx, resolve) {
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-office')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-registry-ptc')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-executor-ptc')).then(Boolean),
+    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-progress-updates')).then(Boolean),
+    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-workflow-ptc')).then(Boolean),
+    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-workflow')).then(Boolean),
   ])
+  const workflow = workflowPtc && toolWorkflow
   let profileContext = false
   try {
     profileContext = ctx?.get?.('profileContext') !== undefined
   } catch {
     profileContext = false
   }
-  return { timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, profileContext }
+  return { timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflow, profileContext }
 }
 
 /** Run one probe predicate; ANY failure reads as "absent" (a throwing
@@ -472,7 +477,7 @@ async function migrateVariantDefault(ctx, readVariants) {
 }
 
 async function registerVariant(ctx, presetId, { skillsDir, hostExtras = {}, readBashResolution }) {
-  const meta = PRESET_META[presetId]
+  const meta = presetMetaFor(presetId, hostExtras)
   if (!meta) return undefined
   const plugins = meta.kind === 'minimal'
     ? minimalPluginsFor({ bashPath: minimalPtyBashPath(readBashResolution), hostExtras })
@@ -583,11 +588,14 @@ async function runDeclarativeEra(ctx, presetIds, readSuppress, readBashResolutio
     + (live.size === 0 ? ' — variantPresets is off: the official presets carry Git Bash through the inline tool patch (see the CHANGELOG)'
       : '')
     + (hostExtras.timeContext || hostExtras.toolSchedule || hostExtras.pluginMarket || hostExtras.compaction
+      || hostExtras.progressUpdates || hostExtras.workflow === false
     ? ' [host rows: ' + [
         hostExtras.timeContext ? 'time-context' : '',
         hostExtras.toolSchedule ? 'tool-schedule' : '',
         hostExtras.pluginMarket ? 'plugin-market' : '',
         hostExtras.compaction ? 'minimal compaction' : '',
+        hostExtras.progressUpdates ? 'progress-updates' : '',
+        hostExtras.workflow === false ? 'root subagents' : '',
       ].filter(Boolean).join(' + ') + ']'
     : ''))
 
