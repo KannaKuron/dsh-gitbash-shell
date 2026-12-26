@@ -11,7 +11,7 @@
  *   DSH_HARNESS_SRC=/path/to/deepseek-harness node tests/align-official.mjs
  *
  * Three host generations are supported. The audit pins the declared minimum
- * 0.2.2-rc.1, a later 0.2.2-rc.5 release, 0.3.0-rc.2 and 0.4.0-alpha.1, then
+ * 0.2.2-rc.1, a later 0.2.2-rc.5 release, 0.3.0-rc.2 and 0.4.0-alpha.1 (whose pins also cover 0.4.0-alpha.2), then
  * picks the row dialect by host content:
  *
  *   dsh-v0.4.0-alpha.1: progress-updates after persona, root-level subagent
@@ -44,6 +44,8 @@ import { minimalPluginsFor, pluginsFor } from '../src/compositions.js'
  * tool-schedule, plugin-market, compaction, office/document) are package-probed
  * at runtime, so oursOf passes the full-probe hostExtras set below. */
 const GENERATIONS = {
+  // 0.4.0-alpha.2 reuses these exact sha256 pins: all four official preset
+  // texts in dsh-v0.4.0-alpha.2 are byte-identical to dsh-v0.4.0-alpha.1.
   'dsh-v0.4.0-alpha.1': {
     standard: '9319099c4137596bee93ce923f8b87ccb5144d99ebdd8c72748cd8b70c834358',
     cordis: 'd55232524b2c635732be53bae96ec1a7d5d8e63df6518e2324d35359ab4398e0',

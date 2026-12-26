@@ -520,7 +520,7 @@ test('manifest and package versions stay in sync', () => {
   assert.equal(pkg.engines.dsh, '>=0.2.2-rc.1')
   assert.equal(manifest.engines.dsh, pkg.engines.dsh)
   assert.equal(pkg.dsh.compatibility.dsh, pkg.engines.dsh)
-  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-alpha.1']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
+  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-alpha.1', '0.4.0-alpha.2']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
   assert.equal(pkg.scripts.version !== undefined, true, 'the version script must exist so bumps stay in sync')
 })
 
@@ -1396,18 +1396,18 @@ test('the manifest subpath is exported, so desktop discovery can read it (v0.24.
 })
 
 test('the dsh peer requirement covers every supported host (v0.24.3)', () => {
-  // The host enforces ONE thing at install and boot: peerDependencies whose
-  // name is `@deepseek-ai/dsh` or `@deepseek-ai/dsh-*`
-  // (packages/boot/app-boot/src/plugin-compatibility.ts). `engines.dsh` is
-  // declarative and never read. Without this row the plugin is never
-  // compatibility-checked at all — and a range that excludes a supported host
-  // would get the row disabled, so the range mirrors the declared engine floor
-  // instead of enumerating releases.
+  // The host compatibility gate (packages/boot/app-boot/src/plugin-compatibility.ts)
+  // reads `engines.dsh` first and evaluates it with `includePrerelease: true`,
+  // ignoring peerDependencies whenever `engines.dsh` exists; only without
+  // `engines.dsh` does it check `@deepseek-ai/dsh` and `@deepseek-ai/dsh-*` peer
+  // ranges. `dsh.compatibility` is this repository's own ledger and is never read
+  // by the host. Keeping the peer range equal to `engines.dsh` keeps that fallback
+  // consistent with the declared engine floor without enumerating releases.
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.peerDependencies['@deepseek-ai/dsh'], pkg.engines.dsh, 'one source of truth for the dsh floor')
   assert.match(pkg.peerDependencies['@deepseek-ai/dsh'], /^>=\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/u, 'an open lower bound (prerelease tag allowed): no enumeration, no ceiling')
-  // OPTIONAL keeps the gate intact while removing the install hazard: the gate
-  // reads peerDependencies only, but a package manager with autoInstallPeers
+  // OPTIONAL keeps the gate intact while removing the install hazard: without
+  // `engines.dsh` the gate falls back to peer ranges, and a package manager with autoInstallPeers
   // (pnpm's default) resolves the range against the registry — and every
   // published @deepseek-ai/dsh version is a prerelease, which a plain range
   // excludes (ERR_PNPM_NO_MATCHING_VERSION for the whole install).

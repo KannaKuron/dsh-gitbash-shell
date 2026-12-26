@@ -93,7 +93,7 @@ dsh-ptc-cordis-preset 的 `PTC 创造模式` 用户 preset 均不受影响、自
 ### 宿主要求与 preset 对齐
 
 自 v0.59.0 起宿主下限为 **dsh >= 0.2.2-rc.1**,同一份代码同时兼容三代宿主:
-**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)、**0.3.0-rc.1 至 0.3.0-rc.5** 与 **0.4.0-alpha.1**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
+**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)、**0.3.0-rc.1 至 0.3.0-rc.5** 与 **0.4.0 代(至 0.4.0-alpha.2)**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
 各代差异一律**运行时探测**,绝不按版本号分支:工具面观测(`getAll` vs
 `definitions`/`schemas`,`src/tool-face.js`)、远端执行宿主(`exec.host`+`ctx.execHosts` vs
 `exec.environment`+`ctx.environments`,`src/exec-host-bash.js`)、PTC 根行
@@ -101,7 +101,7 @@ dsh-ptc-cordis-preset 的 `PTC 创造模式` 用户 preset 均不受影响、自
 是否提供 `progress-updates`、是否仍带 `workflow-ptc`/`tool-workflow`、standard 是否带 `tool-cordis`、PTC 是否硬关 manager —— 全部由包身份/服务形状判定。
 四个变体的行集是 `src/compositions.js` 里已提交的 JS 数据,镜像官方
 standard/minimal/ptc/cordis 行切分并叠加 Git Bash 增量;`tests/align-official.mjs` 对
-**各代官方 preset 文本**逐行对齐(rc.1、rc.5、alpha.1 checkout,或 `DSH_PRESET_DIR` 指向已安装的
+**各代官方 preset 文本**逐行对齐(rc.1、rc.5、0.4.0 代 checkout,或 `DSH_PRESET_DIR` 指向已安装的
 `@deepseek-ai/dsh-web-app/presets`)。
 **preset id 保持 `code-gitbash` 不变**——会话钉在 id 上,dsh 0.1.2 把内置 `code`
 改名 `ptc` 时本插件的变体 id 就没有跟随(改名会让已固定的会话报 preset not found)。
@@ -125,8 +125,8 @@ chat 预设、preset `order` 位移,既有行文本未变),因此新代行切分
 仅 cordis 跟 `profileContext`(standard/ptc 恒关)。
 旧代(0.2.2-rc.5)PTC 根行是 `tool-executor-ptc`、文档工具是 `tool-office`、standard
 不带 `tool-cordis`、PTC 硬关 manager —— 探测到旧包时自动切换,组合测试锁各代。
-**0.4.0-alpha.1 行方言**:官方在 `persona` 后加入 `progress-updates`,删除 `delegation` 组与 `workflow-ptc`/`tool-workflow`,把 `tool-subagent-control`、`tool-subagent`、`tool-subagent-fork` 提到根级(`compaction` 之后、`tool-ask-user` 之前;取消 `interrupt`)。PTC 根行沿用 `tool-registry-ptc`/`tool-registry-native`,不引用已移除的 `@deepseek-ai/dsh-agent-tool-presentation`。`cordis` 变体的 persona 追加定制 DeepSeek Harness 的说明,三套全工具变体的工具文案同步为进度更新和子代理。
-`dsh.compatibility.dshReleases` 登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1。Windows 隔离宿主测试覆盖 rc.5、rc.1 和 rc.2;alpha.1 在本轮以 macOS 隔离 Web 实例验证四变体注册与挂载,Windows 真机尚未覆盖。alpha.4 沿用已有记录。rc.2 至 rc.5 的四个变体沿用 rc.1 行结构(rc.3 至 rc.5 的四份官方 preset 文本 sha256 与 rc.1 相同)。
+**0.4.0 代行方言**:官方在 `persona` 后加入 `progress-updates`,删除 `delegation` 组与 `workflow-ptc`/`tool-workflow`,把 `tool-subagent-control`、`tool-subagent`、`tool-subagent-fork` 提到根级(`compaction` 之后、`tool-ask-user` 之前;取消 `interrupt`)。PTC 根行沿用 `tool-registry-ptc`/`tool-registry-native`,不引用已移除的 `@deepseek-ai/dsh-agent-tool-presentation`。`cordis` 变体的 persona 追加定制 DeepSeek Harness 的说明,三套全工具变体的工具文案同步为进度更新和子代理。
+`dsh.compatibility.dshReleases` 台账登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1 / 0.4.0-alpha.2(该台账为仓库自记,宿主门禁不读取)。rc.2 至 rc.5 的四个变体沿用 rc.1 行结构(rc.3 至 rc.5 的四份官方 preset 文本 sha256 与 rc.1 相同),0.4.0-alpha.2 的四份官方 preset 文本 sha256 与 0.4.0-alpha.1 相同、行结构一致。各版本隔离宿主与真机验证记录见 CHANGELOG。
 
 **提示与预设切换**：只有当前步骤确认可用的工具才会出现在补充建议中。已有其他 Bash 时不抢占其定义；TypeScript `run_code` 的 Strict 或 Legacy 说明仍随实际方言提供。诊断识别混合根和 `code_run`，不据此假定 SDK 或改写第三方程序。空白会话切到 Chat 会撤下本插件的 Bash、Native 和路径工具，其他会话不受影响。
 

@@ -1,6 +1,6 @@
 /**
  * dsh-gitbash-shell — declarative composition rows (dsh >= 0.2.2-rc.1,
- * 0.2.2-rc.5, 0.3.0-rc.1 and 0.4.0-alpha.1).
+ * 0.2.2-rc.5, 0.3.0-rc.1 through 0.3.0-rc.5, and the 0.4.0 generation through 0.4.0-alpha.2).
  *
  * A preset is a definition registered through agentPresets.register(). This
  * module is the committed, reviewable composition DATA for the four Git Bash
@@ -70,7 +70,7 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   // package rejects the whole preset mount.
   // Older rc hosts use tool-executor-ptc, tool-office, tool-cordis only on
   // standard, and hard-disable manager on PTC. Hosts with progress-updates or
-  // without the workflow packages (0.4.0-alpha.1) put the three subagent rows
+  // without the workflow packages (0.4.0 generation) put the three subagent rows
   // at the root and omit workflow-ptc/tool-workflow.
   const {
     timeContext = false, toolSchedule = false, pluginMarket = false,

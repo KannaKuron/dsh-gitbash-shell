@@ -3,6 +3,17 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.61.1 — 2026-12-26
+
+**类型**: chore + docs（适配登记 DSH `0.4.0-alpha.2`；保留 0.2.2-rc.5、0.3.0-rc.1 至 rc.5 与 0.4.0 代兼容，`engines.dsh` 下限仍为 `>=0.2.2-rc.1`）
+
+- **适配核对**　适配登记 DSH `0.4.0-alpha.2`——核对官方 preset 行集、scoped-repl 宿主配置收敛、terminal/executor/shell 契约均无漂移：`dsh-v0.4.0-alpha.2` 四份官方 preset（standard / cordis / ptc / minimal）文本 sha256 与 `dsh-v0.4.0-alpha.1` 完全一致；`packages/shell`、`packages/terminal`、`packages/subprocess` 各包除 `package.json` 版本号外 src 零改动；`ptc-runtime-node` 收敛至 `scoped-repl`（#10295）未改变 preset 行集，`src/` 不引用 `ptc-runtime` / `executionMode` / `scoped-repl`。运行代码零改动（仅 `src/compositions.js` 注释同步基线表述）。
+- **台账与版本元数据**　`package.json` 的 `dsh.compatibility.dshReleases` 台账补登 `"0.4.0-alpha.2": "compatible"`（该字段为仓库自记台账，宿主门禁不读取；门禁只看 `engines.dsh`），`engines.dsh` 下限仍为 `>=0.2.2-rc.1`，`peerDependencies` 保持原样；`package.json`、`dsh.plugin.json`、`package-lock.json` 版本升至 `0.61.1`。
+- **测试与对齐核对**　`tests/smoke.mjs` 兼容台账断言数组补入 `0.4.0-alpha.2`（断言逻辑不变、用例总数不变），并将过时注释修正为当前门禁事实（`plugin-compatibility.ts` 优先读 `engines.dsh` 并以 `includePrerelease: true` 求值，存在时忽略 peer 范围）；`tests/align-official.mjs` 保持 pin 哈希不变，注释注明 `0.4.0-alpha.2` 复用 `0.4.0-alpha.1` 的 preset 哈希。`npm test`：506 项，504 通过、0 失败、2 项既有平台跳过；`node tests/align-official.mjs` 默认路径（本机 checkout 当前为 `dsh-v0.4.0-alpha.1`）与 `DSH_PRESET_DIR` 指向 `dsh-v0.4.0-alpha.2` tag 导出的 preset 目录均对齐通过。
+- **文档与注释同步**　`AGENTS.md`、`README.md`、`README_EN.md` 与 `src/compositions.js` 文件头注释的兼容基线更新为 0.2.2-rc.5、0.3.0-rc.1 至 0.3.0-rc.5 与 0.4.0 代（兼容至 `0.4.0-alpha.2`），README 中台账清单同步补登 `0.4.0-alpha.2` 并说明该字段不被宿主读取。
+- **主线隔离真机验证（macOS，隔离 `DSH_HOME=/tmp/dsh-alpha2-home`，0.4.0-alpha.2 Web，127.0.0.1:41831，与 ptc-cordis-preset / dsh-ide-git / dsh-better-workspace 同装）**　插件装入并随宿主启动成功；页面运行全程 0 pageerror，仅 2 条 macOS 非 win32 下既有的 `dsh-gitbash-shell/api/status` 404（`/api/status` 与 `?fresh=1`），与 v0.61.0 记录的既有平台门行为一致。本轮仅验证 macOS 隔离 Web 加载；Windows 真机 Git Bash 执行/终端接管与桌面客户端安装未复验，0.2.2 / 0.3.0 旧代未重跑真机。
+- 相关:[Release v0.61.1](https://github.com/KannaKuron/dsh-gitbash-shell/releases/tag/v0.61.1)
+
 ## v0.61.0 — 2026-12-24
 
 **类型**: feat / fix / test / docs（适配 DSH 0.4.0-alpha.1；保留 0.2.2-rc.5、0.3.0-rc.1 至 rc.5 兼容，`engines.dsh` 下限仍为 `>=0.2.2-rc.1`）
