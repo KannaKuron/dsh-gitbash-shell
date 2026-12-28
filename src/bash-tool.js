@@ -1,4 +1,3 @@
-import { applyToolRouting, stepRoutingHintFor } from './tool-routing.js'
 import { registerForMount } from './agent-mount.js'
 import { createEnvironmentBashRunners, withEscalationHint as environmentEscalationHint } from './environment-bash.js'
 import { createExecHostBashRunners, withEscalationHint as execHostEscalationHint } from './exec-host-bash.js'
@@ -97,13 +96,14 @@ export async function resolveHostModule(ctx, name) {
  * @returns {string}
  */
 export function bashDescription() {
-  return 'Execute a bash command (`bash -c`) in a fresh shell. Supply description before command and use workdir instead of cd. '
-    + `See $${DSH_ENV_PREFIX}* for harness facts. Long stdout/stderr returns a tail and a full-output path when available. `
-    + 'Before any delete or move, verify the resolved absolute target. Guard path variables with `${VAR:?}`. '
-    + 'MSYS may convert ipconfig /all and cmd /c. Use ipconfig //all or cmd //c, or per-command MSYS2_ARG_CONV_EXCL. '
-    + 'Exclusions are prefixes (/c affects /c/... too), so do not disable conversion globally. Verify the expected effect as well as the exit code. '
-    + 'Output is decoded as UTF-8. Prefer producer UTF-8 over CP936/GBK. Convert only known encodings, since mixed streams cannot safely be guessed. '
-    + 'Windows experimentalNative (default on) requires explicitly resolved danger-full-access policy. A read-only/workspace-write or unresolved policy is refused before launch. Opt-out means unconfined Bash. File policy remains separate. Do not switch tools or permissions automatically to bypass a refusal.'
+  return 'Execute a bash command (`bash -c`) and return its stdout/stderr. '
+    + 'Each call runs in a fresh shell; pass `workdir` instead of using `cd`. '
+    + `Managed $${DSH_ENV_PREFIX}* variables expose current harness environment facts. `
+    + 'Long output is truncated to its tail; the full output is saved to a file whose path is reported when available. '
+    + 'Provide `description` before `command` in the arguments. '
+    + 'Before any delete or move, verify that the resolved absolute target path is the intended one; never run it against a computed path you have not checked. '
+    + 'An unset variable expands to an empty string, so guard variables in such paths with `${VAR:?}`. '
+    + 'On Windows, read-only, workspace-write, and unresolved sandbox policies are refused before launch because Git Bash confinement is unverified. Use danger-full-access or explicitly turn off the Git Bash access guard for an UNCONFINED run; file-tool policy remains separate.'
 }
 
 /** The official foreground/present call view (index.ts:108). */
@@ -333,20 +333,15 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
     // optionally at the use site (below) instead of injecting it.
     inject: ['tools', 'systemPrompt', 'shellEnv'],
     apply(ctx, config = {}) {
-      const routing = config.routing
-      let ownBash
       const onRegistered = typeof config?.onRegistered === 'function' ? config.onRegistered : undefined
       const register = (definition) => {
         const slot = config.slot
         const unregister = slot?.waiting
           ? slot.install(definition)
           : registerForMount(ctx.tools, definition, config.mountSignal, warn)
-        ownBash = slot?.definition ?? definition
         onRegistered?.()
         return unregister
       }
-      if (routing) ctx.systemPrompt.context?.({ name: 'gitbash-shell:step-routing', order: 127,
-        text: context => stepRoutingHintFor(context, ctx.tools, routing, ownBash) })
       const backgroundEnabled = config?.enableRunInBackground ?? true
       const bashTool = module.buildBash(ctx, config)
       if (config.slot) ctx.effect(() => () => config.slot.dispose())
@@ -380,7 +375,6 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
       })
     },
     buildBash(ctx, config) {
-      const routing = config.routing
       const backgroundEnabled = config?.enableRunInBackground ?? true
       const promoteOnTimeout = (config?.promoteOnTimeout ?? true) && backgroundEnabled
       // The capability fact rides the executor's constructor read of
@@ -755,13 +749,6 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           ...definition,
           parameters: { ...definition.parameters, required: ['description', 'command'] },
         }
-        if (routing) Object.defineProperty(toolDefinition, 'description', { enumerable: true, get() {
-          // A getAll wrapper may be projecting this very description (#53).
-          // Only the step prompt has a captured tool set for companion hints.
-          const own = { name: 'bash', description: bashDescription() }
-          applyToolRouting([own], routing.options())
-          return own.description
-        } })
         return toolDefinition
       }
     },

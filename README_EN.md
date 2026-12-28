@@ -4,17 +4,13 @@
 
 [简体中文](README.md) | English
 
-> **v0.53.0:** adds an independent **Path tool** switch ([issue #45](https://github.com/KannaKuron/dsh-gitbash-shell/issues/45)). Turning it off only hides/disables `gitbash_to_native_path`; `gitbash_native` and the fail-closed safety gate are unaffected. Changes apply to subsequent calls immediately; tool-face visibility updates after a DSH restart. See the [design, interfaces and decisions](<docs/experimental-native-execution.md>), [verification matrix](<docs/experimental-native-verification.md>) and CHANGELOG.
-
 > Run **agent commands on Git Bash by default** on Windows with DeepSeek
 > Harness (dsh) — the plugin does NOT replace the host executor (the official
 > PowerShell executor stays untouched): it adds its own `bash` tool running
 > on a PRIVATE Git Bash executor instance, gives the four OFFICIAL presets
 > Git Bash through a per-agent inline tool patch (v0.35.0), keeps the
 > official `pwsh` tool (REAL PowerShell) hidden behind a switch (`pwshTool`,
-> off by default), keeps the `gb_*` FastCtx file tools behind a switch
-> (`fastctxTools`, off by default since v0.39.4 — dsh-ops 0.3.0's native
-> `ops_*` tools superseded FastCtx), and keeps the four `· Git Bash` variant
+> off by default), and keeps the four `· Git Bash` variant
 > presets behind a switch (`variantPresets`, off by default).
 
 ### Host requirement & preset alignment
@@ -72,23 +68,18 @@ row layout as 0.4.0-alpha.1. Per-release isolated-host and real-machine
 verification records live in CHANGELOG.
 
 **Guidance and preset selection.** Optional recommendations require a tool visible
-in the current step. An existing Bash provider retains its definition. TypeScript
-`run_code` still gets the applicable Strict or Legacy guidance. Diagnostics count
-mixed roots and `code_run` without inferring SDK bindings or rewriting third-party
-programs. Switching an unused session to Chat removes this plugin's Bash, native
-and path tools from that session only.
+in the current step. An existing Bash provider retains its definition. Diagnostics
+do not infer SDK bindings or rewrite third-party programs. Switching an unused
+session to Chat removes this plugin's Bash tool from that session only.
 
-**Jobs and output.** On hosts with `JobRegistry.detach`, foreground Bash and
-Native jobs register with `attached: true` and stay out of the model-visible
+**Jobs and output.** On hosts with `JobRegistry.detach`, foreground Bash jobs
+register with `attached: true` and stay out of the model-visible
 `job_list`/task list until promoted to the background. Promotion or caller
 finish calls `detach` to release the foreground hidden state; terminal jobs are
-removed. Older hosts keep their original path. Remote background Bash returns the host's job ID. New native
-calls use the current Jobs service; admitted work stays with the original instance.
-A missing service or controller rejects a background request instead of running it
-in the foreground. When either stream needs a file, both streams are considered
-for storage, including a short receipt that ended early. Check per-stream
-completeness and the actual exit code after a quota, write or pipe attachment
-failure. Never automatically repeat a command.
+removed. Older hosts keep their original path. Remote background Bash returns the host's job ID.
+A missing Jobs service or controller rejects a background request instead of running it
+in the foreground. Incomplete output is reported per stream; never automatically
+repeat a command with side effects.
 
 ## Install (public npm package)
 
@@ -131,17 +122,10 @@ The old "replace the executor" three-step patch became runtime work:
    (`agentPresets.inspectCompositions`) and looks for the `tool-pwsh` and
    `tool-bash` rows instead. The official `pwsh` tool (REAL PowerShell) stays
    hidden behind the `pwshTool` switch (off by default).
-   Toggling `pwshTool` or `experimentalNative` changes the tool face (visibility/
+   Toggling `pwshTool` changes the tool face (visibility/
    registration) for NEW sessions or after a DSH restart only: a running session
    keeps the face it was created with, and saving just writes one host-log line
-   instead of rebuilding that face. The native tools' execution gate still
-   follows the current switch immediately. The `gb_*`
-   FastCtx tools (`src/fastctx-bridge.js`) publish alongside — **retired to
-   an explicit opt-in from v0.39.4** (dsh-ops 0.3.0 replaced FastCtx with
-   native `ops_*` file tools; when dsh-ops is present the bridge stands down
-   regardless, and this plugin keeps the `/c/` dialect unified across both
-   tool families by translating `ops_*` arguments and echoing their results
-   and errors back in MSYS form). With the switch on, it registers the four
+   instead of rebuilding that face. With the switch on, it registers the four
    preset variants **declaratively** (`ctx.agentPresets.register`,
    v0.32.0+) — the row sets are committed, diffable JS data
    (`src/compositions.js`) and **no directory is ever materialized**;
@@ -167,74 +151,25 @@ to bring old sessions back as-is, turn `variantPresets` on.
 
 **POSIX hosts:** the executor's restricted path still inherits the official backend and denial classification. This section concerns Windows.
 
-**Windows bash/native tools fail closed while experimentalNative is ON (default):** read-only, workspace-write or unresolved policy is refused before execution. Only an actually resolved danger-full-access call may run. Restricted requests never admit/start an unconfined process, automatically switch permissions/interpreters, or bypass file-tool denials. This changes the old labelled-bypass behaviour.
+**Windows own-bash tool fails closed while experimentalNative is ON (default):** read-only, workspace-write or unresolved policy is refused before execution. Only an actually resolved danger-full-access call may run. Restricted requests never admit/start an unconfined process, automatically switch permissions/interpreters, or bypass file-tool denials. This changes the old labelled-bypass behaviour.
 
 - **Refusal is not restored confinement.** No verified confined Git Bash is provided. Historical failures were Win32 error 5 / 0xC0000142. The matched modern MSYS signal pipe uses an explicit SD without a restricting SID; cygheap uses VirtualAlloc, and Core already supplements TokenDefaultDacl. Neither a default-DACL-only fix nor permanent impossibility is established; IPC/OS solutions still require isolated-environment validation.
-- **Per-call authority:** a full-access deployment default cannot widen a read-only session. Native preparation, async boundaries and the spawn seam recheck authority. Cancellation, owner disposal and direct kill mark output incomplete instead of claiming natural success.
-- **Separate file policy:** official file tools retain their own checks; reads are not necessarily workspace-only. The path helper only converts strings: no existence check or permission grant. A refusal never authorizes another-tool workaround.
-- **Scope:** this gate covers this plugin's own bash/native tools. Sidebar interactive terminals, minimal's persistent PTY and other plugins' executors do not acquire confinement from it. The official root PowerShell executor stays untouched.
+- **Per-call authority:** a full-access deployment default cannot widen a read-only session. The executor rechecks authority during preparation, at async boundaries and before spawn. Cancellation, owner disposal and direct kill mark output incomplete instead of claiming natural success.
+- **Separate file policy:** official file tools retain their own checks; reads are not necessarily workspace-only. The plugin does not rewrite file-tool paths and grants no read/write permission. A refusal never authorizes another-tool workaround.
+- **Scope:** this gate covers this plugin's own bash tool. Sidebar interactive terminals, minimal's persistent PTY and other plugins' executors do not acquire confinement from it. The official root PowerShell executor stays untouched.
 
 Historical unconfined records/rendering remain readable; only the user’s explicit experimentalNative opt-out restores the explicitly UNCONFINED route. See CHANGELOG v0.13.2 for history and the changelog for current behaviour/tests.
 
-## Explicit tools
+## Experimental native execution / fail-closed
 
-**Runtime switch `experimentalNative` (default true)**  Settings > Plugins > dsh-gitbash-shell > Experimental native execution / fail-closed. ON refuses restricted/unresolved Windows Bash and offers available companions. OFF immediately disables both tools and restores explicitly `unconfined` Bash, which does not enforce shell file-write restrictions. Changes affect subsequent calls in existing sessions without restart. Running jobs continue. Only the user can choose `danger-full-access` in the session access-mode control. Agents must not relax permissions automatically. This switch is independent of path translation settings.
+**Runtime switch `experimentalNative` (default true)**  Settings > Plugins > dsh-gitbash-shell > Windows Git Bash access guard. ON refuses the plugin's `bash` tool before execution in restricted/unresolved Windows access modes. OFF immediately restores explicitly `unconfined` Bash, which does not enforce shell file-write restrictions. Changes affect subsequent calls in existing sessions without restart. Running jobs continue. Only the user can choose `danger-full-access` in the session access-mode control. Agents must not relax permissions automatically. `experimentalNative` only controls this safety gate and offers no extra native tool; `pwshTool` and `variantPresets` remain independent.
 
-**Path tool switch `pathTool` (default true):** Settings > Plugins > dsh-gitbash-shell > Path tool. It controls `gitbash_to_native_path` only: OFF unregisters the tool from the current session face and immediately refuses execution; `gitbash_native`, the fail-closed safety gate and path dialect are untouched. Changes affect subsequent calls in existing sessions without restart; the new face applies to new sessions or after a restart. It composes with `experimentalNative` — the master switch OFF disables both.
+When the host first records an unchanged preset, the existing tool registrations stay. A restricted preset such as Chat withdraws the plugin tools immediately. Switching back exposes eligible tools on the first step and calls wait for their new implementations.
 
-Both companions join the Windows own-bash agent scope without replacing official tools/root providers. Existing names are not overwritten. Missing public native executor/OutputCollector capability skips native without breaking bash/path; minimal's persistent terminal does not use this inline patch.
+## Git Bash and Windows command boundaries
 
-`gitbash_native` registers a stable slot synchronously at `agent/created`. Preflight resolves the host `defineTool` and native capability. The slot and actual executor share `nativeToolDefinition()`, so the name, description and schema stay identical across steps (issue #38). If the host lacks Jobs or preflight fails, late registration remains available. Turning `experimentalNative` off stops subsequent executions immediately. An existing slot can remain visible until the agent is disposed. A failed mount or a tool set that no longer needs the slot withdraws it.
-
-- **gitbash_to_native_path**: `{ msys_path: completeValue } → { native_path }`, using fresh shared mount facts. Native Windows/cwd-relative values may pass through; unknown MSYS roots/missing facts, URLs, empty/NUL values reject. Independent of automatic dialect/codePaths switches, with no filesystem access or permission grant.
-- **gitbash_native**: description, absolute `executable: {kind:'path',value}`, `argv: [{kind:'literal'|'path',value}]`, optional absolute typed cwd. Literals avoid MSYS conversion; only declared paths translate/normalize. No bare command, model env, implicit scripts, .cmd/.bat or escalation. Known interpreters require explicit `entrypoint:'interpreter'`; this is not executable attestation or a guarantee about arbitrary cmd/non-CRT parsers.
-- Independent stdoutEncoding/stderrEncoding: utf8 (default), gbk, utf16le or raw; errors defaults to replace, strict is opt-in. Unknown mixed bytes require raw rather than guessing. Decoding/storage failures retain actual exit facts; never blindly rerun side effects because display failed.
-- Existing Jobs supports background/promotion when its controller is attached. Missing capability rejects rather than ignoring fields. Without Jobs, foreground uses a kill deadline; preparation also has bounded cancellation. Owner disposal/direct kill marks interrupted output.
-- Each operation shares an 8 MiB disk cap across raw and decoded output from both streams, within a 16 MiB adapter payload budget. Process RSS and caller copies are outside this budget. Files use a host-owned temporary directory. Check `sourceComplete`, pipeline `complete`, tail `lossy` and `artifact.complete` separately.
-
-**Diagnostics and temporary output**  Open the diagnostics section of the settings card to load one summary. Refreshing or changing storage settings reloads it. Closing it cancels pending requests. There is no polling. The copy action includes only versions, booleans, permission modes and counters. Paths, commands, content, environment values and credentials are excluded. Tool counts show agents with plugin-owned registrations and agents with same-name root declarations. New hosts expose the live root. Older hosts expose the last request header. Missing observations show as unknown. A PTC root can expose only `run_code` while SDK bindings remain usable. Jobs reflect tracked agents and count shared jobs once.
-
-| Row field | Default | Effect |
-|---|---|---|
-| `nativeQuotaMiB` | 256 | Disk allowance shared by agents during this activation, integer 0–4096. Zero disables new files. Existing writers keep their reservations when the limit falls. |
-| `nativeRetentionHours` | 24 | Advisory expiry after 1–8760 hours. Reclaimable bytes remain zero while reader lifetimes are unknown. |
-| `nativeSaveAll` | false | Clean short foreground output stays in memory by default. Enable this to save it too. Raw streams, overflow and decoding errors can require files regardless. |
-
-Background and timeout-promoted `gitbash_native` jobs try to save both streams within the existing quota, even for short receipts.
-Jobs shares one buffer across streams and does not expose its capacity. A final read can evict a receipt, so even a small job can use disk space.
-Each terminal `job_output` reports the available text and raw files by stream. Check for partial files or missing output before repeating a command with side effects.
-
-Incomplete files are reported separately from the producer's exit status. Never retry a command just because storage failed. Unloading or restarting resets the counters and leaves completed files in place. The plugin never scans previous directories or purges files automatically.
-
-**Agent routing:** descriptions distinguish shell syntax/pipelines/redirection/POSIX scripts (bash), exact native .exe argv/known per-stream encoding (offered gitbash_native), complete MSYS runtime values before Node I/O (offered gitbash_to_native_path), and genuine cmdlets/services/WMI (offered, enabled pwsh). Guidance follows actual visibility and replaces its own block on reassembly. Permission denial means stop, not another-tool/mode retry; display failure never authorizes blindly repeating side effects.
-
-PTC directly calls only `run_code`. Invoke the offered `tools.gitbash_to_native_path` or `tools.gitbash_native` inside it. The plugin's PTC routing section explains SDK selection, and binding descriptions explain their purpose. Tests cover Core native and PTC prompt delivery. Autonomous model selection remains untested. The example assumes a complete `inputPath`.
-
-```typescript
-const resolved = await tools.gitbash_to_native_path({ msys_path: inputPath });
-const fs = await import('node:fs/promises');
-const text = await fs.readFile(resolved.native_path, 'utf8');
-inspect(text); // On older function-body runtimes use return text instead.
-```
-
-**Migration**　Strict is the default. For Node I/O, replace old literals with native Windows paths, relative paths or the explicit conversion above. If the binding is missing, report that limitation. Choose Legacy explicitly only for programs that require the previous scanner.
-
-| Condition | Declared local path fields | TypeScript strings | Fill missing TEMP/TMP |
-|---|---|---|---|
-| Dialect off, excluded agent or remote target | Unchanged | Unchanged | Off |
-| No mode, old `codePaths` missing or `true` | Translate | Strict, unchanged | On by default |
-| No mode, old `codePaths: false` | Translate | Strict, unchanged | Off by default |
-| `programPathMode: strict` or unknown mode | Translate | Unchanged | Inherit old setting |
-| `programPathMode: legacy` | Translate | Scan literals. Routes and search terms may change | Inherit old setting |
-
-An explicit boolean `programTemp` overrides the old setting. It only fills missing variables in eligible local Windows TypeScript programs when virtual mounts supply a temp directory. Existing values, HOME and PATH are untouched. Select Strict and turn off this option to keep all source unchanged. Old defaults and explicit `true` resolve identically. Neither opts into Legacy. Opening the settings card writes nothing.
-
-## Native Windows and run_code compatibility boundaries
-
-The tool description always warns about these argument, encoding and security
-boundaries, independently of the path-dialect switch. The plugin does not
-silently rewrite command source, globally disable argument conversion or guess
-output encodings.
+These differences come from Git Bash/MSYS itself. The plugin does not rewrite
+commands or guess output encodings.
 
 - **Slash options**: MSYS can treat native Windows `/all` and `/c` as paths.
   Tested alternatives are `ipconfig //all`, `cmd //c`, or a per-command
@@ -242,8 +177,7 @@ output encodings.
   `/c` also excludes `/c/...` file paths, so explicitly use native drive-letter
   paths for those arguments. Example: `schtasks /run /tn X` becomes
   `... 'C:/Program Files/Git/run'`; use the per-command
-  `MSYS2_ARG_CONV_EXCL='*' schtasks /run /tn X`, or `gitbash_native` to execute
-  the native program directly. Do not export `MSYS2_ARG_CONV_EXCL='*'` globally.
+  `MSYS2_ARG_CONV_EXCL='*' schtasks /run /tn X`. Do not export `MSYS2_ARG_CONV_EXCL='*'` globally.
   A converted `cmd /c` may exit0 without performing the intended action; verify
   the expected effect, not only the exit code.
 - **Output encodings**: the host decodes UTF-8. Native programs may emit CP936/GBK
@@ -252,10 +186,10 @@ output encodings.
   Locale variables do not guarantee native UTF-8. Do not decode all Bash output
   as GBK or infer encoding from replacement-character counts: one call can mix
   UTF-8 and GBK, and an already-corrupted string cannot recover the original bytes.
-- **run_code** preserves data like `/c/orders` or `/tmp/cache` by default. Only Legacy attempts literal conversion. Tagged or interpolated templates may remain unchanged. Smart is unavailable because lexical analysis cannot prove filesystem intent. Declared local fields such as `read.file_path` still translate.
-- **Native results** show output and exit status on success. Stream errors include reasons and available artifact paths. PTC keeps structured `outputFacts`. Background job details remain available via `job_output` after consuming the output.
+- **run_code**  Node fs/path calls inside programs use Windows native paths (drive-letter or UNC) or cwd-relative paths. The plugin does not rewrite source or translate path arguments.
+- **Output** shows text and exit status on success. Stream errors include reasons and available output locations. Background job details remain available via `job_output` after consuming the output.
 - **Preset changes** preserve the existing tools when the host first records an unchanged preset. A restricted preset such as Chat withdraws the plugin tools immediately. Switching back exposes eligible tools on the first step and calls wait for their new implementations.
-- **Security**: Experimental native execution refuses restricted calls before execution while experimentalNative is ON; this is not restored confinement. A file-tool policy denial never authorizes a shell/native retry.
+- **Security**: `experimentalNative` ON refuses restricted calls before execution; this does not create a file sandbox. A file-tool policy denial never authorizes a shell retry.
 
 ## Config
 
@@ -311,47 +245,22 @@ Two boundaries: whatever the script prints lands in the command's output (do not
 in it), and the file must exist — bash silently ignores a missing `BASH_ENV`, so a typo
 behaves exactly like "not set". `~` expands to the home directory.
 
-## Cooperation with dsh-ops: one bash per face (v0.50.0; dsh-ops 0.5.0+ single row)
+## Upgrade note: dsh-ops compatibility removed
 
-The host cannot turn "visible but denied" into "hidden": `tools.restrict` filters
-only the inherited surface, while dsh-ops registers `ops_bash` in each agent's
-OWN layer. dsh-ops 0.5.0 collapsed the old component and preset-mode rows into
-one `dsh-ops` row and moved shell publication behind the `bash` key of each
-built-in mode section. This plugin writes `bash: false` into `minimal`,
-`standard`, `ptc` and `cordis` through the official `configEditor` channel — and,
-on dsh-ops 0.5.3+, into `ops-ptc` when that row actually publishes the section —
-so `ops_bash` is not registered for those modes while the plugin is enabled. It
-never touches `global.bash`, `presets.<custom id>`, the pwsh7 overlay, file
-tools or background jobs (`bash` gates `mountSessionBash` only; pwsh uses
-`mountBundledPwsh`).
+This version no longer adopts dsh-ops rows, translates `ops_*` arguments, or ships the FastCtx `gb_*` tools, and it no longer reads or writes a dsh-ops row or `.gitbash-ops-ownership.json`. If an older version changed a built-in dsh-ops mode to `bash: false`, **disable the Git Bash plugin on the old version first so its restore hook returns the adopted fields, then upgrade**. After upgrading, old overrides are not restored automatically: reset them from the dsh-ops settings card or clear the override manually. The plugin never edits user files on its own.
 
-**0.5.0 removed the old `dsh-ops-shell` / `dsh-ops-file` / `dsh-ops-mode-*`
-rows, and v0.50.0 removes the matching adoption logic.** An older dsh-ops
-profile is no longer deduplicated: upgrade to dsh-ops 0.5.0 (or stay on this
-plugin v0.49.0). Disabling or uninstalling lifts only the `bash: false` entries
-this plugin wrote (the dispose hook leaves the rest of each section untouched);
-re-enabling adopts again.
-
-Three edges: (1) an override left behind by uninstalling while dsh was shut down
-can be cleared from the dsh-ops settings card, or by reinstalling and then
-disabling this plugin so the restore hook runs; (2) if you manually set the
-value back to `true`, that is your choice and this plugin leaves it alone;
-(3) 0.5.0+ only affects the built-in modes — 0.5.0–0.5.2 has four; 0.5.3 adds
-`ops-ptc` (OPS (PTC)), adopted only when the row carries that section, so an
-older row never receives an unknown key. Unlisted custom presets are no longer
-integrated globally, and this plugin's `ptc-cordis` plus the `· Git Bash`
-variant ids are not built-in, so dsh-ops publishes no `ops_bash` there.
-dsh-ptc-cordis-preset v0.26.0 mounts `dsh-ops/integration` for its own file
-tools with `shell: false`, so our bash remains the only command tool.
+All automatic path/dialect translation is also removed (prompt path rewrite, path-argument and result rewriting, `run_code` path-literal rewriting, the `DSH_PATH_DIALECT` environment fact, and switches such as `posixPaths`/`subagentDialect`/`programPathMode`/`codePaths`/`virtualMounts`/`localTools`), along with `gitbash_native`, `gitbash_to_native_path`, `pathTool` and `fastctxTools`. Ordinary model calls need only the Git Bash `bash` tool; file tools and `run_code` programs use Windows native or cwd-relative paths; official `pwsh` stays opt-in. See [execution and access boundaries](<docs/experimental-native-execution.md>) and [validation scope](<docs/experimental-native-verification.md>).
 
 ## Cooperation with dsh-ptc-cordis-preset
 
-This plugin publishes a `gitBash` host capability (`{ active, bashPath }`,
-active only on Windows). [dsh-ptc-cordis-preset](https://github.com/KannaKuron/dsh-ptc-cordis-preset)
-v0.5.0+ detects it while materializing `PTC 创造模式`: with both installed,
-the PTC preset is materialized as Git Bash automatically (tool-bash on,
-tool-pwsh off) — no extra mode, no manual edits. Without this plugin the PTC
-preset stays as its own plugin manages it.
+This plugin publishes a `gitBash` host capability (`{ active, bashPath }`, plus
+`pwshToolEnabled` and the Windows `inlinePatched` shape; active only on Windows).
+[dsh-ptc-cordis-preset](https://github.com/KannaKuron/dsh-ptc-cordis-preset)
+v0.5.0+ detects it: with the current inline-patch shape (`inlinePatched: true`)
+it keeps the official win32 shape (`tool-pwsh` on, `tool-bash` off) and this
+plugin's inline patch supplies the private Git Bash tool; older peers register
+the Git Bash shape. Without this plugin the PTC preset stays as its own plugin
+manages it.
 
 ### Dedupe switch: `suppressPeerCordis` (off by default, v0.25.0)
 
@@ -431,49 +340,6 @@ lifts them as well, leaving no dead rows behind.
   the lift runs on the **next start or at uninstall disposal**, never at click time), confirm the log, and only then
   stop the host; if the host is already stopped, remove the two rows manually using the receipt.
 
-## POSIX path dialect (introduced in v0.7.0, gated by the `posixPaths` switch)
-
-While commands default to this plugin's own Git Bash tool on Windows, the
-plugin makes every path the
-model sees use the MSYS drive-root POSIX form (/c/Users/..., /c/Program Files/...). The switch
-is the `posixPaths` boolean on the `gitbash-shell` row Config; it is **on by default**
-(since v0.10.0) and can be toggled any time on this plugin's "Git Bash path dialect" card in
-**Settings → Plugins**. No preset or composition file is touched, and every mode —
-standard/minimal/PTC/creation and user-authored presets — is covered.
-
-Since v0.55.2 that "every" means **every tool that runs on this machine**. A tool-level gate runs before translation in `tools/execute`: only allow-listed tools get their path arguments translated, while tools that forward paths to another machine or container (WSL, SSH, remote and container plugins) receive them unchanged instead of being rewritten to `C:/Program Files/Git/...`. The built-in allow-list covers the official file and shell tools (`read`/`write`/`edit`/`read_image`/`glob`/`grep`/`present`/`bash`/`run_code`/`pwsh`) plus the `ops_*` and `gb_*` bridges; anything else passes through. Add names or `prefix*` wildcards (comma/space separated, e.g. `my_tool`, `team_*`) under **Local tools** on the settings card — Config key `localTools`, a string array, empty by default.
-
-While it is on (Windows only), `posixPaths` gates all of the following:
-
-- **Source-level rewrite**: during assembly (`system-prompt/assemble`) every Windows absolute
-  path in the official prompt's sections, contexts, and variables is rewritten in place to the
-  /c/... form — nothing is added or removed, and tool schemas stay untouched;
-- **One-sentence directive**: a global directive via `systemPrompt.context` (order 126) — the
-  shell is Git for Windows bash, paths use MSYS drive roots, and every tool that runs on this machine accepts that form; tools that forward paths elsewhere receive them unchanged
-  directly — including the bash-native habits (`~`, `/tmp`, `/dev/null`, `/usr`), which resolve
-  exactly as bash itself resolves them (v0.17.0, mirroring the Git Bash mount table);
-  directly;
-- **Argument translation**: on `tools/execute` the local tools' path arguments (`file_path` / `path` /
-  `workdir`, plus present's nested `files[].path`) are translated from /c/... back to C:/... for
-  the Node-backed file tools; a bash command's `command` field is left alone — that is Git Bash's
-  native form; **bash virtual paths resolve through the Git Bash mount table (v0.17.0)**: /tmp is
-  the user TEMP dir, /dev/null the Windows NUL device, ~ the home directory, and /usr /bin /etc
-  live under the Git install root — the same physical locations bash itself reads and writes; an
-  absolute glob pattern (/c/.../*.md) is split into `path` + a relative `pattern` (it used to
-  silently match nothing);
-  `path` / `workdir`) are translated from /c/... back to C:/... for the Node-backed file tools;
-  a bash command's `command` field is left alone — that is Git Bash's native form;
-- **Result round-trip**: path metadata in successful results (`path` of read/read_image/write/edit,
-  `paths[]` of glob, `matches[].path` of grep) flows back in the MSYS form; file contents and
-  error results are untouched;
-- **Runtime fact**: `DSH_PATH_DIALECT=msys` is contributed to the official `dsh-shell-env`
-  registry, so the model can verify the dialect at execution time (it follows the live switch).
-
-With the switch off, dsh-native behavior returns: the directive text is empty (dropped at
-assembly, so zero prompt noise), path arguments and result metadata are no longer rewritten, and
-the file tools receive Windows paths. **Bash stays Git Bash either way** — the switch only
-governs the cross-tool path dialect.
-
 ## Sidebar terminal (v0.29.0+): the official "new terminal" runs Git Bash
 
 dsh's own terminal is resolved by the official `terminal-controller` row, not by this plugin's executor. On a machine
@@ -510,9 +376,6 @@ MIT © KannaKuron. Inspired by
 
 ### Runtime compatibility and configuration preservation
 
-- Program-literal rewriting and the JavaScript TEMP prelude run only for the
-  invoking session's actual TypeScript runtime. Python and unknown runtime source
-  stays unchanged; ordinary tool path parameters are translated independently.
 - Persistent-terminal shell adoption is generation-aware: dsh 0.2.3-alpha.3+
   gets `config.preferredShells: ['bash']` on the official
   `optional-terminal-panel` row (an existing non-bash first entry, an empty
@@ -521,11 +384,9 @@ MIT © KannaKuron. Inspired by
   row's other options and comments and use the same profile lock as Core's
   configuration editor; `autoTerminalShell: false` or a disabled panel makes
   it read-only.
-- dsh-ops adoption atomically records original values in the profile-local
-  `.gitbash-ops-ownership.json` before editing. Restoration survives a restart,
-  changes only owned fields, and preserves pre-existing false and later user
-  choices. Unjournalled false values left by older versions are deliberately
-  left alone because their ownership cannot be determined.
-- Companion ownership checks include hidden global and ancestor tools. Bash
-  routing is emitted by its owned definition for native schemas and PTC SDKs;
-  PTC program guidance uses a separate prompt section rather than schema copies.
+- dsh-ops compatibility is removed: the plugin no longer reads or writes
+  dsh-ops rows or the profile-local `.gitbash-ops-ownership.json`. Adopted
+  values left by older versions are not restored automatically; see the upgrade
+  note above for resetting them from the dsh-ops settings card or manually.
+- Companion ownership checks include hidden global and ancestor tools. The PTC
+  plugin receives Git Bash availability through the `gitBash` capability service.

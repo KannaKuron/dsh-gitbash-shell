@@ -22,7 +22,6 @@ export class AgentMount {
   controller = new AbortController()
   slots = Object.create(null)
   mountFailed = false
-  nativeFailed = false
   hidePwsh = false
   #retry
 
@@ -63,7 +62,7 @@ export class AgentMount {
 
   releaseMasks(warn) {
     this.hidePwsh = false
-    for (const key of ['denyPwsh', 'denyOpsShell']) {
+    for (const key of ['denyPwsh']) {
       const release = this[key]
       this[key] = undefined
       try { release?.() } catch (error) { warn(`failed to release ${key}: ${error?.message ?? error}`) }
@@ -79,8 +78,6 @@ export class AgentMount {
     this.detachRetry()?.resolve()
     this.controller.abort(new Error('inline bash agent disposed'))
     this.releaseSlots()
-    this.native?.dispose()
-    this.native = undefined
     this.releaseMasks(warn)
     // Claim before awaiting. A cancelled mount's finally may run immediately.
     const scope = this.scope

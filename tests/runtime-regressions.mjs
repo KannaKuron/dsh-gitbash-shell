@@ -3,8 +3,6 @@ import assert from 'node:assert/strict'
 import { Context, Service } from '@deepseek-ai/cordis'
 import { mountInlineTools } from '../src/inline-tools.js'
 import { createBashToolModule } from '../src/bash-tool.js'
-import { registerExperimentalTool } from '../src/experimental-tools.js'
-import { mountProgramRouting } from '../src/tool-routing.js'
 import { AgentMount, registerForMount } from '../src/agent-mount.js'
 
 function inlineFixture({ visible = false, names = ['bash', 'pwsh'], externalDeny = [] } = {}) {
@@ -52,14 +50,14 @@ function inlineFixture({ visible = false, names = ['bash', 'pwsh'], externalDeny
   }
 }
 
-test('runtime: a sibling running dsh-ops cannot release a different agent’s pwsh guard', async () => {
+test('runtime: a sibling tool face cannot release a different agent’s pwsh guard', async () => {
   const f = inlineFixture()
   try {
-    const other = f.createNew(['bash', 'pwsh', 'ops_grep'])
-    assert.equal(f.gate(other).kind, 'allow')
+    const other = f.createNew(['bash', 'pwsh', 'read'])
+    assert.equal(f.gate(other).kind, 'deny')
     assert.equal(f.gate().kind, 'deny')
     assert.deepEqual(f.names(), ['bash'])
-    assert.deepEqual(f.names(other), ['bash', 'pwsh', 'ops_grep'])
+    assert.deepEqual(f.names(other), ['bash', 'read'])
   } finally { await f.dispose() }
 })
 
@@ -147,21 +145,6 @@ async function toolFixture(t, { jobs, executor, sandboxModule, policy, log = () 
   await fiber
   return { root, fiber, definitions, requests, removeJobs, ctx: toolCtx }
 }
-
-test('runtime: a host without the private executor projection omits PTC routing instead of throwing', () => {
-  const sections = []
-  const apply = (getAll) => {
-    sections.length = 0
-    mountProgramRouting({
-      tools: { getAll },
-      systemPrompt: { section: section => sections.push(section), getSectionOrder: () => 100 },
-    }, () => ({}))
-    return sections.find(section => section.name === 'gitbash-shell:program-routing')
-  }
-  assert.equal(apply(undefined).text({ scope: {} }), '')
-  assert.equal(apply(() => { throw new Error('no executor mounted') }).text({ scope: {} }), '')
-  assert.match(apply(() => [{ name: 'run_code' }]).text({ scope: {} }), /call only bindings actually offered/)
-})
 
 test('runtime: typed author schema marks required flags without weakening nested outputs', async t => {
   const f = await toolFixture(t)
@@ -285,47 +268,6 @@ test('runtime: restricted foreground and background calls fail before Jobs admis
   assert.equal(admitted.length, 1)
 })
 
-
-test('runtime: a registration failure is logged without aborting another companion refresh', () => {
-  const listeners = [], cleanups = [], definitions = new Map(), logs = [];
-  let enabled = false, fail = true;
-  const ctx = { tools: {
-    // dsh 0.2.2 made tools.view private; touching it would be the regression
-    // this trap catches.
-    get view() { throw new Error('private tools.view must not be read') },
-    getAll: () => [...definitions.keys()].map(name => ({ name })),
-    register(definition) {
-      if (fail && definition.name === 'path') throw new Error('tool path is already registered in this scope');
-      definitions.set(definition.name, definition);
-      return () => definitions.delete(definition.name);
-    },
-  }, effect: callback => cleanups.push(callback()), on: (_event, callback) => listeners.push(callback) };
-  for (const name of ['path', 'native']) registerExperimentalTool(ctx, () => ({ name }), () => enabled, { log: message => logs.push(message) });
-  const update = value => { enabled = value; for (const listener of listeners) listener([['experimentalNative']]); };
-  assert.doesNotThrow(() => update(true));
-  assert.deepEqual([...definitions.keys()], ['native']);
-  assert.ok(logs.some(line => line.includes('path registration failed')));
-  update(false);fail = false;update(true);
-  assert.deepEqual([...definitions.keys()], ['path', 'native']);
-  for (const cleanup of cleanups.reverse()) cleanup();
-  assert.equal(definitions.size, 0);
-});
-
-test('runtime: ownership inspection uses the public getAll listing', () => {
-  const definitions = new Map();
-  const logs = [];
-  const ctx = { tools: {
-    get view() { throw new Error('private tools.view must not be read') },
-    getAll: () => [...definitions.values()].map(definition => ({ name: definition.name })),
-    register(definition) {
-      definitions.set(definition.name, definition);
-      return () => definitions.delete(definition.name);
-    },
-  }, effect: () => {}, on: () => {} };
-  registerExperimentalTool(ctx, () => ({ name: 'native' }), () => true, { log: message => logs.push(message) });
-  assert.deepEqual([...definitions.keys()], ['native']);
-  assert.ok(logs.some(line => line.includes('native registered')));
-});
 
 function deferred() {
   let resolve

@@ -3,11 +3,9 @@ import { problemLog } from './log.js'
 import { fenceToolRequest } from './tool-runner.js'
 import { hasProgramEntry, usesBindingView } from './tool-face.js'
 
-const OWN = ['bash', 'gitbash_native', 'gitbash_to_native_path']
+const OWN = ['bash']
 const ROOT = [...OWN, 'pwsh']
 const MODES = ['read-only', 'workspace-write', 'danger-full-access']
-const STORAGE = ['active', 'reservedBytes', 'storedBytes', 'quotaBytes', 'retentionHours',
-  'protected', 'expired', 'reclaimableBytes', 'limited']
 
 // Missing services and throwing providers are unknown. Never include their
 // exceptions in the report: error messages can contain paths or user input.
@@ -73,10 +71,7 @@ export function summarizeAgents(tracked) {
   let ptc = 0
   const modes = new Set()
   for (const [agent, state] of tracked) {
-    for (const name of OWN) {
-      const eager = name === 'gitbash_native' && state.native && !state.native.disposed
-      if (eager || (state.scope && state.registered?.[name])) registered[name]++
-    }
+    if (state.scope && state.registered?.bash) registered.bash++
     const root = observe(() => rootFace(agent))
     if (!root) {
       visible = null
@@ -92,7 +87,7 @@ export function summarizeAgents(tracked) {
   return { agents: tracked.size, registered, visible, ptc, policy, jobs: observe(() => jobCounts(tracked)) }
 }
 
-function report({ readBashResolution, readAgents, readStorage }) {
+function report({ readBashResolution, readAgents }) {
   const ok = observe(() => readBashResolution()?.ok)
   const summary = observe(readAgents)
   const policy = observe(() => summary?.policy)
@@ -106,11 +101,10 @@ function report({ readBashResolution, readAgents, readStorage }) {
     ptc: count(observe(() => summary?.ptc)),
     policy: MODES.includes(policy) || policy === 'mixed' ? policy : null,
     jobs: counters(['running', 'finished'], observe(() => summary?.jobs)),
-    storage: counters(STORAGE, observe(readStorage)),
   }
 }
 
-export function mountDiagnostics(ctx, { readBashResolution, readAgents, readStorage } = {}) {
+export function mountDiagnostics(ctx, { readBashResolution, readAgents } = {}) {
   const path = '/dsh-gitbash-shell/api/diagnostics'
   const handler = (req, res) => {
     const send = (code, data) => {
@@ -125,7 +119,7 @@ export function mountDiagnostics(ctx, { readBashResolution, readAgents, readStor
     }
     if (!fenceToolRequest(req).ok) return send(403, { error: 'forbidden' })
     if (req.method !== 'GET') return send(405, { error: 'method-not-allowed' })
-    send(200, report({ readBashResolution, readAgents, readStorage }))
+    send(200, report({ readBashResolution, readAgents }))
   }
   try {
     ctx.inject(['webServer'], web => {

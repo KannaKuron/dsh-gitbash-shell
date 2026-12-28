@@ -177,7 +177,7 @@ test('client: diagnostics request only in the open fold; filter both UI and copy
         jobs: { running: 1, finished: 2, output: 'secret' }, storage: { storedBytes: 123, path: 'C:/secret' },
         env: { token: 'secret' }, command: 'secret' }) }
     } })
-  f.setStatus('ready'); f.setValues({ bashPath: 'C:/secret', nativeQuotaMiB: 22 })
+  f.setStatus('ready'); f.setValues({ bashPath: 'C:/secret' })
   const element = diagnosticChild(f)
   assert.ok(element); assert.equal(requests.length, 0)
   const cleanup = f.child(element).effects[0]()
@@ -185,7 +185,6 @@ test('client: diagnostics request only in the open fold; filter both UI and copy
   const view = f.child(element)
   assert.equal(requests.length, 1); assert.equal(requests[0].init.cache, 'no-store')
   assert.doesNotMatch(JSON.stringify(view.tree), /secret/)
-  assert.match(JSON.stringify(view.tree), /123 B/)
   assert.match(JSON.stringify(view.tree), /Unknown/)
   const nodes = walk(view.tree)
   const [refresh, copy] = nodes.filter(n => n.type === 'button')
@@ -194,13 +193,8 @@ test('client: diagnostics request only in the open fold; filter both UI and copy
   assert.doesNotMatch(copies[0], /secret|command|token/)
   const data = JSON.parse(copies[0]); assert.equal(data.version, '0.59.0')
   assert.equal(data.node, null); assert.equal(data.policy, null); assert.equal(data.registered.bash, 1)
-  assert.equal(data.visible.bash, null); assert.equal(data.visible.pwsh, null); assert.equal(data.storage.storedBytes, 123)
-  const [quota, hours] = nodes.filter(n => n.type === 'select')
-  assert.equal(quota.props.value, 22); assert.equal(hours.props.value, 24)
+  assert.equal(data.visible.bash, null); assert.equal(data.visible.pwsh, null)
   assert.deepEqual(f.writes, [])
-  quota.props.onChange({ target: { value: '0' } }); hours.props.onChange({ target: { value: '72' } })
-  nodes.find(n => n.type === 'input').props.onChange({ target: { checked: true } })
-  assert.deepEqual(f.writes, [{ key: 'nativeQuotaMiB', value: 0 }, { key: 'nativeRetentionHours', value: 72 }, { key: 'nativeSaveAll', value: true }])
   refresh.props.onClick(); f.commit(); cleanup()
   assert.equal(requests[0].init.signal.aborted, true)
   const release = f.child(element).effects[0](); assert.equal(requests.length, 2)
@@ -232,7 +226,7 @@ test('client: diagnostics controls follow all 21 live dictionaries without impli
     f.setLocale(tag)
     const element = diagnosticChild(f)
     const nodes = walk(f.child(element).tree)
-    for (const key of ['diag.copy', 'diag.quota', 'diag.hours', 'diag.all', 'diag.note']) {
+    for (const key of ['diag.copy', 'tools.refresh']) {
       assert.ok(dict[key] && nodes.some(n => n.children.includes(dict[key])), tag + ' ' + key)
     }
   }
@@ -291,7 +285,7 @@ test('client: dirty bash draft survives later mirror refreshes', (t) => {
   const f = draftFixture({ status: 'ready', value: { bashPath: 'R:/Git/bin/bash.exe' } })
   t.after(f.dispose)
   f.controls().input.props.onChange({ target: { value: 'S:/edited/Git/bin/bash.exe' } })
-  f.own.snapshot = { status: 'ready', value: { bashPath: 'T:/external/Git/bin/bash.exe', posixPaths: true } }
+  f.own.snapshot = { status: 'ready', value: { bashPath: 'T:/external/Git/bin/bash.exe' } }
   assert.equal(f.controls().input.props.value, 'S:/edited/Git/bin/bash.exe')
   assert.ok(!f.controls().save.props.className.includes('gb-saved'))
 })
@@ -441,37 +435,9 @@ test('client: experimental switch defaults ON and writes the authoritative field
   const labels = [...source.matchAll(/"experimental.label": ("(?:[^"\\]|\\.)*")/g)].map(match => JSON.parse(match[1]));
   assert.equal(labels.filter(label => label === labels[1]).length, 1, 'only English uses the English placeholder');
   const hints = [...source.matchAll(/"experimental.hint": ("(?:[^"\\]|\\.)*")/g)].map(match => JSON.parse(match[1]));
-  for (const hint of hints) for (const fact of ['gitbash_native', 'gitbash_to_native_path', 'UNCONFINED', 'danger-full-access']) assert.ok(hint.includes(fact));
+  for (const hint of hints) for (const fact of ['UNCONFINED', 'danger-full-access']) assert.ok(hint.includes(fact));
 });
 
-test('client: path tool switch defaults ON and writes pathTool both ways', async () => {
-  const f = cardFixture({ expanded: true });
-  f.setStatus('ready');
-  const walk = node => !node || typeof node !== 'object' ? [] : [node, ...(node.children ?? []).flat(Infinity).flatMap(walk)];
-  const buttons = () => walk(f.render().tree).filter(node => node.type === 'button' && String(node.props.onClick).includes('pathTool'));
-  let controls = buttons();
-  assert.equal(controls.length, 2);
-  // Default true (undefined counts as ON, exactly like the host reader).
-  assert.ok(controls[0].props.className.includes('gb-segActive'));
-  controls[1].props.onClick();
-  await new Promise(setImmediate);
-  assert.equal(f.writes.at(-1).key, 'pathTool');
-  assert.equal(f.writes.at(-1).value, false);
-  f.setValues({ pathTool: false });
-  controls = buttons();
-  assert.ok(controls[1].props.className.includes('gb-segActive'));
-  controls[0].props.onClick();
-  await new Promise(setImmediate);
-  assert.equal(f.writes.at(-1).key, 'pathTool');
-  assert.equal(f.writes.at(-1).value, true);
-
-  const source = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8');
-  for (const key of ['pathTool.label', 'pathTool.hint']) assert.equal(source.split('"' + key + '":').length - 1, 21);
-  const labels = [...source.matchAll(/"pathTool.label": ("(?:[^"\\]|\\.)*")/g)].map(match => JSON.parse(match[1]));
-  assert.equal(labels.filter(label => label === labels[1]).length, 1, 'only English uses the English placeholder');
-  const hints = [...source.matchAll(/"pathTool.hint": ("(?:[^"\\]|\\.)*")/g)].map(match => JSON.parse(match[1]));
-  for (const hint of hints) for (const fact of ['gitbash_native', 'gitbash_to_native_path', 'fail-closed']) assert.ok(hint.includes(fact));
-});
 
 function programControls(f) {
   const nodes = walk(f.render().tree)
@@ -482,63 +448,3 @@ function programControls(f) {
   }
   return { mode: buttons(f.dictionaries.en['code.label']), temp: buttons(f.dictionaries.en['temp.label']) }
 }
-
-test('client: run_code defaults to Strict and inherits only the old TEMP/TMP choice', () => {
-  const f = cardFixture({ expanded: true })
-  f.setStatus('ready')
-  for (const [value, legacy, seed] of [
-    [{}, false, true],
-    [{ codePaths: true }, false, true],
-    [{ codePaths: false }, false, false],
-    [{ codePaths: false, programPathMode: 'legacy' }, true, false],
-    [{ codePaths: false, programTemp: true }, false, true],
-    [{ codePaths: true, programPathMode: 'strict', programTemp: false }, false, false],
-    [{ programPathMode: 'other', programTemp: false }, false, false],
-  ]) {
-    f.setValues(Object.freeze(value))
-    const { mode, temp } = programControls(f)
-    assert.deepEqual(mode.map(button => button.props['aria-pressed']), [!legacy, legacy])
-    assert.deepEqual(temp.map(button => button.props['aria-pressed']), [seed, !seed])
-    for (const button of [...mode, ...temp]) {
-      assert.equal(button.props.className.includes('gb-segActive'), button.props['aria-pressed'])
-      if (button.props['aria-pressed']) button.props.onClick()
-    }
-  }
-  assert.deepEqual(f.writes, [], 'opening the card or reselecting a value must not migrate a profile')
-})
-
-test('client: run_code buttons write each new field independently and never write codePaths', async () => {
-  const f = cardFixture({ expanded: true })
-  f.setStatus('ready')
-  f.setValues({ codePaths: false })
-  programControls(f).mode[1].props.onClick()
-  f.setValues({ codePaths: false, programPathMode: 'legacy' })
-  programControls(f).temp[0].props.onClick()
-  f.setValues({ programPathMode: 'legacy', programTemp: true })
-  programControls(f).mode[0].props.onClick()
-  f.setValues({ programPathMode: 'strict', programTemp: true })
-  programControls(f).temp[1].props.onClick()
-  await new Promise(setImmediate)
-  assert.deepEqual(f.writes, [
-    { key: 'programPathMode', value: 'legacy' }, { key: 'programTemp', value: true },
-    { key: 'programPathMode', value: 'strict' }, { key: 'programTemp', value: false },
-  ])
-})
-
-test('client: run_code shows the Legacy risk before opt-in and explains the full opt-out in all 21 locales', () => {
-  const f = cardFixture({ expanded: true })
-  f.setStatus('ready')
-  assert.equal(Object.keys(f.dictionaries).length, 21)
-  for (const [tag, copy] of Object.entries(f.dictionaries)) {
-    f.setLocale(tag)
-    const nodes = walk(f.render().tree)
-    for (const key of ['code.strict', 'code.legacy', 'code.hint', 'temp.hint']) {
-      assert.ok(copy[key] && nodes.some(node => node.children.includes(copy[key])), `${tag}: ${key}`)
-    }
-    assert.ok(copy['temp.label'] && nodes.some(node => node.props['aria-label'] === copy['temp.label']), tag)
-    assert.match(copy['code.hint'], /Strict.*⚠.*Legacy/, tag)
-    assert.match(copy['temp.hint'], /TEMP\/TMP.*codePaths.*Strict/, tag)
-  }
-  assert.match(f.dictionaries.zh['code.hint'], /误改.*路由.*搜索/)
-  assert.match(f.dictionaries.en['code.hint'], /routes.*search/)
-})

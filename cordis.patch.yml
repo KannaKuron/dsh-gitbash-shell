@@ -11,7 +11,7 @@
 #   1. insert the plugin row (id `gitbash-shell`, also the configForms key).
 #      Everything the plugin does — the own bash tool over
 #      a PRIVATE Git Bash executor (src/bash-tool.js + src/shell.js), the
-#      declarative preset variants, the terminal adoption, the path dialect —
+#      declarative preset variants, and terminal adoption —
 #      is runtime work owned by that row. The host's own PowerShell executor
 #      and every official row keep their places untouched; no official
 #      component is disabled, replaced or duplicated here.

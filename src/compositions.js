@@ -304,7 +304,7 @@ export function minimalPluginsFor({ bashPath, hostExtras = {} } = {}) {
           config: {
             timeoutMs: 300000,
             description: [
-              'Run commands in a bash shell (Git for Windows bash on Windows: native paths like C:/... work, and PATH plus the rest of the environment are inherited from the host)',
+              'Run commands in a bash shell (Git for Windows bash on Windows; PATH plus the rest of the environment are inherited from the host)',
               '* When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.',
               '* Network access depends on the task environment. Prefer configured mirrors/proxies when they are available.',
               '* State is persistent across command calls and discussions with the user.',

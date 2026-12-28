@@ -2,6 +2,13 @@
 
 面向后续在本仓库继续开发的 Agent / 贡献者。读完再动手。
 
+## 当前产品边界（后续规则）
+
+- 本插件提供 Git for Windows Bash 命令工具，不替换 DSH 官方 PowerShell executor；官方 `pwsh` 默认隐藏并可选开启。Windows 受限或策略不明时按 fail-closed 拒绝，用户显式关闭 `experimentalNative` 后是 UNCONFINED Bash。
+- 不注册 `DSH_PATH_DIALECT`，不转换工具路径参数、结果或 `run_code` 源码，不注入 `/c/` 或额外路由提示；文件工具和 `run_code` 自行使用其宿主路径语义。
+- 不提供 `gitbash_native`、路径转换工具或 FastCtx 文件工具；不接管 dsh-ops preset 行，不提供 dsh-ops 专属兼容。与 PTC 仅通过 `gitBash` / `ptcCordisPreset` 协作能力联动，终端适配仍保留。
+- 下方原有 path-dialect、FastCtx、gitbash_native、dsh-ops 与工具路由章节是历史设计记录，不作为当前实现要求，不得按其恢复已退役能力。改动以源码、测试与当前 README 为准。
+
 ## 环境与工具
 
 - 本机已安装 GitHub CLI(gh)与 npm 且均已认证;建仓、推送、tag、release **优先用 gh**;
@@ -32,7 +39,7 @@
   下限变更时同步 `package.json` / `dsh.plugin.json` / README / AGENTS / CHANGELOG 与测试;
   删除任何旧路径前必须先证明各仍支持的宿主代都不再需要它(仅"新宿主能用"不够)。
 - 每次 dsh 大版本或破坏性 rc 适配,重做全仓审计:删除各代宿主都不再需要的设置面、物化资产与测试夹具;旧注释改写成当前契约,不把历史当现状。多代探测本身是当前契约,不得当成"历史探测"清掉。
-- 必须保留并写明理由:用户数据迁移(旧物化树、旧 profile 行字段)、跨插件主动兼容(dsh-ops / FastCtx / dsh-ptc-cordis-preset / better-sidebar / terminal bundle)、平台分支、可选官方能力的按包探测与降级。
+- 必须保留并写明理由:用户数据迁移(旧物化树、旧 profile 行字段)、当前跨插件契约(dsh-ptc-cordis-preset / better-sidebar / terminal bundle)、平台分支、可选官方能力的按包探测与降级。dsh-ops / FastCtx 不属于当前兼容面。
 - 清理不得改变用户数据:只删 marker 判定为 unmodified 的旧物化树;用户手改或外来目录绝不碰。
 
 ## 变更记录纪律(2026-09-13 起)

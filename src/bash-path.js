@@ -1,11 +1,8 @@
 /**
  * dsh-gitbash-shell — Git for Windows bash RESOLUTION (issue #11).
  *
- * One resolver, used by BOTH the executor (src/shell.js) and the path-dialect
- * translation layer (src/index.js). Before v0.28.0 the translation layer
- * probed PATH on its own while the executor kept whatever `bashPath` the patch
- * hard-coded, so a Git installed outside `C:/Program Files/Git` produced
- * "translation works, the shell does not exist" — the split this module ends.
+ * One resolver, shared by the Git Bash executor and terminal adapters so no
+ * consumer gets its own search order.
  *
  * THE TWO HARD RULES (user, 2026-09-25; see AGENTS.md §4h):
  *   1. Never substitute another shell. No pwsh, no cmd, no WSL bash, no
@@ -425,7 +422,7 @@ export function defaultIo() {
 }
 
 /**
- * Process-wide memo of the resolution. The translation layer and the executor
+ * Process-wide memo of the resolution. The executor and terminal adapters
  * MUST agree — a split ("translation resolved Q:/Git, the executor still looks
  * at C:/...") is exactly issue #11 — so both read this one cache. A failed
  * resolution is briefly cached to avoid spawning `reg` and `bash` on every

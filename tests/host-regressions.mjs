@@ -157,23 +157,6 @@ test('host: the sidebar settings namespace is the row id, not the npm package na
   assert.doesNotMatch(source, /const SIDEBAR_NS = 'dsh-better-sidebar'/)
 })
 
-test('host: keyword-led regexes remain data, and ambiguous slash aborts the whole rewrite', () => {
-  const re = "/['/c/x']/"
-  for (const keyword of ['return', 'throw', 'yield', 'await', 'case', 'delete', 'void', 'typeof']) {
-    const code = `const p = '/c/a'; ${keyword} ${re}`
-    assert.equal(x.rewriteCodePaths(code, null), `const p = 'C:/a'; ${keyword} ${re}`)
-  }
-  for (const code of [
-    `const p='/c/a'; if (ready) ${re}.test(value)`,
-    `const p='/c/a'; {} ${re}.test(value)`,
-    `const p='/c/a'; return /unterminated`,
-  ]) assert.equal(x.rewriteCodePaths(code, null), code)
-  const code = "(() => { return /['/c/x']/ })()"
-  assert.equal(x.rewriteCodePaths(code, null), code)
-  assert.equal(eval(code).test('C'), false)
-  assert.equal(x.rewriteCodePaths("const a='/c/a'; const b='~/b'", { home: "C:/user's" }), "const a='/c/a'; const b='~/b'", 'unsafe translated quote aborts all edits')
-})
-
 function sidebar(t, enabled = true, initial = 'previous-shell') {
   let value = initial, adopt = enabled
   const listeners = new Map(), effects = [], updates = []
@@ -214,37 +197,5 @@ test('host: manual sidebar selection while adopted survives owner dispose', asyn
 
 test('host: sidebar starting OFF can adopt after a volatile ON', async (t) => {
   const f = sidebar(t, false); await flush()
-  assert.equal(f.value, 'previous-shell')
   f.toggle(true); await flush(); assert.equal(f.value, 'Q:/Git/bin/bash.exe')
-})
-
-test('host: FastCtx callbacks share root/delegate gates and virtual mounts are independently optional', () => {
-  const start = source.indexOf('mountFastctx(ctx, {')
-  const body = source.slice(start, source.indexOf('\n      })', start) + '\n      })'.length)
-    .replace(/import\.meta\.url/g, JSON.stringify(import.meta.url))
-  let callbacks, dialect, probes = 0
-  new Function('mountFastctx', 'ctx', 'process', 'liveSettings', 'createRequire', 'translateMsysPath', 'buildTranslateEnv', 'readConfiguredBashPath', 'MSYS_DRIVE_ROOT', 'MSYS_BARE_DRIVE', 'dialectApplies', 'msysEcho', 'windowsToMsys', 'TAG', body)(
-    (_ctx, deps) => { callbacks = deps }, {}, { platform: 'win32' }, { dialect: () => dialect }, () => {}, x.translateMsysPath,
-    () => { probes++; return { tmpDir: 'C:/Temp', home: 'C:/Users/u', gitRoot: 'Q:/Git' } }, () => '', /^\/([A-Za-z])\/(.*)$/, /^\/([A-Za-z])$/, x.dialectApplies, x.msysEcho, x.windowsToMsys, '[fixture]',
-  )
-  const root = { agent: { session: { header: {} } } }
-  const child = { agent: { session: { header: { origin: 'subagent' } } } }
-  const nested = { agent: { session: { header: { delegationDepth: 2 } } } }
-  dialect = { posixPaths: true, virtualMounts: true, subagentDialect: false }
-  for (const exec of [child, nested]) {
-    assert.equal(callbacks.msysToWin('/c/a', exec), '/c/a')
-    assert.equal(callbacks.echo('C:/Temp/a', exec), 'C:/Temp/a')
-  }
-  assert.equal(probes, 0)
-  assert.equal(callbacks.msysToWin('/tmp/a', root), 'C:/Temp/a')
-  assert.equal(callbacks.echo('C:/Temp/a', root), '/tmp/a')
-  dialect = { ...dialect, posixPaths: false }
-  assert.equal(callbacks.msysToWin('/c/a', root), '/c/a')
-  assert.equal(callbacks.echo('C:/a', root), 'C:/a')
-  dialect = { ...dialect, posixPaths: true, virtualMounts: false, subagentDialect: true }
-  for (const exec of [root, child, nested]) {
-    assert.equal(callbacks.msysToWin('/c/a', exec), 'C:/a')
-    for (const path of ['/tmp/a', '/usr/bin', '/dev/null', '~/a']) assert.equal(callbacks.msysToWin(path, exec), path)
-    assert.equal(callbacks.echo('C:/Temp/a', exec), '/c/Temp/a')
-  }
 })

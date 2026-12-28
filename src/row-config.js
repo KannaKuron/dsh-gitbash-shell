@@ -29,15 +29,6 @@ try {
 /** Default preset ids this plugin materializes, in roster order (configurable). */
 export const PRESET_IDS = ['standard-gitbash', 'minimal-gitbash', 'code-gitbash', 'cordis-gitbash']
 
-// ── unified path dialect: settings namespace + gate (v0.9.0) ───────────────
-//
-// The dialect (directive + translation wrapper) is ON by default and gated
-// by the posixPaths boolean on this plugin's row Config (volatile, read live
-// per dispatch), flipped from the plugin's settings card (src/client.js). The
-// directive's text closure returns '' while off — empty context contributions
-// are dropped at assembly, so a disabled dialect adds zero prompt noise; the
-// wrapper reads the same value per dispatch and passes calls through.
-
 /**
  * Row Config = this plugin's live settings surface (values persist under the
  * row id 'gitbash-shell'). Every editable field is volatile, so a change lands
@@ -50,24 +41,6 @@ export const Config = Schema === null ? undefined : Schema.object({
   // variants to serve. Ordinary config — an edit remounts the plugin, which
   // is the right weight for a list that changes the roster.
   presets: Schema.array(Schema.string()).default(PRESET_IDS),
-  posixPaths: Schema.boolean().default(true).volatile(),
-  virtualMounts: Schema.boolean().default(true).volatile(),
-  globSplit: Schema.boolean().default(true).volatile(),
-  errorDialect: Schema.boolean().default(true).volatile(),
-  // Keep the historical field for reads. Its old default was true and can
-  // already be persisted, so it never opts a program into literal scanning.
-  codePaths: Schema.boolean().default(true).volatile(),
-  programPathMode: Schema.string().default('strict').volatile(),
-  programTemp: Schema.boolean().volatile(),
-  /**
-   * Whether DELEGATED agents (subagents, team members, nested children) also
-   * use the Git Bash dialect (v0.27.0). Default ON — the historical behavior;
-   * OFF keeps the dialect to the main agent, so a delegated request carries the
-   * official shell semantics (no prompt rewrite, no path-argument translation,
-   * no echo rewrite, no DSH_PATH_DIALECT fact). The executor itself is one
-   * per-process provider, so Git Bash stays the binary either way.
-   */
-  subagentDialect: Schema.boolean().default(true).volatile(),
   gitAutocrlf: Schema.boolean().default(true).volatile(),
   bashPath: Schema.string().default('').volatile(),
   /**
@@ -115,15 +88,6 @@ export const Config = Schema === null ? undefined : Schema.object({
    */
   variantPresets: Schema.boolean().default(false).volatile(),
   /**
-   * Extra tools whose path arguments are consumed ON THIS MACHINE (issue
-   * #48), in addition to the built-in official file/shell tools and the
-   * ops_ and gb_ bridges. Everything else — WSL, SSH, container and unknown
-   * third-party tools — receives its arguments UNCHANGED, because a Linux
-   * guest needs /home/x as /home/x, not C:/Program Files/Git/home/x.
-   * Accepts exact names and prefix* wildcards (e.g. my_tool or my_*).
-   */
-  localTools: Schema.array(Schema.string()).default([]).volatile(),
-  /**
    * Show the host `pwsh` tool to agents (v0.39.0 semantics; default OFF).
    * Route B keeps the official pwsh executor in place, so the tool is REAL
    * PowerShell (7 first per the official resolver) — showing it is a pure
@@ -132,23 +96,8 @@ export const Config = Schema === null ? undefined : Schema.object({
    * now controls the real thing.
    */
   pwshTool: Schema.boolean().default(false).volatile(),
-  // Maintainer PR #26 decision: one live opt-out for refusal and companions.
+  // Windows access guard. Default ON refuses Git Bash when policy is restricted or unknown.
   experimentalNative: Schema.boolean().default(true).volatile(),
-  nativeQuotaMiB: Schema.number().default(256).volatile(),
-  nativeRetentionHours: Schema.number().default(24).volatile(),
-  nativeSaveAll: Schema.boolean().default(false).volatile(),
-  /**
-   * Issue #45: hide ONLY `gitbash_to_native_path`. The total switch above still
-   * owns `gitbash_native` and the fail-closed refusal; turning this OFF keeps
-   * both. Default ON preserves the v0.52.0 tool face for existing users.
-   */
-  pathTool: Schema.boolean().default(true).volatile(),
-  /**
-   * Publish the FastCtx file tools (`gb_*`) through the local MCP bridge.
-   * Default OFF (dsh-ops 0.3.0 supersedes it); Windows-only payload, and it
-   * stands down entirely when dsh-ops is present.
-   */
-  fastctxTools: Schema.boolean().default(false).volatile(),
   /**
    * Run supported agents through the GLOBAL PTC run_code SDK instead of a
    * native per-tool face (default OFF).
@@ -197,76 +146,18 @@ export function rowBashPath(config) {
   }
 }
 
-/**
- * Live settings reader for everything wired inside apply(): it reads this
- * plugin's own Config refs (no listener needed — every consumer here already
- * re-reads per dispatch/assembly).
- * @param {object} ctx - the plugin's mounting context (kept for the call shape).
- * @param {object|undefined} config - apply()'s resolved Config.
- * @returns {{ dialect: () => object, posix: () => boolean, adoptSidebar: () => boolean, suppressPeerCordis: () => boolean }}
- */
+/** Read the plugin's live executor and preset settings. */
 export function makeLiveReader(ctx, config) {
   const hasConfig = !!(config && typeof config === 'object')
-  const dialect = () => {
-    if (!hasConfig) {
-      // No row Config (schemastery unresolvable): everything off except the
-      // opt-out booleans.
-      return {
-        posixPaths: false, virtualMounts: false, globSplit: false, errorDialect: false,
-        codePaths: false, programTemp: false, programPathMode: 'strict',
-        gitAutocrlf: false, bashPath: '', subagentDialect: true, autoTerminalShell: true,
-        localTools: [],
-      }
-    }
-    const bash = valueOf(config.bashPath)
-    const localTools = valueOf(config.localTools)
-    const codePaths = valueOf(config.codePaths) !== false
-    const programTemp = valueOf(config.programTemp)
-    return {
-      posixPaths: valueOf(config.posixPaths) === true,
-      virtualMounts: valueOf(config.virtualMounts) === true,
-      globSplit: valueOf(config.globSplit) === true,
-      errorDialect: valueOf(config.errorDialect) === true,
-      codePaths,
-      programTemp: typeof programTemp === 'boolean' ? programTemp : codePaths,
-      programPathMode: valueOf(config.programPathMode) === 'legacy' ? 'legacy' : 'strict',
-      gitAutocrlf: valueOf(config.gitAutocrlf) === true,
-      // Default ON: delegated agents keep the dialect unless the user opts out.
-      subagentDialect: valueOf(config.subagentDialect) !== false,
-      bashPath: typeof bash === 'string' ? bash : '',
-      localTools: Array.isArray(localTools) ? localTools.filter((name) => typeof name === 'string') : [],
-      adoptSidebar: valueOf(config.adoptSidebar) !== false,
-      // Default ON (v0.29.0): the official terminal is ours unless opted out.
-      autoTerminalShell: valueOf(config.autoTerminalShell) !== false,
-      // Default OFF (v0.35.0): the official presets carry Git Bash through the
-      // inline tool patch; the variant roster is opt-in.
-      variantPresets: valueOf(config.variantPresets) === true,
-      // Default OFF (v0.39.0): route B keeps the real pwsh tool hidden unless
-      // the user explicitly shows it.
-      pwshTool: valueOf(config.pwshTool) === true,
-      // Default OFF (v0.39.4, dsh-ops 0.3.0): FastCtx is dead upstream and dsh-ops ships stronger native ops_* file tools; an explicit true re-enables the bridge. It still stands down when dsh-ops is present.
-      fastctxTools: valueOf(config.fastctxTools) === true,
-      // Default OFF: the root executor keeps its official native shape until
-      // the profile patch says otherwise (see src/global-ptc.js).
-      globalPtcSdk: valueOf(config.globalPtcSdk) === true,
-    }
-  }
   return {
-    dialect,
-    posix: () => dialect().posixPaths === true,
-    adoptSidebar: () => dialect().adoptSidebar !== false,
-    autoTerminalShell: () => dialect().autoTerminalShell !== false,
+    gitAutocrlf: () => hasConfig && valueOf(config.gitAutocrlf) === true,
+    adoptSidebar: () => !hasConfig || valueOf(config.adoptSidebar) !== false,
+    autoTerminalShell: () => !hasConfig || valueOf(config.autoTerminalShell) !== false,
     variantPresets: () => (hasConfig ? valueOf(config.variantPresets) === true : false),
     pwshTool: () => (hasConfig ? valueOf(config.pwshTool) === true : false),
     experimentalNative: () => (hasConfig ? valueOf(config.experimentalNative) !== false : true),
-    nativeStorage: () => ({
-      quotaMiB: valueOf(config?.nativeQuotaMiB), retentionHours: valueOf(config?.nativeRetentionHours),
-      saveAll: valueOf(config?.nativeSaveAll),
-    }),
-    // Issue #45: independent default-ON gate for gitbash_to_native_path only.
-    pathTool: () => (hasConfig ? valueOf(config.pathTool) !== false : true),
-    fastctxTools: () => (hasConfig ? valueOf(config.fastctxTools) === true : false),
     // Default OFF: only an explicit true asks for deduplication.
     suppressPeerCordis: () => (hasConfig ? valueOf(config.suppressPeerCordis) === true : false),
+    globalPtcSdk: () => (hasConfig ? valueOf(config.globalPtcSdk) === true : false),
   }
 }

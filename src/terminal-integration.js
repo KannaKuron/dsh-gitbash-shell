@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { adoptTerminalShell, terminalAdoptReport } from './terminal-shell.js'
-import { adoptTerminalBundlePatch, detectTerminalBundle, detectTerminalPanelState, terminalBundleReport, terminalDialect } from './terminal-bundle.js'
+import { adoptTerminalBundlePatch, detectTerminalBundle, detectTerminalPanelState, terminalBundleReport } from './terminal-bundle.js'
 import { resolveHostModule } from './bash-tool.js'
 import { debugLog, problemLog } from './log.js'
 const TAG = '[gitbash-shell]'
@@ -196,7 +196,7 @@ export function mountTerminalBundle(ctx, liveSettings, readBashResolution) {
   // file) because configEditor can neither see bundle children nor write a
   // row-level `disabled`. See src/terminal-bundle.js for the full
   // rationale and safety rails. The terminal_* dialect sentence rides the
-  // existing routing block once terminalDialect.gitBash turns true.
+  // shell selection is adapted without injecting extra model-facing prompt text.
   if (process.platform === 'win32') {
     try {
       ctx.inject(['profileContext'], (patchCtx) => {
@@ -236,11 +236,6 @@ export function mountTerminalBundle(ctx, liveSettings, readBashResolution) {
             },
           )
           const result = await atomic.withFileLock(join(dirname(patchPath), 'package.json'), update)
-          // panelBash is the writer's proof that the terminal will try a bash
-          // executable first; a cleanup-only run does not imply it.
-          if (result.panelBash === true) {
-            terminalDialect.gitBash = true
-          }
           debugLog(`${TAG} ${terminalBundleReport(result)}`)
         }
         run().catch((error) => problemLog(`${TAG} persistent terminal adoption failed: ${error?.message ?? error}`))

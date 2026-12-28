@@ -125,9 +125,8 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
   /**
    * Effective Git Bash path. The configured value wins when it is non-empty
    * (the user's explicit answer is never substituted); otherwise the SHARED
-   * resolver decides — the very same result the path-dialect translation layer
-   * uses, so "dialect works, executor cannot find bash" (issue #11) is
-   * structurally impossible.
+    * resolver decides, so the executor and terminal adapter target the same
+    * installation.
    *
    * A failed resolution returns '' — deliberately NOT a substitute shell. Every
    * argv built from it then fails loudly on spawn; `apply()` has already
@@ -189,8 +188,8 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
     const detail = 'dsh-gitbash-shell does not provide verified Windows Git for Windows confinement. '
       + 'The command was not started; no unconfined fallback is permitted. '
       + 'Do not bypass this refusal with another tool or change permissions automatically.'
-      + ' The user can open Settings > Plugins > dsh-gitbash-shell > Inline tools (行内工具) and turn off '
-      + '"Experimental native execution / fail-closed" (experimentalNative) to restore the legacy '
+      + ' The user can open Settings > Plugins > dsh-gitbash-shell and turn off '
+      + '"Git Bash access guard" (experimentalNative) to restore the legacy '
       + 'explicitly UNCONFINED Bash behavior, or select danger-full-access in the session access-mode control.'
     if (typeof this.unavailableErrorType === 'function') return new this.unavailableErrorType(knownMode, detail)
     // Direct/older callers without the optional host error export still refuse.
@@ -221,7 +220,7 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
   warnConfinedUnconfined(mode) {
     if (this._warnedUnconfined) return
     this._warnedUnconfined = true
-    console.warn('dsh-gitbash-shell: experimentalNative is OFF. Requested mode ' + mode
+    console.warn('dsh-gitbash-shell: Git Bash access guard is OFF. Requested mode ' + mode
       + ' uses an UNCONFINED Git Bash route: shell file-write restrictions are NOT enforced. '
       + 'Official file-tool policy is separate; never bypass its denial through shell.')
   }
@@ -271,32 +270,9 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
       .then((ex) => GitBashSandboxExecutor.decorateExecution(ex, sandbox))
   }
 
-  /**
-   * Linux-parity environment for the MODEL's shell (v0.21.1). The official
-   * shell-env registry accepts DSH_* facts only — registering anything else
-   * throws and takes the whole contribution (including DSH_PATH_DIALECT) down
-   * with it — so non-DSH parity facts are merged into the trusted dshEnv map
-   * HERE, right before the spawn. Windows Git defaults to core.autocrlf=true,
-   * so an LF file the model writes comes back CRLF after a checkout (scripts
-   * break on the stray \r); a Linux guest has autocrlf unset. "input"
-   * (v0.22.0) is the value that actually matches Linux HERE: it normalizes
-   * CRLF to LF on the way into the index without ever writing CRLF, so a
-   * worktree a Windows checkout left CRLF reads as CLEAN — with "false" the
-   * same repository showed every line of every file as modified and git add
-   * staged that churn — while core.eol=lf keeps checkouts on LF.
-   * GIT_CONFIG_* are per-invocation settings: only the commands this
-   * executor runs see them, and a repository's .gitattributes still wins.
-   * @param {object} spec the shell request
-   * @returns {object} the request with the parity facts merged in
-   */
-  /**
-   * The plugin row's live dialect settings. The settings service exposes only
-   * `describe()` / `update()`, so the row Config's projected values come from
-   * the form descriptors (the same read dsh-agent-lang uses for the `locale`
-   * namespace).
-   * @returns the row's settings object, or undefined when unavailable.
-   */
-  dialectSettings() {
+  /** Apply the optional Git line-ending policy to this invocation only. */
+  /** The plugin row's settings projection. */
+  rowSettings() {
     try {
       const settings = this.ctx && typeof this.ctx.get === 'function' ? this.ctx.get('settings') : undefined
       if (settings === undefined || settings === null) return undefined
@@ -312,8 +288,8 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
 
   withParityEnv(spec) {
     try {
-      const value = this.dialectSettings()
-      if (!value || value.posixPaths !== true || value.gitAutocrlf === false) return spec
+      const value = this.rowSettings()
+      if (!value || value.gitAutocrlf === false) return spec
       const dshEnv = {
         ...(spec.dshEnv === undefined ? {} : spec.dshEnv),
         GIT_CONFIG_COUNT: '2',
@@ -345,7 +321,7 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
    */
   withInitScript(spec) {
     try {
-      const value = this.dialectSettings()
+      const value = this.rowSettings()
       const configured = value && typeof value.initScript === 'string' ? expandHomePath(value.initScript) : ''
       if (configured === '') return spec
       const dshEnv = { ...(spec.dshEnv === undefined ? {} : spec.dshEnv), BASH_ENV: configured }

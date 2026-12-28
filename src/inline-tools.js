@@ -1,5 +1,4 @@
 import { hasProgramEntry, listedToolNames } from './tool-face.js'
-import { mountProgramRouting } from './tool-routing.js'
 import { summarizeAgents } from './diagnostics.js'
 import { AgentMount } from './agent-mount.js'
 import { presetScope, toolNameOccupied } from './tool-ownership.js'
@@ -36,10 +35,7 @@ import { presetScope, toolNameOccupied } from './tool-ownership.js'
  *      in a shell-isolated cordis scope, never registered as the ROOT shell), and mirrors
  *      the official tool's schema, background jobs, escalation and rendering
  *      call-for-call.
- *   2. `ops_*` tools present (dsh-ops installed) -> our FastCtx bridge stands
- *      down, the pwsh hiding stands down (dsh-ops owns the host-pwsh story),
- *      and a bash tool they already publish means ours is not registered.
- *   3. `pwshTool` switch OFF (the default) -> the REAL host `pwsh` tool is
+ *   2. `pwshTool` switch OFF (the default) -> the REAL host `pwsh` tool is
  *      hidden per agent (`tools.restrict`) and denied at the call layer. With
  *      route B the host pwsh is REAL PowerShell again — hiding it is a pure
  *      product choice (bash-first host), not a safety denial, and flipping
@@ -49,7 +45,6 @@ import { presetScope, toolNameOccupied } from './tool-ownership.js'
  * loads but mounts nothing.
  */
 
-/** FastCtx-bridge shared output contract (unchanged since v0.35.0). */
 export const TOOL_OUTPUT_SCHEMA = Object.freeze({
   type: 'object',
   properties: {
@@ -89,26 +84,10 @@ export function inlineNeeds(names, { pwshVisible } = {}) {
     // this host: our own bash tool must be patched in.
     needsBash: has('pwsh') && !has('bash'),
     // The real pwsh tool is hidden while the row switch is off (the default):
-    // the product answer is bash-first. dsh-ops co-install hands the whole
-    // host-shell story over to dsh-ops (checked by the caller).
+    // the product answer is bash-first.
     hidePwsh: has('pwsh') && pwshVisible !== true,
-    // dsh-ops publishes file/search tools under the ops_ prefix. When they are
-    // here, our FastCtx bridge would be a duplicate.
-    opsPresent: has('ops_inspect_local_file') || has('ops_grep') || has('ops_bash'),
   }
 }
-
-/**
- * The dsh-ops shell pair (v0.41.0, owner decision): while this plugin's own
- * bash owns a session, those two names are DENIED for the agent. The list is
- * dsh-ops's own published surface - lib/policy.js builds every public name as
- * TOOL_PREFIX + raw with TOOL_PREFIX = "ops_", and the shell-class raw names
- * are "run" (one-shot shell) and "bash" (in-process shell). Their file/search
- * (ops_inspect_local_file, ops_grep, ops_glob, ops_replace), background-job
- * (ops_run_background, ops_job_*) and batch surfaces stay untouched - the
- * owner's call: installing dsh-ops buys its enhancements, not a second bash.
- */
-export const OPS_SHELL_TOOLS = Object.freeze(['ops_bash', 'ops_run'])
 
 /**
  * Read an agent's composed tool face through the alpha.3 public surface.
@@ -118,9 +97,7 @@ export const OPS_SHELL_TOOLS = Object.freeze(['ops_bash', 'ops_run'])
  * run_code, while third-party code-mode presets may use code_run (for example
  * @eddyskywalker/dsh-chatgpt-subscription). The shell rows are read from the
  * live composition inventory: inspectCompositions() lists every ACTIVE,
- * non-group module of the agent's mounted preset. dsh-ops is treated as owning
- * the shell: it publishes its own bash (global.bash default true) and the
- * ops_* file tools.
+ * non-group module of the agent's mounted preset.
  *
  * Fail closed: when the inventory cannot be read, the caller sees the raw
  * run-tool face and the reconcile retry gives up instead of patching a shell
@@ -166,28 +143,8 @@ export function observeToolFace(ctx, registry, agent, { onUnavailable } = {}) {
   const out = new Set(names)
   if (modules.has('@deepseek-ai/dsh-tool-bash')) out.add('bash')
   if (modules.has('@deepseek-ai/dsh-tool-pwsh')) out.add('pwsh')
-  for (const moduleName of modules) {
-    if (moduleName === 'dsh-ops' || moduleName.startsWith('dsh-ops/')) {
-      out.add('bash')
-      out.add('ops_inspect_local_file')
-      out.add('ops_grep')
-      out.add('ops_bash')
-      out.add('ops_run')
-    }
-  }
   return [...out]
 }
-
-/**
- * The deny reason for an ops shell call on an agent our bash owns (route B
- * wording): the tool exists, the host just routes shells elsewhere - the
- * sentence names the owner and keeps the agent inside the offered face.
- */
-export function deniedOpsShellReason() {
-  return 'the dsh-ops shell tools are denied on this host: dsh-gitbash-shell owns the shell (its own Git Bash bash tool). Use the bash tool for commands; the other ops_* tools (files, search, background jobs) are unaffected.'
-}
-
-export { GITBASH_ROUTE_ADDENDUM, GITBASH_ROUTE_ADDENDUM_NO_PWSH, GITBASH_MSYS_ADDENDUM, toolRoutingHintFor, applyToolRouting } from './tool-routing.js'
 
 /**
  * The deny reason for a hidden pwsh call (route B wording): the tool is REAL
@@ -258,7 +215,7 @@ export async function mountPrivateExecutor(ctx, GitBashSandboxExecutor, createSc
  *   - warn(message)    -> problem logger (always visible)
  *
  * Registration decisions re-run on EVERY agent creation AND once at mount
- * time for every ALREADY-LIVE agent (the dsh-ops-proven shape): this row can
+ * time for every ALREADY-LIVE agent: this row can
  * activate long after agents exist. A second, INDEPENDENT layer guards the
  * call itself through `tools/pre-execute`: visibility restriction can lose a
  * race.
@@ -289,20 +246,13 @@ export function mountInlineTools(ctx, deps) {
   /** Resolved once per process: { executor, executorScope, module }. */
   let bashOnce
   let prepared
-  const routingFor = (agent, state) => ({
-    scope: agent,
-    options: (caller = agent) => ({ pwshVisible: state.toolFace.pwshVisible, ...deps.routingOptions?.(caller) }),
-  })
   // Cordis scopes without an explicit tools injection reject property access.
   // Keep this lookup on the agent, never on the plugin's global context.
   const agentTools = agent => agent.ctx?.get?.('tools') ?? agent.ctx?.tools
-  ctx.inject?.(['tools', 'systemPrompt'], scoped => {
-    mountProgramRouting(scoped, agent => deps.routingOptions?.(agent) ?? {})
-  })
   const hidePwsh = (agent, state) => {
     if (state.hidePwsh || !isLive(agent, state)) return
     const needs = inlineNeeds(state.toolFace.names, state.toolFace)
-    if (!needs.hidePwsh || needs.opsPresent) return
+    if (!needs.hidePwsh) return
     state.hidePwsh = true
     try {
       const deny = agentTools(agent)?.restrict?.({ deny: ['pwsh'] })
@@ -360,43 +310,7 @@ export function mountInlineTools(ctx, deps) {
         }
         const { createBashToolModule } = await untilDisposed(import('./bash-tool.js'), controller.signal)
         const module = createBashToolModule({ executor: mounted.executor, log, warn, ...hostModules })
-        const extraModules = []
-        if (typeof deps.translatePath === 'function') {
-          const { createPathToolModule, buildPathToolDefinition, PATH_TOOL_NAME } = await untilDisposed(import('./path-tool.js'), controller.signal)
-          const pathOptions = scope => ({
-            toolsModule: hostModules.toolsModule, translate: deps.translatePath, experimentalEnabled,
-            pathToolEnabled: deps.pathToolEnabled, log, warn, scope,
-          })
-          extraModules.push({ name: PATH_TOOL_NAME,
-            definition: scope => buildPathToolDefinition(pathOptions(scope)),
-            create: (scope, onRegistrationChange, mountSignal, registrationSlot) => createPathToolModule({
-              ...pathOptions(scope), onRegistrationChange, mountSignal, registrationSlot,
-            }) })
-          try {
-            const localBashModule = await untilDisposed(resolveHostModule(ctx, '@deepseek-ai/dsh-bash-local'), controller.signal)
-            const outputModule = await untilDisposed(resolveHostModule(ctx, '@deepseek-ai/dsh-subprocess-local/output'), controller.signal)
-            if (typeof localBashModule?.LocalBashExecutor !== 'function'
-              || typeof outputModule?.OutputCollector !== 'function') {
-              throw new Error('public native executor/OutputCollector capability unavailable')
-            }
-            const { createNativeOutputAdapter } = await untilDisposed(import('./native-output.js'), controller.signal)
-            const { createNativeToolModule, nativeToolDefinition } = await untilDisposed(import('./native-tool.js'), controller.signal)
-            extraModules.push({ name: 'gitbash_native',
-              definition: (scope, background, execute) => nativeToolDefinition({ toolsModule: hostModules.toolsModule, background, execute }),
-              create: (scope, onRegistrationChange, mountSignal, registrationSlot) => createNativeToolModule({
-                onRegistrationChange, mountSignal, registrationSlot,
-                toolsModule: hostModules.toolsModule, sandboxModule: hostModules.sandboxModule,
-                localBashModule, createScope, translateMsysPath: deps.translatePath,
-                createNativeOutputAdapter, outputOptions: { OutputCollector: outputModule?.OutputCollector, artifactStore: deps.artifactStore },
-                createArtifactDirectory: deps.createArtifactDirectory, experimentalEnabled, log, warn, scope,
-                slot: tracked.get(scope)?.native,
-              }) })
-          } catch (error) {
-            if (controller.signal.aborted) throw error
-            warn(`native tool capability unavailable; bash/path tools remain available: ${error?.message ?? error}`)
-          }
-        }
-        prepared = { executor: mounted.executor, executorScope, module, extraModules }
+        prepared = { executor: mounted.executor, executorScope, module }
         return prepared
       } catch (error) {
         if (executorScope) await executorScope.dispose()
@@ -413,7 +327,7 @@ export function mountInlineTools(ctx, deps) {
     let scope
     let retained = false
     try {
-      const { executor, module, extraModules } = await untilDisposed(bashOncePromise(), state.controller.signal)
+      const { executor, module } = await untilDisposed(bashOncePromise(), state.controller.signal)
       if (!isLive(agent, state)) return
       log(`own bash tool ready (private Git Bash executor at ${executor.bashPath || '(unresolved)'}; official pwsh executor untouched)`)
       scope = createScope(agent.ctx)
@@ -436,7 +350,7 @@ export function mountInlineTools(ctx, deps) {
       const fiber = scope.ctx.plugin({ ...module, apply(toolCtx, config) {
         toolCtx.effect?.(() => () => { registered.bash = false })
         return module.apply(toolCtx, { ...config, mountSignal: state.controller.signal, slot: state.slots.bash,
-          onRegistered() { registered.bash = true; onRegistered() }, routing: routingFor(agent, state) })
+          onRegistered() { registered.bash = true; onRegistered() } })
       } })
       await untilDisposed(fiber, state.controller.signal)
       if (!isLive(agent, state)) return
@@ -449,58 +363,6 @@ export function mountInlineTools(ctx, deps) {
       } finally {
         clearTimeout(timer)
       }
-      for (const extra of extraModules ?? []) {
-        let extraFiber
-        try {
-          let applied = false
-          const module = extra.create(agent, active => { registered[extra.name] = active }, state.controller.signal, state.slots[extra.name])
-          extraFiber = scope.ctx.plugin({ ...module, async apply(extraCtx, config) {
-            await module.apply(extraCtx, config)
-            applied = true
-          } })
-          await untilDisposed(extraFiber, state.controller.signal)
-          if (!isLive(agent, state)) return
-          if (!applied) {
-            throw new Error(`${extra.name} scope inactive (a required service may be missing)`)
-          }
-          // Registration/stand-down is reported by the shared live registrar.
-          log(`${extra.name} scope ready; registration follows experimentalNative/pathTool and existing owners`)
-        } catch (error) {
-          if (!isLive(agent, state)) return
-          await extraFiber?.dispose()
-          state.slots[extra.name]?.dispose()
-          warn(`${extra.name} activation failed; bash remains available: ${error?.message ?? error}`)
-          // A failed native mount must not leave the eager slot behind: the
-          // tool would be visible but unusable for the agent's whole life.
-          if (extra.name === 'gitbash_native') failNativeSlot(state, error)
-        }
-      }
-      if (!isLive(agent, state) || state.scope !== scope) return
-      // The eager registration can precede the module capability probe. Do
-      // not leave callers waiting on a slot with no implementation to load.
-      if (state.native && !extraModules?.some(extra => extra.name === 'gitbash_native')) {
-        failNativeSlot(state, 'native execution capability unavailable')
-      }
-      // v0.41.0 (owner decision): while OUR bash owns the session, the ops
-      // shell pair is denied by name - installing dsh-ops buys its file,
-      // search and background enhancements, not a second bash. Through the
-      // AGENT's scoped context, the exact shape the pwsh hide uses (issue
-      // #18: the root context throws "requires a scoped context"). Only the
-      // names actually in the face are listed, so a future dsh-ops rename
-      // degrades to "no denial", never to a wrong deny list. On failure the
-      // ops tools stay - our bash remains the routing answer either way.
-      const opsShell = faceNames(agent).filter((name) => OPS_SHELL_TOOLS.includes(name))
-      if (opsShell.length > 0) {
-        try {
-          const deny = agentTools(agent)?.restrict?.({ deny: [...opsShell] })
-          if (typeof deny === 'function') {
-            state.denyOpsShell = deny
-            log('ops shell tools denied for this agent (' + opsShell.join(', ') + '): this host\'s bash is ours; their file/search/background tools stay')
-          }
-        } catch (error) {
-          warn('ops shell denial failed (their shell tools stay available): ' + (error?.message ?? error))
-        }
-      }
       if (!isLive(agent, state) || state.scope !== scope) return
       retained = true
       hidePwsh(agent, state)
@@ -512,9 +374,6 @@ export function mountInlineTools(ctx, deps) {
         state.releaseSlots()
         state.releaseMasks(warn)
         warn(`own bash tool activation failed for this agent: ${error?.message ?? error}`)
-        // The eager slot advertised the native tool before this mount. If the
-        // mount itself failed, withdraw it instead of keeping a ghost.
-        failNativeSlot(state, error)
       }
     } finally {
       if (scope && !retained && state.scope === scope) {
@@ -524,20 +383,7 @@ export function mountInlineTools(ctx, deps) {
     }
   }
 
-  /**
-   * EAGER STABLE SLOT (issue #38). The native tool used to be registered only
-   * after an async module mount, so step 1 of every turn saw one tool fewer
-   * than step 2 and the provider prompt prefix was invalidated. This registers
-   * the real host definition synchronously at agent/created; the real native
-   * module later installs its executor UNDER THE SAME REGISTRATION. The name,
-   * schema and description are produced by the same nativeToolDefinition()
-   * builder in both places, so the model-facing face never changes.
-   *
-   * Only created when the host already exposes the jobs service: the
-   * background surface must be fixed before step 1, and re-registering later
-   * is exactly the churn this fixes. If native capability is missing we
-   * advertise nothing.
-   */
+  /** Keep the Bash tool face stable while its private executor mounts. */
   const SLOT_WAIT_MS = 15000
   const waitForSlot = (slot, signal) => new Promise((resolve, reject) => {
     if (slot.impl) return resolve()
@@ -615,24 +461,12 @@ export function mountInlineTools(ctx, deps) {
     return slot
   }
 
-  const ensureNativeSlot = (agent, state) => {
-    if (state.native || state.nativeFailed || !deps.nativeContract || state.toolFace?.experimental === false) return
-    try {
-      if (!agent.ctx?.get?.('jobs')) return
-      state.native = registerSlot(agent, 'gitbash_native', execute => deps.nativeContract({ background: true, execute }), true)
-      if (state.native) log('gitbash_native eager slot registered for this agent (stable from step 1; the real executor installs behind it)')
-    } catch (error) {
-      state.nativeFailed = true
-      warn('gitbash_native eager slot skipped: ' + (error?.message ?? error))
-    }
-  }
-
   // Selection is a broadcast. Register from the already loaded module builders
   // in this stack, and let the new agent fibers supply the actual executors.
   const restoreSlots = (agent, state) => {
     if (!prepared || !agent.ctx.get('shellEnv') || !agent.ctx.get('systemPrompt')) return
     const jobs = agent.ctx.get('jobs')
-    const config = { routing: routingFor(agent, state) }
+    const config = {}
     const reserve = (name, build) => {
       try {
         const slot = registerSlot(agent, name, build, !!jobs)
@@ -642,31 +476,6 @@ export function mountInlineTools(ctx, deps) {
     reserve('bash', execute => prepared.module.buildBash(agent.ctx, config)(jobs, execute))
     if (!state.slots.bash) return
     hidePwsh(agent, state)
-    if (!experimentalEnabled()) return
-    for (const extra of prepared.extraModules) {
-      if (extra.name === 'gitbash_native' && (state.native || !agent.ctx.get('subprocess'))) continue
-      if (extra.name === 'gitbash_to_native_path' && deps.pathToolEnabled?.() === false) continue
-      reserve(extra.name, execute => ({ ...extra.definition(agent, !!jobs, execute), execute }))
-    }
-  }
-
-  const disposeNativeSlot = (state) => {
-    const slot = state.native
-    if (!slot) return
-    state.native = undefined
-    slot.dispose()
-  }
-
-  /** A broken native mount must never leave a ghost tool in the face. */
-  const failNativeSlot = (state, reason) => {
-    const slot = state.native
-    if (!slot) return
-    state.native = undefined
-    state.nativeFailed = true
-    const error = reason instanceof Error ? reason : new Error(String(reason))
-    slot.fail(error)
-    slot.dispose()
-    warn('gitbash_native eager slot withdrawn: ' + error.message)
   }
 
   const startBash = (agent, state) => {
@@ -709,7 +518,6 @@ export function mountInlineTools(ctx, deps) {
     // agent's whole life; the settings card asks for a restart.
     if (state.toolFace === undefined) state.toolFace = {
       pwshVisible: deps.pwshEnabled?.() === true,
-      experimental: deps.experimentalEnabled?.() !== false,
       names: [],
     }
     state.toolFace.names = names.slice()
@@ -730,40 +538,12 @@ export function mountInlineTools(ctx, deps) {
     if (names.length > 0 && !names.includes('pwsh') && state.scope) {
       const withdrawn = state.scope
       state.scope = undefined
-      if (state.denyOpsShell) { state.denyOpsShell(); state.denyOpsShell = undefined }
       void Promise.resolve(withdrawn.dispose()).catch((error) => warn(`own bash withdrawal failed: ${error?.message ?? error}`))
       log('own bash tool withdrawn for this agent (the tool face carries no pwsh: a preset mask owns the tool set)')
     }
-    // Eager native slot: create it while the agent is still settling, so the
-    // tool exists before step 1 assembles its face. Once created it is kept
-    // stable for the agent's lifetime; a face that no longer needs our bash
-    // withdraws it.
-    const nativeWanted = state.toolFace?.experimental !== false && (needs.needsBash || state.scope !== undefined || state.pending !== undefined)
-    if (!nativeWanted) disposeNativeSlot(state)
-    else if (!state.native && !state.nativeFailed) ensureNativeSlot(agent, state)
     if (needs.needsBash && !state.scope) {
       if (selected) restoreSlots(agent, state)
       startBash(agent, state)
-    }
-    // v0.41.0: keep the ops shell denial attached while our bash owns the
-    // agent. The mask was undone above for observation; an agent that is
-    // already owned (state.scope, including one still mounting - provideBash
-    // claims the scope before its asynchronous stages) gets the denial
-    // re-attached here, so a reconcile fired by a switch flip or a re-show
-    // never leaves the pair visible.
-    if ((state.scope || state.slots.bash) && !state.denyOpsShell) {
-      const opsShell = names.filter((name) => OPS_SHELL_TOOLS.includes(name))
-      if (opsShell.length > 0) {
-        try {
-          const deny = agentTools(agent)?.restrict?.({ deny: [...opsShell] })
-          if (typeof deny === 'function') {
-            state.denyOpsShell = deny
-            log('ops shell tools denied for this agent (' + opsShell.join(', ') + ')')
-          }
-        } catch (error) {
-          warn('ops shell denial failed (their shell tools stay available): ' + (error?.message ?? error))
-        }
-      }
     }
     // The own bash mount is ASYNCHRONOUS (private executor import, class-plugin
     // mount in the agent scope, registry read-back). Hand the in-flight task
@@ -855,14 +635,13 @@ export function mountInlineTools(ctx, deps) {
     ctx.on('loader/volatile-update', (paths) => {
       if (!Array.isArray(paths)) return
       const flipped = paths
-        .filter((path) => Array.isArray(path) && ['pwshTool', 'experimentalNative', 'pathTool'].includes(path[0]))
+         .filter((path) => Array.isArray(path) && ['pwshTool', 'experimentalNative'].includes(path[0]))
         .map((path) => path[0])
       if (flipped.length === 0) return
       log(`tool-face switch changed (${flipped.join(', ')}): running agents keep their tool face; a new session or a DSH restart applies the new value`)
     })
     // MOUNT-TIME SWEEP (v0.35.2): agents that already exist when this row
-    // mounts never fire agent/created. Same shape the proven dsh-ops denial
-    // uses.
+    // mounts never fire agent/created.
     for (const agent of agents?.(ctx)?.list?.() ?? []) {
       try { reconcile(agent) } catch { /* one broken agent never blocks the rest */ }
     }
@@ -885,17 +664,10 @@ export function mountInlineTools(ctx, deps) {
         if (lazyState && !lazyState.scope && !lazyState.pending && !lazyState.mountFailed) {
           try { reconcile(lazyAgent) } catch (error) { warn(`lazy re-reconcile failed: ${error?.message ?? error}`) }
         }
-        // The per-agent decision already includes the frozen switch and any
-        // dsh-ops stand-down. Never consult live settings on the call path.
+        // The per-agent decision already includes the frozen switch. Never
+        // consult live settings on the call path.
         if (exec?.name === 'pwsh' && lazyState?.hidePwsh) {
           return { kind: 'deny', reason: hiddenPwshDenyReason() }
-        }
-        // v0.41.0, second independent layer for the ops shell pair: while our
-        // bash owns this agent, a call that slips past the visibility
-        // restriction is denied by name - same reasoning as the pwsh guard
-        // above.
-        if (OPS_SHELL_TOOLS.includes(exec?.name) && tracked.get(exec?.agent)?.scope) {
-          return { kind: 'deny', reason: deniedOpsShellReason() }
         }
       } catch { /* never block the waterfall */ }
       return next()

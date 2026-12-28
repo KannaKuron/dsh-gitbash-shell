@@ -54,7 +54,6 @@ const JS_TAG = 'tag:yaml.org,2002:js'
 
 /** Live dialect fact for the prompt-assembly waterfall (read by index.js).
  * True only when the persistent terminal provably runs this host's Git Bash. */
-export const terminalDialect = { gitBash: false }
 
 /**
  * State of one bundle child row as the loader currently has it:

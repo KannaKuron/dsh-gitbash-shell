@@ -35,41 +35,14 @@ import { dirname, join } from 'node:path'
 
 import { minimalPluginsFor, pluginsFor, presetMetaFor } from './compositions.js'
 import { PRESET_IDS, rowBashPath, makeLiveReader, valueOf } from './row-config.js'
-import { isDelegatedAgent, dialectApplies, mountDialect } from './dialect-hooks.js'
 import { adoptSidebarShell, mountTerminalEditor, mountTerminalBundle, mountSidebar } from './terminal-integration.js'
 export { Config, PRESET_IDS, rowBashPath, makeLiveReader, valueOf } from './row-config.js'
-export { isDelegatedAgent, dialectApplies } from './dialect-hooks.js'
 import { mountInlineTools } from './inline-tools.js'
-import { createArtifactStore } from './native-storage.js'
 import { mountDiagnostics } from './diagnostics.js'
 import { debugLog, problemLog } from './log.js'
-import { terminalDialect } from './terminal-bundle.js'
 import { adoptGlobalPtcPatch, globalPtcReport } from './global-ptc.js'
 import { resolveHostModule } from './bash-tool.js'
 import { rootInterface } from './tool-face.js'
-import { mountFastctx } from './fastctx-bridge.js'
-import {
-  ERROR_CONTENT_TOOLS,
-  GIT_MOUNTS,
-  buildTranslateEnv,
-  driveToMsys,
-  msysEcho,
-  pathEcho,
-  programPrelude,
-  rewriteCodePaths,
-  rewriteErrorContent,
-  rewriteErrorMessage,
-  rewriteFailureMessage,
-  rewriteResultPaths,
-  scanCodeLiterals,
-  translateDispatch,
-  translateGlobArguments,
-  translateMsysPath,
-  translatePathArguments,
-  windowsToMsys,
-} from './path-dialect.js'
-
-export * from './path-dialect.js'
 
 /** Plugin identity for cordis.yml rows. */
 export const name = 'dsh-gitbash-shell'
@@ -150,19 +123,13 @@ export function effectivePresetIds(configured, { suppress, peerGitBash } = {}) {
 
 /**
  * The ONE bash resolver (v0.28.0, issue #11): the executor (src/shell.js) and
- * this translation layer read the same memoized result, so "dialect translated
- * to Q:/Git but the executor still spawns C:/Program Files/Git" cannot happen.
+ * the same memoized result, so the inline tool and terminal adapter cannot
+ * resolve different Git Bash installations.
  */
 import {
   DEFAULT_GIT_BASH, GIT_BASH_DOWNLOAD_URL, bashResolutionReport,
   effectiveConfiguredBashPath, executorConfiguredBashPath, resolveGitBashCached,
 } from './bash-path.js'
-import {
-  adoptOpsBashRemoval,
-  opsAdoptReport,
-  opsRestoreReport,
-  restoreOpsBash,
-} from './ops-adopt.js'
 import {
   cancelToolJob, clearToolJob, currentToolJob, defaultRunnerIo, fenceToolRequest,
   probeToolchain, readJsonBody, startToolJob,
@@ -676,7 +643,6 @@ export async function apply(ctx, config = {}) {
   // its getters share the same reader (v0.40.3 pwshToolEnabled) — the
   // capability must answer with the exact value the masking layer sees.
   const liveSettings = makeLiveReader(ctx, config)
-  const artifactStore = createArtifactStore(liveSettings.nativeStorage)
   let readAgents
 
   // ── cooperation capability ────────────────────────────────────────────────
@@ -737,8 +703,6 @@ export async function apply(ctx, config = {}) {
   }
   const disposeGitBash = ctx.provide('gitBash', gitBashCapability)
   ctx.effect(() => disposeGitBash, 'dsh-gitbash-shell: gitBash capability')
-
-  mountDialect(ctx, { liveSettings, readConfiguredBashPath })
 
   // ── fail-loud bash report + the client-visible status route (v0.28.0) ──
   // issue #11: the old failure mode was "every command dies with
@@ -830,62 +794,6 @@ export async function apply(ctx, config = {}) {
     } catch (error) {
       problemLog(TAG + ' bash status route wiring failed: ' + (error?.message ?? error))
     }
-  }
-
-  // ── MSYS path facts for the browser half (v0.31.0) ───────────────────────
-  // The native right Sidebar receives the path spelling the CONVERSATION
-  // shows. While this plugin's POSIX dialect is on, that spelling is an MSYS
-  // drive root (/c/Users/...), and the Host filesystem resolves it against the
-  // current drive instead — '<drive>:\c\Users\...' — so every file link in the
-  // transcript opens onto "file not found". The browser half rewrites the
-  // resource address before opening it; this route is the fact bag that
-  // rewrite needs. It reports the SAME env the tool-argument translation
-  // already resolves against, plus the platform, so a non-Windows client never
-  // rewrites anything. Read-only and loopback-fenced (a GET needs no Origin),
-  // because the web server may be bound to 0.0.0.0.
-  try {
-    ctx.inject(['webServer'], (wctx) => {
-      try {
-        const route = '/dsh-gitbash-shell/api/pathmap'
-        const mounts = {}
-        for (const [mount, target] of GIT_MOUNTS) mounts[mount] = target
-        const send = (res, code, payload) => {
-          const text = JSON.stringify(payload)
-          res.writeHead(code, {
-            'content-type': 'application/json; charset=utf-8',
-            'cache-control': 'no-store',
-            'content-length': Buffer.byteLength(text),
-          })
-          res.end(text)
-        }
-        const handler = (req, res) => {
-          const fence = fenceToolRequest(req)
-          if (!fence.ok) {
-            problemLog(TAG + ' path map request refused (' + fence.reason + ')')
-            send(res, 403, { error: 'forbidden', reason: fence.reason })
-            return
-          }
-          const env = buildTranslateEnv(readConfiguredBashPath())
-          // One line per read: the browser half fetches this once per page load,
-          // so its presence in the log is how a user can tell the rescue is live.
-          debugLog(TAG + ' path map read by ' + (req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : '?'))
-          send(res, 200, {
-            platform: process.platform,
-            home: env.home ?? null,
-            tmpDir: env.tmpDir ?? null,
-            gitRoot: env.gitRoot ?? null,
-            mounts,
-          })
-        }
-        const dispose = wctx.webServer.register({ kind: 'prefix', path: route, handler })
-        wctx.effect(() => dispose, 'dsh-gitbash-shell: path map route')
-        debugLog(TAG + ' MSYS path map route active at ' + route + ' (read by the browser half)')
-      } catch (error) {
-        problemLog(TAG + ' path map route failed: ' + (error?.message ?? error))
-      }
-    })
-  } catch (error) {
-    problemLog(TAG + ' path map route wiring failed: ' + (error?.message ?? error))
   }
 
   // ── winget toolchain route (v0.30.0) ─────────────────────────────────────
@@ -986,51 +894,6 @@ export async function apply(ctx, config = {}) {
 
   mountTerminalEditor(ctx, liveSettings, readBashResolution)
 
-  // ── dsh-ops bash removal from the agent face (dsh-ops 0.5.0) ──────────
-  // ops_bash registers in each agent's OWN layer; the host restrict() only
-  // filters INHERITED surfaces (core/tools view()), so "visible but denied"
-  // can never become hidden — dsh-ops must simply not register the tool.
-  // 0.5.0 replaced the 0.4.x mode rows with ONE `dsh-ops` row whose four
-  // built-in sections (minimal/standard/ptc/cordis) each accept `bash:false`.
-  // We hold those four flags false ONLY while this plugin is mounted, through
-  // the official configEditor channel; the dispose hook below lifts them when
-  // our fiber stops (disable / uninstall => dsh-ops gets its bash back).
-  // See src/ops-adopt.js for the full rationale and safety rails.
-  if (process.platform === 'win32') {
-    try {
-      ctx.inject(['configEditor'], (opsEditorCtx) => {
-        let attempts = 0
-        let closed = false
-        let retry
-        let pending = Promise.resolve()
-        // Own retries and the in-flight edit before starting either. Disposal
-        // waits for adoption, then restores only journalled fields.
-        opsEditorCtx.effect(() => async () => {
-          closed = true
-          clearTimeout(retry)
-          await pending
-          try { debugLog(`${TAG} ${opsRestoreReport(await restoreOpsBash(opsEditorCtx.configEditor))}`) }
-          catch (error) { problemLog(`${TAG} dsh-ops bash restore crashed: ${error?.message ?? error}`) }
-        }, 'gitbash: dsh-ops bash removal restore')
-        const run = () => {
-          if (closed) return
-          pending = (async () => {
-            attempts++
-            const result = await adoptOpsBashRemoval(opsEditorCtx.configEditor)
-            if (!closed && result.status === 'skip-row-absent' && attempts < 6) {
-              retry = setTimeout(run, 3000)
-              retry.unref?.()
-            }
-            debugLog(`${TAG} ${opsAdoptReport(result)}`)
-          })().catch(error => problemLog(`${TAG} dsh-ops bash removal failed: ${error?.message ?? error}`))
-        }
-        run()
-      })
-    } catch (error) {
-      problemLog(`${TAG} dsh-ops bash removal wiring failed: ${error?.message ?? error}`)
-    }
-  }
-
   // OFFICIAL persistent-terminal bundle adoption
   mountTerminalBundle(ctx, liveSettings, readBashResolution)
 
@@ -1120,29 +983,7 @@ export async function apply(ctx, config = {}) {
   // Full Windows variants keep the same pwsh-only face as official presets,
   // so they receive this same private-executor patch. Minimal stays persistent.
   if (process.platform === 'win32') {
-    // Eager native slot (issue #38): resolve the host builder and the native
-    // capability BEFORE any agent can exist, so agent/created can register a
-    // stable gitbash_native definition synchronously. This is deliberately a
-    // mount-time preflight: if the public native packages are unavailable we
-    // advertise no slot at all instead of leaving a ghost tool behind.
     await prepareToolOwnership(ctx)
-    let nativeContract
-    try {
-      const [toolsModule, localBashModule, outputModule, nativeModule] = await Promise.all([
-        resolveHostModule(ctx, '@deepseek-ai/dsh-tools'),
-        resolveHostModule(ctx, '@deepseek-ai/dsh-bash-local'),
-        resolveHostModule(ctx, '@deepseek-ai/dsh-subprocess-local/output'),
-        import('./native-tool.js'),
-      ])
-      if (typeof toolsModule?.defineTool === 'function'
-        && typeof localBashModule?.LocalBashExecutor === 'function'
-        && typeof outputModule?.OutputCollector === 'function'
-        && typeof nativeModule?.nativeToolDefinition === 'function') {
-        nativeContract = ({ background, execute }) => nativeModule.nativeToolDefinition({ toolsModule, background, execute })
-      }
-    } catch (error) {
-      problemLog(TAG + ' eager native slot unavailable; gitbash_native stays on the late registration path: ' + (error?.message ?? error))
-    }
     try {
       readAgents = mountInlineTools(ctx, {
         tools: (c) => { try { return c.get('tools') } catch { return undefined } },
@@ -1164,21 +1005,6 @@ export async function apply(ctx, config = {}) {
         },
         pwshEnabled: () => liveSettings.pwshTool() === true,
         experimentalEnabled: () => liveSettings.experimentalNative(),
-        pathToolEnabled: () => liveSettings.pathTool(),
-        nativeContract,
-        routingOptions: (agent) => {
-          const dialect = liveSettings.dialect()
-          return {
-            msys: dialect.posixPaths && dialectApplies(dialect, agent),
-            legacy: dialect.programPathMode === 'legacy',
-            terminalGitBash: terminalDialect.gitBash === true,
-          }
-        },
-        // Explicit conversion does not rewrite source or change auto-dialect
-        // settings. The same lazy, verified mount facts are used each call.
-        translatePath: (value) => translateMsysPath(value, buildTranslateEnv(readConfiguredBashPath())),
-        // Shared across agents. Only the authorized spawn can reserve space.
-        artifactStore,
         log: (m) => debugLog(TAG + ' ' + m),
         warn: (m) => problemLog(TAG + ' ' + m),
       })
@@ -1188,7 +1014,7 @@ export async function apply(ctx, config = {}) {
     }
   }
 
-  mountDiagnostics(ctx, { readBashResolution, readAgents: () => readAgents?.(), readStorage: artifactStore.preview })
+  mountDiagnostics(ctx, { readBashResolution, readAgents: () => readAgents?.() })
 
   // ── default-preset migration (v0.35.0, user request) ─────────────────────
   // A session records its preset by ID (`agent-preset/selected`), and the
@@ -1217,41 +1043,6 @@ export async function apply(ctx, config = {}) {
     problemLog(TAG + ' default-preset migration wiring failed: ' + (error?.message ?? error))
   }
 
-  // ── FastCtx bridge (v0.35.0): the gb_* file tools, default ON ────────────
-  // Additions, never replacements: the official read/grep/glob/edit tools and
-  // their file sandbox stay first choice in every description. The bridge
-  // mounts nothing outside win32, nothing when the payload is absent, and
-  // stands down entirely the moment dsh-ops (ops_* tools) is detected.
-  if (process.platform === 'win32') {
-    try {
-      const { createRequire } = await import('node:module')
-      mountFastctx(ctx, {
-        platform: process.platform,
-        enabled: () => liveSettings.fastctxTools(),
-        createRequireFrom: (base) => createRequire(base ?? import.meta.url),
-        tools: (c) => { try { return c.get('tools') } catch { return undefined } },
-        msysToWin: (p, execution) => {
-          const dialect = liveSettings.dialect()
-          if (dialect.posixPaths !== true || !dialectApplies(dialect, execution?.agent)) return p
-          if (!dialect.virtualMounts) {
-            return typeof p === 'string' && (MSYS_DRIVE_ROOT.test(p) || MSYS_BARE_DRIVE.test(p))
-              ? translateMsysPath(p, null) : p
-          }
-          return translateMsysPath(p, buildTranslateEnv(readConfiguredBashPath()))
-        },
-        echo: (text, execution) => {
-          const dialect = liveSettings.dialect()
-          if (dialect.posixPaths !== true || !dialectApplies(dialect, execution?.agent)) return text
-          const env = dialect.virtualMounts ? buildTranslateEnv(readConfiguredBashPath()) : null
-          return env ? msysEcho(text, env) : windowsToMsys(text)
-        },
-        log: (m) => debugLog(TAG + ' ' + m),
-        warn: (m) => problemLog(TAG + ' ' + m),
-      })
-    } catch (error) {
-      problemLog(TAG + ' FastCtx bridge wiring failed: ' + (error?.message ?? error))
-    }
-  }
 
   // ── declarative preset registration ───────────────────────────────────────
   try {
@@ -1261,4 +1052,4 @@ export async function apply(ctx, config = {}) {
   }
 }
 // Test surface: pure helpers, no Cordis context required.
-export const _internal = { PRESET_IDS, VARIANT_DEFAULT_SUCCESSORS, PEER_COVERED_PRESET_ID, PEER_CAPABILITY, isDelegatedAgent, dialectApplies, peerFact, effectivePresetIds, translateDispatch, translateMsysPath, translatePathArguments, rewriteCodePaths, scanCodeLiterals, programPrelude, translateGlobArguments, buildTranslateEnv, rewriteErrorContent, rewriteErrorMessage, rewriteFailureMessage, msysEcho, driveToMsys, pathEcho, ERROR_CONTENT_TOOLS, windowsToMsys, rewriteResultPaths, adoptSidebarShell, MARKER_FILE, classify, hashTree, installRegisterShim, probeHostExtras }
+export const _internal = { PRESET_IDS, VARIANT_DEFAULT_SUCCESSORS, PEER_COVERED_PRESET_ID, PEER_CAPABILITY, peerFact, effectivePresetIds, adoptSidebarShell, MARKER_FILE, classify, hashTree, installRegisterShim, probeHostExtras }

@@ -3,6 +3,20 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.62.0 — 2026-12-28
+
+**类型**: breaking / refactor（精简工具面：移除自动路径方言、额外 native 工具与 dsh-ops 专属兼容）
+
+- **移除自动路径/方言转换**：不再改写提示词路径、工具参数与结果或 `run_code` 路径字面量，不注册 `DSH_PATH_DIALECT`，并移除 `posixPaths`、`subagentDialect`、`programPathMode`、`codePaths`、`virtualMounts`、`localTools` 等设置开关。模型与宿主工具按各自原生路径语义工作，普通调用只需 Git Bash `bash` 工具。
+- **移除额外 tool**：删除 `gitbash_native`、`gitbash_to_native_path`/`pathTool`、FastCtx `gb_*`/`fastctxTools`、`GET /dsh-gitbash-shell/api/pathmap` 路由与相关诊断；`@dsh-ops/fastctx-win32-x64` 可选依赖一并移除。
+- **移除 dsh-ops 专属兼容**：不再接管或让位 dsh-ops preset 行，不再提供 `ops_*` 工具翻译；与 PTC 插件只保留 `gitBash` / `ptcCordisPreset` 协作能力与共享去重开关。
+- **保留的核心**：私有 `GitBashSandboxExecutor` 执行器（不替换官方 root PowerShell）、官方 `pwsh` 默认隐藏并可开关开启、Windows 未验证受限策略 fail-closed（`experimentalNative` 关则 UNCONFINED）、BASH_ENV 初始化、git 行尾设置、四个可选 Git Bash preset 变体、Global PTC、侧栏与持久终端适配。
+- **客户端与文案**：21 门语言词典同步移除路径/native 设置项与工具文案；Bash 工具描述以官方文案为底并保留安全边界说明。
+- **文档**：中英文 README、验证说明、测试说明与 AGENTS 当前边界同步；历史轮次保留在 CHANGELOG 与旧文档记录中。
+- **测试**：`npm test` 275 项全绿（含恢复的 Bash 后台输出与 winget 工具链回归）；`git diff --check`、源码语法检查与 `npm pack --dry-run --ignore-scripts` 通过。
+- **未完成边界**：受支持的完整 DSH 宿主树不可得（最新 0.4.0-rc.1 源码无构建产物，唯一 Desktop build 为不支持的 0.1.7-rc.1，且冻结依赖恢复遇到 registry EACCES），因此隔离宿主 preview 未在本次发布中执行；Windows 受限策略的 fail-closed 只覆盖自有 bash 工具，不宣称恢复 Git Bash 文件围栏。
+- 相关：[Release v0.62.0](https://github.com/KannaKuron/dsh-gitbash-shell/releases/tag/v0.62.0)
+
 ## v0.61.1 — 2026-12-26
 
 **类型**: chore + docs（适配登记 DSH `0.4.0-alpha.2`；保留 0.2.2-rc.5、0.3.0-rc.1 至 rc.5 与 0.4.0 代兼容，`engines.dsh` 下限仍为 `>=0.2.2-rc.1`）

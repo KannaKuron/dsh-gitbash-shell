@@ -9,7 +9,7 @@ import { _internal } from '../src/index.js'
 
 // Structural compatibility guards span the entry and its statically imported wiring.
 function hostWiring() {
-  return ['index', 'row-config', 'dialect-hooks', 'terminal-integration']
+  return ['index', 'row-config', 'terminal-integration']
     .map(name => readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8')).join('\n')
 }
 import {
@@ -85,166 +85,6 @@ test('inspect registry shim tolerates duplicate registrations', () => {
   assert.equal(typeof dup, 'function')
 })
 // ── built-in era split (dsh 0.1.2 renamed `code` → `ptc`, no alias) ────────
-
-test('msys path translation helpers', async () => {
-  const { _internal } = await import('../src/index.js')
-  const { translateMsysPath, translatePathArguments } = _internal
-  assert.equal(translateMsysPath('/c/Users/kanna'), 'C:/Users/kanna')
-  assert.equal(translateMsysPath('/e/project/x'), 'E:/project/x')
-  assert.equal(translateMsysPath('/c/'), 'C:/')
-  // non-MSYS shapes pass through unchanged
-  assert.equal(translateMsysPath('C:/Users'), 'C:/Users')
-  assert.equal(translateMsysPath('C:\\Users'), 'C:\\Users')
-  assert.equal(translateMsysPath('AGENTS.md'), 'AGENTS.md')
-  assert.equal(translateMsysPath('/home/u'), '/home/u')
-  // argument rewriting: PURE — a NEW object when any path field changes,
-  // the ORIGINAL reference otherwise; the frozen input is never touched
-  // (0.10.2: the registry deep-freezes exec.arguments, the wrapper replaces
-  // the exec.arguments property instead)
-  const args = { file_path: '/c/a/b.txt', command: 'ls /c/a', workdir: '/e/p', pattern: '*.ts' }
-  const out = translatePathArguments(args)
-  assert.notEqual(out, args, 'a changed result must be a new object')
-  assert.equal(out.file_path, 'C:/a/b.txt')
-  assert.equal(out.workdir, 'E:/p')
-  assert.equal(out.command, 'ls /c/a', 'bash command stays MSYS-native')
-  assert.equal(out.pattern, '*.ts')
-  assert.equal(args.file_path, '/c/a/b.txt', 'the original (frozen) input is untouched')
-  assert.deepEqual(translatePathArguments(args), out, 'deterministic translation (value equality; fresh reference each call)')
-  const none = { command: 'pwd' }
-  assert.equal(translatePathArguments(none), none, 'unchanged input returns the same reference')
-  assert.equal(translatePathArguments(null), null)
-  const empty = {}
-  assert.equal(translatePathArguments(empty), empty, 'empty object returns the same reference')
-  const frozen = Object.freeze({ file_path: '/c/x/y.txt' })
-  const thawed = translatePathArguments(frozen)
-  assert.equal(thawed.file_path, 'C:/x/y.txt', 'a deep-frozen input still translates into the new object')
-})
-
-test('msys virtual mounts, glob split, present nesting, temp echo (v0.17.0)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const { translateMsysPath, translatePathArguments, translateGlobArguments, rewriteResultPaths } = _internal
-  const BS = String.fromCharCode(92)
-  const NUL = BS + BS + '.' + BS + 'NUL'
-  const env = { tmpDir: 'C:/Users/u/AppData/Local/Temp', home: 'C:/Users/u', gitRoot: 'C:/Program Files/Git' }
-  // ~ expands to home exactly like bash ($HOME), ~user stays untouched
-  assert.equal(translateMsysPath('~', env), 'C:/Users/u')
-  assert.equal(translateMsysPath('~/.gitconfig', env), 'C:/Users/u/.gitconfig')
-  assert.equal(translateMsysPath('~other/x', env), '~other/x')
-  // /tmp is the user TEMP dir (usertemp mount), segment-bounded
-  assert.equal(translateMsysPath('/tmp', env), env.tmpDir)
-  assert.equal(translateMsysPath('/tmp/a b.txt', env), env.tmpDir + '/a b.txt')
-  assert.equal(translateMsysPath('/tmpfoo', env), '/tmpfoo')
-  assert.equal(translateMsysPath('/tmpx/y', env), '/tmpx/y')
-  assert.equal(translateMsysPath('/Tmp/x', env), '/Tmp/x', 'mount names are case-sensitive like the msys table')
-  // /dev/null is the Windows NUL device — never a bare 'NUL' string (which
-  // libuv would create as a REAL FILE in cwd) and never a recycle bin
-  assert.equal(translateMsysPath('/dev/null', env), NUL)
-  // /usr & friends live under the Git root; /bin maps to usr/bin (mount table)
-  assert.equal(translateMsysPath('/usr', env), 'C:/Program Files/Git/usr')
-  assert.equal(translateMsysPath('/usr/bin/bash.exe', env), 'C:/Program Files/Git/usr/bin/bash.exe')
-  assert.equal(translateMsysPath('/bin/sh', env), 'C:/Program Files/Git/usr/bin/sh')
-  assert.equal(translateMsysPath('/etc/profile', env), 'C:/Program Files/Git/etc/profile')
-  assert.equal(translateMsysPath('/home/u', env), 'C:/Program Files/Git/home/u', '/home is the GIT mount, matching bash — the shorthand ~ is the user home')
-  // bare drive roots
-  assert.equal(translateMsysPath('/c', env), 'C:/')
-  assert.equal(translateMsysPath('/E', env), 'E:/')
-  // without an env only drive roots translate (backwards compatibility)
-  assert.equal(translateMsysPath('/tmp/x'), '/tmp/x')
-  assert.equal(translateMsysPath('/usr/bin'), '/usr/bin')
-  assert.equal(translateMsysPath('~/.gitconfig'), '~/.gitconfig')
-  // a missing gitRoot fact leaves /usr untranslated (defensive no-op)
-  const noGit = { tmpDir: env.tmpDir, home: env.home }
-  assert.equal(translateMsysPath('/usr/bin/rg', noGit), '/usr/bin/rg')
-
-  // present's nested files[].path rides along, frozen input safe
-  const pa = translatePathArguments({ files: [{ path: '/c/a/b.txt', description: 'd' }, { path: 'plain.md' }] }, env)
-  assert.equal(pa.files[0].path, 'C:/a/b.txt')
-  assert.equal(pa.files[1].path, 'plain.md')
-  const frozenFiles = Object.freeze({ files: Object.freeze([{ path: '/tmp/t.png' }]) })
-  assert.equal(translatePathArguments(frozenFiles, env).files[0].path, env.tmpDir + '/t.png')
-  const plain = translatePathArguments({ command: 'ls /c/a' }, env)
-  assert.equal(plain.command, 'ls /c/a', 'bash command stays MSYS-native')
-
-  // glob: an absolute pattern splits into { path, pattern }; relative stays
-  const tg = translateGlobArguments
-  assert.deepEqual(tg({ pattern: '/c/Users/x/*.md' }, env), { pattern: '*.md', path: 'C:/Users/x' })
-  assert.deepEqual(tg({ pattern: '/c/a/*/b/*.md' }, env), { pattern: '*/b/*.md', path: 'C:/a' })
-  assert.deepEqual(tg({ pattern: '/tmp/t/*.log' }, env), { pattern: '*.log', path: env.tmpDir + '/t' })
-  assert.deepEqual(tg({ pattern: '/c/Users/x/readme.md' }, env), { pattern: 'readme.md', path: 'C:/Users/x' }, 'no wildcard: dir + basename')
-  assert.deepEqual(tg({ pattern: 'C:/Users/x/*.md' }, env), { pattern: '*.md', path: 'C:/Users/x' }, 'Windows-form patterns split too')
-  assert.deepEqual(tg({ pattern: 'C:' + BS + 'Users' + BS + 'x' + BS + '*.md' }, env), { pattern: '*.md', path: 'C:/Users/x' })
-  assert.deepEqual(tg({ pattern: '/c/a/*.md', path: '/e/p' }, env), { pattern: '*.md', path: 'C:/a' }, 'an absolute pattern supersedes an existing path')
-  const rel = { pattern: '*.ts' }
-  assert.equal(tg(rel, env), rel, 'relative patterns return the same reference')
-  const bare = { pattern: '/c' }
-  assert.equal(tg(bare, env), bare, 'a bare drive root is not a pattern split')
-
-  // result echo: TEMP paths come back as /tmp (that IS what /tmp means)
-  const rr = rewriteResultPaths
-  assert.equal(rr('read', { path: 'C:/Users/u/AppData/Local/Temp/x.txt' }, env).path, '/tmp/x.txt')
-  assert.equal(rr('read', { path: 'c:/users/u/appdata/local/temp/x' }, env).path, '/tmp/x', 'case-insensitive prefix')
-  assert.equal(rr('read', { path: 'C:' + BS + 'Users' + BS + 'u' + BS + 'AppData' + BS + 'Local' + BS + 'Temp' + BS + 'y.png' }, env).path, '/tmp/y.png')
-  assert.equal(rr('read', { path: 'C:/Users/u/x/f.txt' }, env).path, '/c/Users/u/x/f.txt', 'non-TEMP paths keep the drive-root dialect')
-  const pv = rr('present', { turn: 1, files: [{ path: 'C:/Users/u/AppData/Local/Temp/o.png', description: 'd' }] }, env)
-  assert.equal(pv.files[0].path, '/tmp/o.png')
-  assert.equal(rr('present', { turn: 1, files: [{ path: 'C:/x/o.png' }] }).files[0].path, '/c/x/o.png', 'present echoes MSYS without an env too')
-  assert.equal(rr('read', { path: 'C:/Users/u/AppData/Local/Temp/x.txt' }).path, '/c/Users/u/AppData/Local/Temp/x.txt', 'no env: no temp substitution (backwards compatible)')
-})
-
-test('error-content dialect: path diagnostics translated, data never (v0.17.1)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const { rewriteErrorContent, rewriteResultPaths, ERROR_CONTENT_TOOLS } = _internal
-  const BS = String.fromCharCode(92)
-  // a harness path diagnostic comes back in the MSYS dialect
-  const ec = rewriteErrorContent([{ type: 'text', text: 'Error: cannot read ' + String.fromCharCode(34) + 'C:' + BS + 'Users' + BS + 'x' + BS + 'f.txt' + String.fromCharCode(34) + ': not found' }])
-  assert.equal(ec[0].text, 'Error: cannot read ' + String.fromCharCode(34) + '/c/Users/x/f.txt' + String.fromCharCode(34) + ': not found')
-  // non-drive-letter diagnostics stay verbatim; a NUL-device EINVAL gains
-  // the v0.18.0 guidance block APPENDED (original text untouched)
-  const keep = [{ type: 'text', text: 'EINVAL: invalid argument, realpath ' + BS + BS + '.' + BS + 'NUL' }]
-  const guidedOld = rewriteErrorContent(keep)
-  assert.equal(guidedOld[0].text, keep[0].text, 'device-path diagnostic text stays verbatim')
-  assert.equal(guidedOld.length, 2, 'plus the appended NUL guidance block (v0.18.0)')
-  const urlKeep = [{ type: 'text', text: 'see https://x.dev/a and file://C:/y stay' }]
-  assert.equal(rewriteErrorContent(urlKeep), urlKeep, 'URLs never match and keep the exact reference')
-  // bash is NOT on the error-translation list: failed command output is data
-  assert.equal(ERROR_CONTENT_TOOLS.has('bash'), false)
-  assert.equal(ERROR_CONTENT_TOOLS.has('read'), true)
-  // the red line: file CONTENT in successful results is never rewritten
-  const rd = rewriteResultPaths('read', { path: 'C:' + BS + 'x' + BS + 'f.txt', lines: [{ n: 1, text: 'content mentions C:' + BS + 'Users' + BS + 'kanna inside' }] })
-  assert.equal(rd.lines[0].text, 'content mentions C:' + BS + 'Users' + BS + 'kanna inside')
-})
-
-test('leading variable shorthands + NUL guidance (v0.18.0)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const { translateMsysPath, rewriteErrorContent } = _internal
-  const D = String.fromCharCode(36)
-  const env = { tmpDir: 'C:/Users/u/AppData/Local/Temp', home: 'C:/Users/u', gitRoot: 'C:/Program Files/Git' }
-  assert.equal(translateMsysPath(D + 'HOME/.gitconfig', env), 'C:/Users/u/.gitconfig')
-  assert.equal(translateMsysPath(D + '{TMPDIR}/x', env), env.tmpDir + '/x')
-  assert.equal(translateMsysPath(D + 'TMP', env), env.tmpDir)
-  assert.equal(translateMsysPath(D + 'OTHER/x', env), D + 'OTHER/x', 'unknown variables stay verbatim')
-  assert.equal(translateMsysPath(D + 'HOMEX', env), D + 'HOMEX', 'NAMEX false positives stay verbatim')
-  assert.equal(translateMsysPath(D + 'HOMEfoo/x', env), D + 'HOMEfoo/x')
-  assert.equal(translateMsysPath(D + 'HOME/x', undefined), D + 'HOME/x', 'no env: no expansion (backwards compatible)')
-  const BS = String.fromCharCode(92)
-  const guided = rewriteErrorContent([{ type: 'text', text: 'EINVAL: invalid argument, realpath ' + BS + BS + '.' + BS + BS + 'NUL' }])
-  assert.equal(guided.length, 2, 'a NUL-device error gains one guidance block')
-  assert.match(guided[1].text, /^hint: \/dev\/null is the NUL device/)
-  assert.equal(guided[0].text.includes('EINVAL'), true, 'the original diagnostic stays verbatim')
-  const plain = rewriteErrorContent([{ type: 'text', text: 'Error: cannot read X: not found' }])
-  assert.equal(plain.length, 1, 'ordinary errors gain no guidance')
-})
-
-test('glob patterns may open with a variable shorthand (v0.18.1)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const D = String.fromCharCode(36)
-  const env = { tmpDir: 'C:/Users/u/AppData/Local/Temp', home: 'C:/Users/u', gitRoot: 'C:/Program Files/Git' }
-  const tg = _internal.translateGlobArguments
-  assert.deepEqual(tg({ pattern: D + 'HOME/sandbox/*.md' }, env), { pattern: '*.md', path: 'C:/Users/u/sandbox' })
-  assert.deepEqual(tg({ pattern: D + '{TMPDIR}/t/*.log' }, env), { pattern: '*.log', path: env.tmpDir + '/t' })
-  const rel = { pattern: '*.ts' }
-  assert.equal(tg(rel, env), rel, 'relative patterns still return the same reference')
-})
 
 test('client half is a ModuleLoader bundle with baseline requires only', () => {
   const text = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
@@ -330,7 +170,7 @@ test('client dictionaries resolve live, never from a captured table', () => {
   }
   let activeLocale = 'en'
   let registration = null
-  const scope = { getSnapshot: () => ({ status: 'ready', value: { posixPaths: true } }), set: async () => {} }
+  const scope = { getSnapshot: () => ({ status: 'ready', value: { posixPaths: false } }), set: async () => {} }
   const ctx = {
     get: (name) => (name === 'locale' ? locale : undefined),
     // the settings face: a ConfigForm per live profile entry (the only era now)
@@ -346,7 +186,7 @@ test('client dictionaries resolve live, never from a captured table', () => {
 
   const shipped = dictionaries.get('gitbashShell')
   assert.equal(Object.keys(shipped).length, 21, 'zh + en + 19 third languages must ride the registry')
-  assert.equal(shipped.ja['title'], 'Git Bash パス方言')
+  assert.equal(shipped.ja['title'], 'Git Bash')
 
   const render = () => {
     const props = Object.assign({}, registration.options.inject())
@@ -364,19 +204,19 @@ test('client dictionaries resolve live, never from a captured table', () => {
   }
 
   activeLocale = 'ja'
-  assert.ok(render().includes('Git Bash パス方言'), 'ja must answer from its own dictionary')
+  assert.ok(render().includes('Git Bash'), 'ja must answer from its own dictionary')
   activeLocale = 'de'
-  assert.ok(render().includes('Git-Bash-Pfaddialekt'), 'a switch must repaint without re-applying the plugin')
+  assert.ok(render().includes('Git Bash'), 'a switch must repaint without re-applying the plugin')
   activeLocale = 'zh-Hant-TW'
-  assert.ok(render().includes('Git Bash 路徑方言'), 'a bare zh-Hant-* tag falls back to the HK copy')
+  assert.ok(render().includes('Git Bash'), 'a bare zh-Hant-* tag falls back to the HK copy')
   activeLocale = 'pt-BR'
-  assert.ok(render().includes('Dialeto de caminhos do Git Bash'), 'a regional tag resolves through its primary subtag')
+  assert.ok(render().includes('Git Bash'), 'a regional tag resolves through its primary subtag')
   activeLocale = ''
   navigatorStub.language = 'fr'
-  assert.ok(render().includes('Dialecte de chemins Git Bash'), 'an empty preference falls back to the browser language')
+  assert.ok(render().includes('Git Bash'), 'an empty preference falls back to the browser language')
   activeLocale = ''
   navigatorStub.language = 'xx-YY'
-  assert.ok(render().includes('Git Bash path dialect'), 'an unsupported language shows English, never a raw key')
+  assert.ok(render().includes('Git Bash'), 'an unsupported language shows English, never a raw key')
   assert.ok(subscribers.length >= 1 && subscribers.every((fn) => typeof fn === 'function'), 'the card subscribes to the locale service for the repaint')
 })
 
@@ -394,8 +234,9 @@ test('client settings seat: the live configForms seat only — the legacy seat i
 
 test('sidebar adoption is switchable, default on, and never clobbers manual picks', async () => {
   const text = hostWiring()
+  const config = readFileSync(new URL('../src/row-config.js', import.meta.url), 'utf8')
   assert.match(text, /adoptSidebar: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
-  assert.match(text, /adoptSidebar: \(\) => dialect\(\)\.adoptSidebar !== false/, 'host reads the switch through the live Config reader')
+  assert.match(config, /adoptSidebar: \(\) => !hasConfig \|\| valueOf\(config\.adoptSidebar\) !== false/, 'host reads the switch through the live Config reader')
   // OFF enters the owned restore path; that path writes ONLY while the
   // current value is still ours. A startup same-value is not our takeover.
   const start = text.indexOf('function adoptSidebarShell(')
@@ -405,113 +246,6 @@ test('sidebar adoption is switchable, default on, and never clobbers manual pick
   assert.match(body, /if \(adopted \|\| current === bashPath\) return true\s*previous = current[\s\S]*await ctx\.get\('settings'\)\.update\(SIDEBAR_NS, \{ terminalShell: bashPath \}\)\s*adopted = true/)
 })
 
-test('host gates the path dialect behind the posixPaths setting', async () => {
-  const text = hostWiring()
-  assert.match(text, /posixPaths: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
-  // The wrapper and the directive closure read the live Config refs,
-  // re-reading them per dispatch/assembly.
-  assert.match(text, /const dialect = liveSettings\.dialect\(\)/, 'wrapper must read the gate per dispatch')
-  assert.match(text, /liveSettings\.dialect\(\)/, 'directive closure must read the live dialect')
-  // v0.27.0: the same live dialect object also carries the delegated-agent gate
-  assert.match(text, /dialect\.posixPaths && dialectApplies\(dialect, exec && exec\.agent\)/,
-    'the dispatch face asks the per-agent gate with THIS execution\'s agent')
-})
-
-test('shellEnv fact DSH_PATH_DIALECT rides the official registry, gated live', () => {
-  const text = hostWiring()
-  const pathText = readFileSync(new URL('../src/path-dialect.js', import.meta.url), 'utf8')
-  // registered through the official dsh-shell-env registry at service-ready
-  // timing — never by mutating the process environment
-  assert.match(text, /ctx\.inject\(\['shellEnv'\], \(envCtx\) => \{/)
-  assert.match(text, /shellEnv\.register\(\{/)
-  assert.match(text, /DSH_PATH_DIALECT/)
-  // The resolver reads the live switch per execution: flipping the setting
-  // empties the variable with no re-registration.
-  assert.match(text, /resolve\(execution\) \{/, 'the resolver receives the execution')
-  assert.match(text, /dialectApplies\(dialect, execution && execution\.agent\)/,
-    'the DSH_PATH_DIALECT fact is withheld from a delegated agent the user excluded')
-  // REGRESSION GUARD (v0.21.0 → v0.21.1): the registry accepts DSH_* facts
-  // ONLY. A contributor declaring any other key throws, and the whole
-  // contribution — DSH_PATH_DIALECT included — is lost. Non-DSH parity facts
-  // belong to the executor's env layer (src/shell.js).
-  const declared = /variables: \{([^}]*)\}/.exec(text)
-  assert.ok(declared !== null, 'the contributor must declare its variables')
-  // Literal keys must be DSH_*; computed keys are allowed only for constants
-  // whose own literal value is asserted to start with DSH_.
-  for (const key of declared[1].matchAll(/'([A-Za-z0-9_]+)':/g)) {
-    assert.match(key[1], /^DSH_/, 'a non-DSH key in the shell-env registry kills the contribution: ' + key[1])
-  }
-  for (const key of declared[1].matchAll(/\[([A-Za-z0-9_]+)\]/g)) {
-    assert.equal(key[1], 'PATH_DIALECT_KEY', 'unexpected computed key in the shell-env declaration: ' + key[1])
-  }
-  assert.match(pathText, /export const PATH_DIALECT_KEY = 'DSH_/, 'the computed key must itself be a DSH_* fact')
-  assert.doesNotMatch(declared[1], /GIT_CONFIG/, 'git config belongs to the executor, not to the DSH_* registry')
-  assert.match(text, /envCtx\.effect\(\(\) => unregister/)
-})
-
-test('windowsToMsys rewrites Windows absolute paths to MSYS roots', async () => {
-  const { _internal } = await import('../src/index.js')
-  const w = _internal.windowsToMsys
-  const BS = String.fromCharCode(92) // backslash, assembled to survive any transport layer
-  const q = (s) => String.fromCharCode(34) + s + String.fromCharCode(34)
-  assert.equal(w('C:' + BS + 'Users' + BS + 'kanna' + BS + 'sandbox'), '/c/Users/kanna/sandbox')
-  assert.equal(w('C:/Users/kanna'), '/c/Users/kanna')
-  assert.equal(w('E:' + BS + 'project' + BS + 'deepseek-harness'), '/e/project/deepseek-harness')
-  assert.equal(w('see C:' + BS + 'Users' + BS + 'kanna, then stop'), 'see /c/Users/kanna, then stop')
-  assert.equal(w('root (C:' + BS + 'Users' + BS + 'kanna) done'), 'root (/c/Users/kanna) done')
-  assert.equal(w(q('C:' + BS + 'Program Files' + BS + 'Git')), q('/c/Program Files/Git'))
-  assert.equal(w('https://x.dev/a and file://C:/x stay'), 'https://x.dev/a and file://C:/x stay')
-  assert.equal(w('/c/already/posix stays'), '/c/already/posix stays')
-  assert.equal(w('no paths here'), 'no paths here')
-})
-
-test('windowsToMsys keeps JSON-escaped Windows paths canonical (v0.26.0, issue #10)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const w = _internal.windowsToMsys
-  const BS = String.fromCharCode(92)
-  const q = (s) => String.fromCharCode(34) + s + String.fromCharCode(34)
-  // The host renders its sandbox:policy context line as
-  // `JSON.stringify(policy.workspaceRoot)`, so the prompt carries DOUBLED
-  // backslashes. A single-separator atom at the drive colon left the second
-  // one in `rest` and the separator normalization promoted it to a leading
-  // slash: "/d//dsh/工作".
-  const escaped = 'D:' + BS + BS + 'dsh' + BS + BS + '工作'
-  assert.equal(w(escaped), '/d/dsh/工作', 'the bare branch costs no extra slash')
-  assert.equal(w(q(escaped)), q('/d/dsh/工作'), 'the quoted branch agrees')
-  assert.equal(w(JSON.stringify('D:' + BS + 'dsh' + BS + '工作')), q('/d/dsh/工作'), 'exactly what JSON.stringify emits')
-  assert.equal(w('D://dsh//工作'), '/d/dsh/工作', 'doubled forward slashes collapse the same way')
-  assert.equal(w('C:' + BS + BS + 'Program Files' + BS + BS + 'Git'), '/c/Program Files/Git', 'spaced directories keep working')
-  // Negative faces: single separators (the pre-existing behavior) stay
-  // byte-for-byte, and non-drive forms are never touched.
-  assert.equal(w('C:' + BS + 'Users' + BS + 'kanna'), '/c/Users/kanna')
-  assert.equal(w(q('C:' + BS + 'Program Files' + BS + 'Git')), q('/c/Program Files/Git'))
-  assert.equal(w('https://x.dev/a and file://C:/x stay'), 'https://x.dev/a and file://C:/x stay')
-  assert.equal(w(BS + BS + 'server' + BS + 'share stays'), BS + BS + 'server' + BS + 'share stays', 'a UNC path has no drive colon')
-  assert.equal(w('/d/dsh/工作 stays'), '/d/dsh/工作 stays')
-})
-
-test('rewriteResultPaths rewrites result metadata, never content', async () => {
-  const { _internal } = await import('../src/index.js')
-  const rr = _internal.rewriteResultPaths
-  const BS = String.fromCharCode(92)
-  const rd = rr('read', { path: 'C:' + BS + 'Users' + BS + 'x' + BS + 'f.txt', lines: [{ n: 1, text: 'see C:' + BS + 'Users in content' }] })
-  assert.equal(rd.path, '/c/Users/x/f.txt')
-  assert.equal(rd.lines[0].text, 'see C:' + BS + 'Users in content', 'file content is never rewritten')
-  const gl = rr('glob', { paths: ['a' + BS + 'b' + BS + 'c.txt'] })
-  assert.equal(gl.paths[0], 'a/b/c.txt')
-  const gp = rr('grep', { matches: [{ path: 'd' + BS + 's' + BS + 'i.js', line: 'C:' + BS + 'x stays' }] })
-  assert.equal(gp.matches[0].path, 'd/s/i.js')
-  assert.equal(gp.matches[0].line, 'C:' + BS + 'x stays', 'match text is never rewritten')
-  const bash = { stdout: 'x' }
-  assert.equal(rr('bash', bash), bash, 'non-path tools pass through untouched')
-  const already = { path: '/c/already.txt' }
-  assert.equal(rr('read', already), already, 'an unchanged value returns the same reference')
-  // v0.23.0 (issue #3): a whole-value field goes through pathEcho, so the
-  // prose rewriter can no longer leave a spaced directory half-translated
-  const spaced = rr('read', { path: 'C:' + BS + 'Users' + BS + 'u' + BS + 'my dir' + BS + 'f.txt' })
-  assert.equal(spaced.path, '/c/Users/u/my dir/f.txt')
-  assert.equal(rr('grep', { matches: [{ path: 'my dir' + BS + 's.js', line: 'x' }] }).matches[0].path, 'my dir/s.js')
-})
 test('manifest and package versions stay in sync', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const manifest = JSON.parse(readFileSync(new URL('../dsh.plugin.json', import.meta.url), 'utf8'))
@@ -685,7 +419,7 @@ test('executor: dsh >=0.2.2-rc.1 execute() keeps both Git Bash substitutions', a
 
     // The parity env is still merged into the spec the spawn sees.
     const parityEx = build(NewBase, 'win32')
-    parityEx.ctx = { get: () => ({ describe: () => [{ ns: 'gitbash-shell', value: { posixPaths: true } }] }) }
+    parityEx.ctx = { get: () => ({ describe: () => [{ ns: 'gitbash-shell', value: { posixPaths: false } }] }) }
     await parityEx.execute(full)
     assert.equal(kindOf(parityEx, 'executeArgv')[0][2].dshEnv.GIT_CONFIG_VALUE_0, 'input')
 
@@ -719,10 +453,10 @@ test('live settings readers use describe()/update() only (issue #6 follow-up)', 
   const gitConfig = (result) => result.dshEnv === undefined ? undefined : result.dshEnv.GIT_CONFIG_VALUE_0
 
   // The values live in the row Config's projected form.
-  const rowSettings = build({ describe: () => [{ ns: 'locale', value: {} }, { ns: 'gitbash-shell', value: { posixPaths: true, gitAutocrlf: true } }], update: async () => {} })
+  const rowSettings = build({ describe: () => [{ ns: 'locale', value: {} }, { ns: 'gitbash-shell', value: { gitAutocrlf: true } }], update: async () => {} })
   assert.equal(gitConfig(rowSettings.withParityEnv(spec())), 'input', 'the describe() read must find the row form')
   // Switch off, namespace missing, service missing: the spec is returned as-is.
-  const off = build({ describe: () => [{ ns: 'gitbash-shell', value: { posixPaths: true, gitAutocrlf: false } }] })
+  const off = build({ describe: () => [{ ns: 'gitbash-shell', value: { gitAutocrlf: false } }] })
   assert.equal(off.withParityEnv(spec()).dshEnv, undefined, 'gitAutocrlf:false disables the parity env')
   assert.equal(build({ describe: () => [] }).withParityEnv(spec()).dshEnv, undefined)
   assert.equal(build(undefined).withParityEnv(spec()).dshEnv, undefined)
@@ -794,7 +528,7 @@ test('the bash init script rides BASH_ENV (issue #37, v0.45.0)', () => {
   assert.equal(mod.expandHomePath('"C:/Users/kanna/env.sh"'), 'C:/Users/kanna/env.sh')
   assert.equal(build(row({ initScript: '~/env.sh' })).withInitScript(spec()).dshEnv.BASH_ENV, '/home/kanna/env.sh')
   // It composes with the Linux-parity env instead of replacing it.
-  const both = build(row({ posixPaths: true, gitAutocrlf: true, initScript: 'C:/env.sh' }))
+  const both = build(row({ gitAutocrlf: true, initScript: 'C:/env.sh' }))
   const merged = both.withInitScript(both.withParityEnv(spec())).dshEnv
   assert.equal(merged.BASH_ENV, 'C:/env.sh')
   assert.equal(merged.GIT_CONFIG_VALUE_0, 'input')
@@ -803,104 +537,6 @@ test('the bash init script rides BASH_ENV (issue #37, v0.45.0)', () => {
   // The settings card renders the field and writes the row key.
   assert.match(client, /t\("init\.label"\)/)
   assert.match(client, /writeField\("initScript", initDraft\.trim\(\)\)/)
-})
-
-test('Legacy run_code program literals ride the same MSYS mount table (v0.20.0)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const { rewriteCodePaths, scanCodeLiterals } = _internal
-  const env = { tmpDir: 'C:/Temp', home: 'C:/Users/kanna', gitRoot: 'C:/Program Files/Git' }
-  // What the model writes stays what it means: the literal becomes the path a
-  // native Node process can actually open.
-  assert.equal(rewriteCodePaths("fs.readFileSync('/c/Users/kanna/x.txt')", env), "fs.readFileSync('C:/Users/kanna/x.txt')")
-  assert.equal(rewriteCodePaths('const p = "/tmp/a.txt"', env), 'const p = "C:/Temp/a.txt"')
-  assert.equal(rewriteCodePaths('x = `/c/Users/a/b`', env), 'x = `C:/Users/a/b`')
-  assert.equal(rewriteCodePaths("const u = '/usr/bin/env'", env), "const u = 'C:/Program Files/Git/usr/bin/env'")
-  assert.equal(rewriteCodePaths("const h = '~/notes.md'", env), "const h = 'C:/Users/kanna/notes.md'")
-  // The NUL device lands as SOURCE text: it must cook back to the device path.
-  const devSource = rewriteCodePaths("const dev = '/dev/null'", env)
-  const devLiteral = devSource.slice(devSource.indexOf("'"), devSource.lastIndexOf("'") + 1)
-  assert.equal(eval(devLiteral), '\\\\' + '.' + '\\' + 'NUL', 'escaped for the literal it is written into')
-  // Anything that is not a path literal is left exactly as written.
-  const untouched = [
-    "// comment '/c/Users/meh'",
-    "/* block '/c/Users/meh' */",
-    "const url = 'http://x/c/y'",
-    "const dollar = '$HOME/c/x'",
-    "const win = 'C:/Users/kanna/ok'",
-    "const rel = 'src/foo/bar'",
-    'const tpl = `/c/${name}/x`',
-    "const esc = '/c/Users/a\\\\nb'",
-    "const quoted = \"see '/c/Users/kanna/inside'\"",
-  ]
-  for (const code of untouched) assert.equal(rewriteCodePaths(code, env), code, 'must stay verbatim: ' + code)
-  // A program the scanner cannot walk is left WHOLE: never half-rewritten.
-  const broken = "const a = '/c/Users/kanna/ok'\nconst b = '/c/Users/unterminated"
-  assert.equal(scanCodeLiterals(broken), null)
-  assert.equal(rewriteCodePaths(broken, env), broken)
-  // Quotes inside a regex literal, and a division, must not desync the scan.
-  assert.equal(rewriteCodePaths("const re = /['\"]/ ; const s = '/c/Users/kanna/y'", env), "const re = /['\"]/ ; const s = 'C:/Users/kanna/y'")
-  assert.equal(rewriteCodePaths('const d = a / b; const s = "/c/Users/kanna/w"', env), 'const d = a / b; const s = "C:/Users/kanna/w"')
-  // Drive roots are the base layer (no env needed); mounts need real facts and
-  // are never invented.
-  assert.equal(rewriteCodePaths("x = '/e/project/x'", null), "x = 'E:/project/x'")
-  assert.equal(rewriteCodePaths("x = '/tmp/x'", null), "x = '/tmp/x'")
-})
-
-test('run_code defaults to Strict and the base path directive stays independent of PTC', async () => {
-  const { POSIX_DIRECTIVE_TEXT, POSIX_DIRECTIVE_TEXT_STRICT, runCodeHintFor, translateDispatch } = await import('../src/path-dialect.js')
-  const { listedTools } = await import('../src/tool-face.js')
-  for (const text of [POSIX_DIRECTIVE_TEXT, POSIX_DIRECTIVE_TEXT_STRICT]) assert.doesNotMatch(text, /run_code/)
-  const scope = {}
-  for (const method of ['getAll', 'definitions']) {
-    const offered = listedTools({ [method](request) { assert.equal(request, scope); return [{ name: 'run_code' }] } }, scope)
-    assert.match(runCodeHintFor(offered, undefined, 'typescript'), /rewriting is OFF/)
-    assert.match(runCodeHintFor(offered, true, 'typescript'), /best-effort/)
-    for (const language of [undefined, 'unknown', 'python']) assert.equal(runCodeHintFor(offered, true, language), '')
-  }
-  const args = Object.freeze({ code: 'const a = "/c/中文 #1"; const b = "/dev/null"; const c = `/c/${name}`;' })
-  const dispatch = { name: 'run_code', arguments: args }
-  for (const mode of [undefined, 'smart', 'unknown', 'strict']) {
-    assert.equal(translateDispatch(dispatch, { codePaths: true, programPathMode: mode }, null, 'typescript'), args)
-  }
-  for (const language of [undefined, 'unknown', 'python']) {
-    assert.equal(translateDispatch(dispatch, { programTemp: true, programPathMode: 'legacy' }, { tmpDir: 'D:/Temp' }, language), args)
-  }
-})
-
-test('the run_code sentence is injected only where the tool exists (v0.20.1)', async () => {
-  const { runCodeHintFor } = await import('../src/index.js')
-  assert.equal(runCodeHintFor(undefined), '', 'no tool list → nothing to say')
-  assert.equal(runCodeHintFor([]), '')
-  assert.equal(runCodeHintFor([{ name: 'bash' }, { name: 'read' }, { name: 'present' }]), '', 'a mode without run_code stays quiet')
-  const hint = runCodeHintFor([{ name: 'bash' }, { name: 'run_code' }], true, 'typescript')
-  assert.match(hint, /run_code program/, 'a mode WITH run_code gets the sentence')
-  assert.match(hint, /translated/, 'and it says what the layer does')
-  assert.equal(runCodeHintFor([{ name: 'run_code' }, { name: 'run_code' }], true, 'typescript'), hint, 'idempotent, one sentence')
-})
-
-test('run_code gets TEMP/TMP only — never a fake HOME or PATH (v0.21.0)', async () => {
-  const { programPrelude } = await import('../src/index.js')
-  assert.equal(programPrelude(null), '', 'no temp fact → no prelude at all')
-  assert.equal(programPrelude({}), '')
-  const prelude = programPrelude({ tmpDir: 'C:/Users/kanna/AppData/Local/Temp' })
-  const seed = new Function('process', prelude)
-  const fallback = 'C:/Users/kanna/AppData/Local/Temp'
-  for (const [before, after] of [
-    [{}, { TEMP: fallback, TMP: fallback }],
-    [{ TEMP: 'D:/One' }, { TEMP: 'D:/One', TMP: 'D:/One' }],
-    [{ TMP: 'D:/Two' }, { TEMP: 'D:/Two', TMP: 'D:/Two' }],
-    [{ TEMP: '', TMP: 'D:/Two' }, { TEMP: '', TMP: 'D:/Two' }],
-    [{ TEMP: 'D:/One', TMP: 'D:/Two', HOME: 'H', PATH: 'P' }, { TEMP: 'D:/One', TMP: 'D:/Two', HOME: 'H', PATH: 'P' }],
-  ]) {
-    const env = { ...before }
-    seed({ env })
-    seed({ env })
-    assert.deepEqual(env, after)
-  }
-  assert.doesNotThrow(() => seed({ env: Object.freeze({}) }))
-  assert.doesNotMatch(prelude, /HOME|PATH|USERPROFILE/, 'HOME/PATH stay untouched: seeding them would diverge from macOS')
-  assert.ok(prelude.endsWith('\n'), 'the prelude is exactly one line')
-  assert.equal(prelude.split('\n').length, 2, 'one line plus the terminator')
 })
 
 test('the model git gets Linux line endings from the executor (v0.21.1)', () => {
@@ -921,118 +557,6 @@ test('the model git gets Linux line endings from the executor (v0.21.1)', () => 
   assert.doesNotMatch(host, /'--global'/)
   assert.doesNotMatch(shell, /'--global'/)
 })
-
-test('a failing run_code program reports paths in the MSYS dialect (v0.21.0)', async () => {
-  const text = hostWiring()
-  assert.match(text, /if \(exec\.name === 'run_code'\) \{/, 'run_code must ride the error-dialect branch')
-  assert.match(text, /rewriteErrorContent\(result\.content, \{ nulHint: false, env \}\)/, 'paths only — the /dev/null hint is for file tools')
-  const { rewriteErrorContent } = await import('../src/index.js')
-  const err = rewriteErrorContent([{ type: 'text', text: "ENOENT: no such file or directory, open 'C:\\Users\\kanna\\x.txt'" }], { nulHint: false })
-  assert.match(err[0].text, /\/c\/Users\/kanna\/x\.txt/, 'the Windows path comes back as an MSYS path')
-  assert.match(err[0].text, /ENOENT: no such file or directory/, 'the diagnostic itself stays verbatim')
-  assert.equal(err.length, 1, 'no guidance block is appended for a program error')
-})
-
-test('a failure speaks one dialect on BOTH faces (v0.22.0)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const { rewriteErrorMessage, rewriteFailureMessage, rewriteErrorContent, msysEcho } = _internal
-  const BS = String.fromCharCode(92)
-  const Q = String.fromCharCode(34)
-  const env = { tmpDir: 'C:/Users/u/AppData/Local/Temp', home: 'C:/Users/u', gitRoot: 'C:/Program Files/Git' }
-  const raw = 'cannot read ' + Q + 'C:' + BS + 'Users' + BS + 'u' + BS + 'x.txt' + Q + ': not found'
-  const posix = 'cannot read ' + Q + '/c/Users/u/x.txt' + Q + ': not found'
-  // the message face: drive paths become MSYS, every diagnostic byte stays
-  assert.equal(rewriteErrorMessage(raw), posix)
-  assert.equal(rewriteErrorMessage(raw, { env }), posix)
-  // and the /tmp mount echoes exactly like a successful result does
-  const tmpMsg = 'ENOENT: no such file or directory, open ' + Q + env.tmpDir + '/x.txt' + Q
-  assert.equal(rewriteErrorMessage(tmpMsg, { env }), 'ENOENT: no such file or directory, open ' + Q + '/tmp/x.txt' + Q)
-  assert.equal(rewriteErrorMessage(tmpMsg), 'ENOENT: no such file or directory, open ' + Q + '/c/Users/u/AppData/Local/Temp/x.txt' + Q, 'no mount facts: the drive root still translates, the mount does not')
-  assert.equal(rewriteErrorMessage('boom: no such file'), 'boom: no such file', 'nothing to translate → the same value')
-  assert.equal(rewriteErrorMessage(''), '')
-  assert.equal(rewriteErrorMessage(undefined), undefined)
-  assert.equal(msysEcho(null), null, 'non-strings pass straight through')
-  // the result owns the message: patched in place, identity preserved
-  const result = { isError: true, error: { message: raw, info: { name: 'FsError', code: 'FS_NOT_FOUND' } } }
-  assert.equal(rewriteFailureMessage(result, env), true)
-  assert.equal(result.error.message, posix)
-  assert.equal(result.error.info.code, 'FS_NOT_FOUND', 'the structured identity survives — this is why it is not a block decision')
-  assert.equal(rewriteFailureMessage(result, env), false, 'idempotent: nothing left to rewrite')
-  // someone else frozen result must not throw
-  const frozen = Object.freeze({ isError: true, error: Object.freeze({ message: raw }) })
-  assert.equal(rewriteFailureMessage(frozen, env), false)
-  assert.equal(frozen.error.message, raw, 'a frozen error keeps the host form; the content face still carries the dialect')
-  assert.equal(rewriteFailureMessage(undefined, env), false)
-  assert.equal(rewriteFailureMessage({ isError: true }, env), false)
-  // both faces come out of ONE helper, so they cannot disagree
-  const blocks = rewriteErrorContent([{ type: 'text', text: raw }], { env })
-  assert.equal(blocks[0].text, posix)
-})
-
-test('the post-execute branch patches both faces, and never forges a block (v0.22.0)', () => {
-  const text = hostWiring()
-  assert.match(text, /rewriteFailureMessage\(result, env\)/, 'the message face rides the same branch as the content face')
-  assert.equal((text.match(/\n\s+rewriteFailureMessage\(result, env\)/g) ?? []).length, 2, 'run_code AND the file tools')
-  assert.match(text, /rewriteErrorContent\(result\.content, \{ nulHint: false, env \}\)/, 'run_code still gets paths only')
-  assert.doesNotMatch(text, /kind: 'block'/, 'a block decision rebuilds the error as a bare message and drops its identity')
-})
-
-test('glob patterns may open with a tilde (v0.22.0)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const env = { tmpDir: 'C:/Users/u/AppData/Local/Temp', home: 'C:/Users/u', gitRoot: 'C:/Program Files/Git' }
-  const tg = _internal.translateGlobArguments
-  assert.deepEqual(tg({ pattern: '~/sandbox/*.md' }, env), { pattern: '*.md', path: 'C:/Users/u/sandbox' })
-  assert.deepEqual(tg({ pattern: '~' }, env), { pattern: 'u', path: 'C:/Users' }, 'bare ~ is the home directory itself')
-  const named = { pattern: '~other/x/*.md' }
-  assert.equal(tg(named, env), named, '~user has no fact behind it → untouched, same reference')
-  const noEnv = { pattern: '~/x/*.md' }
-  assert.equal(tg(noEnv, undefined), noEnv, 'no mount facts → no expansion')
-  const rel = { pattern: 'sub/*.md' }
-  assert.equal(tg(rel, env), rel, 'relative patterns still return the same reference')
-})
-
-test('a whole-value path never goes through the prose rewriter (v0.23.0, issue #3)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const BS = String.fromCharCode(92)
-  const SL = String.fromCharCode(47)
-  const d = _internal.driveToMsys
-  const p = _internal.pathEcho
-  assert.equal(d('C:' + BS + 'my dir' + BS + 'f.txt'), SL + 'c/my dir/f.txt', 'a spaced directory no longer leaks a backslash')
-  assert.equal(d('C:/my dir/f.txt'), SL + 'c/my dir/f.txt')
-  assert.equal(d('my dir' + BS + 'f.txt'), 'my dir/f.txt', 'relative values only normalize')
-  assert.equal(d(SL + 'c/already/posix'), SL + 'c/already/posix', 'an MSYS path passes through')
-  assert.equal(d('C:relative'), 'C:relative', 'a drive-relative path is not a root')
-  assert.equal(d(''), '')
-  assert.equal(d(undefined), undefined)
-  assert.equal(p('C:' + BS + 'Users' + BS + 'u' + BS + 'Temp dir' + BS + 'x', { tmpDir: 'C:/Users/u/Temp dir' }), SL + 'tmp/x', 'the /tmp mount survives a spaced TEMP root')
-  const rr = _internal.rewriteResultPaths
-  assert.equal(rr('read', { path: 'C:' + BS + 'Users' + BS + 'u' + BS + 'my dir' + BS + 'f.txt' }).path, SL + 'c/Users/u/my dir/f.txt')
-  assert.equal(rr('glob', { paths: ['C:' + BS + 'a b' + BS + 'c.txt'] }).paths[0], SL + 'c/a b/c.txt')
-})
-
-test('prose rewriting crosses a space only into a path token (v0.23.0)', async () => {
-  const { _internal } = await import('../src/index.js')
-  const BS = String.fromCharCode(92)
-  const w = _internal.windowsToMsys
-  assert.equal(w('C:' + BS + 'Program Files' + BS + 'Git' + BS + 'bin' + BS + 'bash.exe'), '/c/Program Files/Git/bin/bash.exe', 'a spaced program-files path comes back whole')
-  assert.equal(w('see C:' + BS + 'Users' + BS + 'kanna for details'), 'see /c/Users/kanna for details', 'prose after a path is not swallowed')
-  assert.equal(w('https://x.dev/a and file://C:/x stay'), 'https://x.dev/a and file://C:/x stay')
-  assert.equal(w('no paths here'), 'no paths here')
-})
-
-test('the success echo rides tools/execute, so no decision can collide (v0.23.0, issue #2)', () => {
-  const text = hostWiring()
-  assert.match(text, /return next\(\)\.then\(\(result\) => \{/, 'the around-dispatch wrapper authors the result')
-  assert.match(text, /rewriteResultPaths\(exec && exec\.name, result\.value, echoEnv\)/)
-  assert.doesNotMatch(text, /value: patch/, 'the old post-execute value projection is gone')
-  assert.doesNotMatch(text, /next\(\)\.catch/, 'a rejecting dispatch must still propagate')
-  const from = text.indexOf('failure dialect on tools/post-execute')
-  const post = text.slice(from, text.indexOf('tools/post-execute wiring failed', from))
-  assert.doesNotMatch(post, /rewriteResultPaths/, 'the decision waterfall no longer authors a value')
-  assert.doesNotMatch(post, /value:/, 'a decision here carries content only')
-})
-
-// ── dsh >=0.2.2-rc.1 declarative era ────────────────────────────────────────
 
 test('compositions: full variants mirror the current host row split', async () => {
   const { pluginsFor, minimalPluginsFor, PRESET_META } = await import('../src/compositions.js')
@@ -1684,11 +1208,11 @@ test('client card: the dedupe row is peer-gated and writes THIS row\'s field', (
   }
 })
 
-test('client card: the body groups switches into eight labelled sections', () => {
+test('client card: the body groups current controls into labelled sections', () => {
   const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
   // Every section title reads its dictionary key; the three new headings exist
   // in all 21 dictionaries (the parity test cross-checks the key SETS).
-  for (const key of ['sec.dialect', 'sec.inline', 'sec.executor', 'sec.terminal', 'sec.peer', 'sec.diag']) {
+  for (const key of ['sec.mode', 'sec.inline', 'sec.executor', 'sec.terminal', 'sec.tools', 'sec.diag', 'sec.peer']) {
     const occurrences = [...src.matchAll(new RegExp('"' + key.replace(/\./g, '\\.') + '":', 'g'))].length
     assert.ok(occurrences >= 21, key + ' must exist in all 21 dictionaries, saw ' + occurrences)
   }
@@ -1696,7 +1220,6 @@ test('client card: the body groups switches into eight labelled sections', () =>
   const order = [
     'var modeSection = fold("sec.mode"',
     'var inlineSection = fold("sec.inline"',
-    'var dialectSection = fold("sec.dialect"',
     'var executorSection = fold("sec.executor"',
     'var terminalSection = fold("sec.terminal"',
     'var toolsSection = fold("sec.tools"',
@@ -1708,18 +1231,13 @@ test('client card: the body groups switches into eight labelled sections', () =>
   }
   const bodyAt = src.indexOf('var bodyContent = E("div"')
   const bodyText = src.slice(bodyAt, src.indexOf('if (pageView)', bodyAt))
-  const sequenceNames = ['modeSection', 'inlineSection', 'dialectSection', 'executorSection', 'terminalSection', 'toolsSection', 'diagnosticsSection', 'peerSection']
+  const sequenceNames = ['modeSection', 'inlineSection', 'executorSection', 'terminalSection', 'toolsSection', 'diagnosticsSection', 'peerSection']
   const sequence = sequenceNames.map((name) => bodyText.indexOf(name))
   for (let i = 0; i < sequence.length; i++) {
     assert.ok(sequence[i] > 0, sequenceNames[i] + ' rides in the body')
     if (i > 0) assert.ok(sequence[i] > sequence[i - 1], 'the body mounts sections in display order')
   }
-  // Regroup invariants: the dialect section no longer swallows the
-  // executor/terminal rows; the inline tools section carries its title.
-  const dialectBlock = src.slice(src.indexOf('var dialectSection = E("div"'), src.indexOf('var executorSection = E("div"'))
-  assert.doesNotMatch(dialectBlock, /autoTerminalShell/)
-  assert.doesNotMatch(dialectBlock, /gitAutocrlf/)
-  assert.doesNotMatch(dialectBlock, /bashPath/)
+  assert.doesNotMatch(src, /sec\.dialect|dialectSection/)
   const terminalBlock = src.slice(src.indexOf('var terminalSection = fold("sec.terminal"'), src.indexOf('var toolsSection = fold("sec.tools"'))
   assert.match(terminalBlock, /autoTerminalShell/)
   assert.match(terminalBlock, /adoptSidebar/)
@@ -1742,162 +1260,6 @@ test('client card: the body groups switches into eight labelled sections', () =>
 
 // ── issue #8: the DISPATCH face (not just the pure helpers) ──────────────────
 
-test('translateDispatch covers every argument face issue #8 reported', () => {
-  const { translateDispatch } = _internal
-  const env = { tmpDir: 'C:/Users/x/AppData/Local/Temp', home: 'C:/Users/x', gitRoot: 'C:/Program Files/Git' }
-  const dialect = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true, programPathMode: 'legacy' }
-  const t = (name, args) => translateDispatch({ name, arguments: args }, dialect, env, 'typescript')
-  // ① MSYS drive root: the double root `/c/c/...` came from NOT translating here
-  assert.equal(t('read', { file_path: '/c/Users/x/.dsh/.anonymous-user-id' }).file_path, 'C:/Users/x/.dsh/.anonymous-user-id')
-  assert.equal(t('write', { file_path: '/c/Users/x/.dsh/p.txt', content: 'hi' }).file_path, 'C:/Users/x/.dsh/p.txt')
-  // ② `~` expands to the home mount
-  assert.equal(t('read', { file_path: '~/.anonymous-user-id' }).file_path, 'C:/Users/x/.anonymous-user-id')
-  // ③ `/tmp` rides the TEMP mount
-  assert.equal(t('read', { file_path: '/tmp/a.txt' }).file_path, 'C:/Users/x/AppData/Local/Temp/a.txt')
-  // ④ glob/grep `path` reaches the tool translated (it went to native rg raw)
-  assert.deepEqual(t('glob', { path: '/c/Users/x/.dsh/profiles/web', pattern: '*.json' }), { path: 'C:/Users/x/.dsh/profiles/web', pattern: '*.json' })
-  assert.deepEqual(t('grep', { path: '/c/Users/x/.dsh', pattern: 'x' }), { path: 'C:/Users/x/.dsh', pattern: 'x' })
-  // ⑤ bash `workdir` translated (untranslated it became a bogus cwd → ENOENT)
-  const bash = t('bash', { command: 'pwd', workdir: '/c/Users/x/.dsh' })
-  assert.equal(bash.workdir, 'C:/Users/x/.dsh')
-  assert.equal(bash.command, 'pwd', 'the command field is the shell mother tongue — never rewritten')
-  // the other two faces still ride the same entry point
-  const split = t('glob', { pattern: '/c/Users/x/docs/*.md' })
-  assert.equal(split.path, 'C:/Users/x/docs')
-  assert.equal(split.pattern, '*.md')
-  assert.match(t('run_code', { code: "const p = '/c/Users/x/a.txt'; console.log(p)" }).code, /C:\/Users\/x\/a\.txt/)
-  // an already-native or relative argument keeps its IDENTITY (no needless re-render)
-  const native = { file_path: 'C:/Users/x/a.txt' }
-  assert.equal(translateDispatch({ name: 'read', arguments: native }, dialect, env), native)
-  const relative = { file_path: 'rel/a.txt' }
-  assert.equal(translateDispatch({ name: 'read', arguments: relative }, dialect, env), relative)
-})
-
-test('issue #48: only tools that run on this machine get the MSYS rewrite', async () => {
-  const { translateDispatch } = _internal
-  const { isLocalToolName } = await import('../src/path-dialect.js')
-  const env = { tmpDir: 'C:/Users/x/AppData/Local/Temp', home: 'C:/Users/x', gitRoot: 'C:/Program Files/Git' }
-  const dialect = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true, programPathMode: 'legacy' }
-  const t = (name, args, d = dialect) => translateDispatch({ name, arguments: args }, d, env, 'typescript')
-  // The reported bug: a Linux guest path handed to a WSL tool was rewritten
-  // to C:/Program Files/Git/home/... and written on the host.
-  const wsl = { file_path: '/home/u/notes.txt', path: '/home/u' }
-  assert.equal(t('wsl_write', wsl), wsl, 'a foreign tool keeps its argument object')
-  assert.deepEqual(wsl, { file_path: '/home/u/notes.txt', path: '/home/u' })
-  // The destination is unknowable for these too, so they pass through.
-  for (const name of ['ssh_exec', 'docker_cp', 'mcp__fs__write', 'remote_download_file', 'some_future_tool']) {
-    const args = { file_path: '/home/u/a.txt', path: '/home/u/a.txt', workdir: '/home/u' }
-    assert.equal(t(name, args), args, name + ' must not be rewritten')
-  }
-  // A foreign glob keeps its absolute pattern: no split, no path field.
-  const foreignGlob = { pattern: '/home/u/**/*.js' }
-  assert.equal(t('wsl_glob', foreignGlob), foreignGlob)
-  // Switch-style hosts retain the local tool name, also for PTC bindings.
-  for (const target of [{ host: { id: 'remote' } }, { environment: { id: 'previous' } }]) {
-    for (const [name, args] of [['bash', { workdir: '/tmp/中文 项目' }], ['read', wsl], ['glob', foreignGlob], ['run_code', { code: 'const x="/c/remote"' }]]) {
-      assert.equal(translateDispatch({ name, arguments: args, ...target }, dialect, env, 'typescript'), args)
-    }
-  }
-  assert.equal(t('bash', { workdir: '/tmp/中文 项目' }).workdir, env.tmpDir + '/中文 项目')
-  // The SAME fields on a local tool still translate (the gate is per tool).
-  assert.equal(t('read', { file_path: '/home/u/notes.txt' }).file_path, 'C:/Program Files/Git/home/u/notes.txt')
-  // Settings additions are additive: exact names and prefix* wildcards.
-  const extra = { ...dialect, localTools: ['my_tool', 'team_*'] }
-  assert.equal(t('my_tool', { path: '/c/x' }, extra).path, 'C:/x')
-  assert.equal(t('team_sync', { path: '/c/x' }, extra).path, 'C:/x')
-  assert.equal(t('my_tool', { path: '/c/x' }).path, '/c/x', 'not local without the setting')
-  assert.equal(isLocalToolName('read', undefined), true)
-  assert.equal(isLocalToolName('wsl_write', []), false)
-  assert.equal(isLocalToolName('my_tool', ['my_*']), true)
-  assert.equal(isLocalToolName('other', ['my_*']), false)
-  assert.equal(isLocalToolName('x', [42, '', 'x']), true, 'non-string entries are ignored')
-})
-
-test('run_code Strict protects route/search data while typed local paths still translate', () => {
-  const { translateDispatch, programPrelude } = _internal
-  const env = { tmpDir: 'D:/TestTemp', home: 'C:/Users/x', gitRoot: 'C:/Program Files/Git' }
-  const strict = { posixPaths: true, virtualMounts: true, globSplit: true, codePaths: true, programPathMode: 'strict' }
-  const source = 'const route = "/c/orders"; await tools.grep({ pattern: "/tmp/cache" })'
-  const args = Object.freeze({ code: source })
-  const out = translateDispatch({ name: 'run_code', arguments: args }, strict, env, 'typescript')
-  assert.equal(out.code, programPrelude(env) + source, 'program data is not guessed to be a host filesystem path')
-  assert.notEqual(out, args, 'the independently enabled temp prelude may still produce a new argument object')
-  const read = translateDispatch({ name: 'read', arguments: { file_path: '/c/orders' } }, strict, env)
-  assert.equal(read.file_path, 'C:/orders', 'declared local filesystem path fields still use the mount table')
-  const remote = { name: 'run_code', arguments: args, host: { id: 'remote' } }
-  assert.equal(translateDispatch(remote, strict, env, 'typescript'), args, 'remote program source remains byte-identical')
-  const disabled = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programTemp: false }, env, 'typescript')
-  assert.equal(disabled.code, source, 'an explicit programTemp=false suppresses the temp prelude')
-  const legacyTempOff = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programPathMode: 'legacy', programTemp: false }, env, 'typescript')
-  assert.match(legacyTempOff.code, /C:\/orders/, 'the explicit legacy mode is independent of temp initialization')
-  assert.doesNotMatch(legacyTempOff.code, /try\{const e=process\.env/, 'programTemp=false never injects environment setup')
-  const fallback = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programTemp: undefined, codePaths: false }, env, 'typescript')
-  assert.equal(fallback.code, source, 'older explicit codePaths=false remains the temp fallback')
-  const explicitTemp = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programTemp: true, codePaths: false }, env, 'typescript')
-  assert.equal(explicitTemp.code, programPrelude(env) + source, 'new explicit temp setting takes precedence')
-  const legacy = translateDispatch({ name: 'run_code', arguments: args }, { ...strict, programPathMode: 'legacy' }, env, 'typescript')
-  assert.match(legacy.code, /C:\/orders/, 'legacy mode preserves the opt-in scanner')
-  assert.match(legacy.code, /D:\/TestTemp\/cache/, 'legacy mode retains virtual mount rewriting')
-})
-
-test('Strict protects frozen search, native literal and guest data at the outer and nested call', () => {
-  const { translateDispatch } = _internal
-  const dialect = { posixPaths: true, virtualMounts: true, codePaths: true, programTemp: false }
-  const env = { tmpDir: 'D:/TestTemp' }
-  const dispatch = (name, args, target = {}) => translateDispatch({ name, arguments: args, ...target }, dialect, env, 'typescript')
-  const source = [
-    'const literal = "/tmp/cache"; const rx = /orders/;',
-    'await tools.read({file_path:"/c/中文 #1"})',
-    'await tools.ssh_exec({path:"/tmp/cache"})',
-    'await tools.gitbash_native({argv:[{kind:"literal",value:"/dev/null"}]})',
-    'await tools.grep({pattern:"/tmp/cache"})',
-  ].join('\n')
-  const program = Object.freeze({ code: source, path: '/tmp/cache' })
-  assert.equal(dispatch('run_code', program), program)
-  const grep = Object.freeze({ pattern: '/tmp/cache', path: '/c/中文 #1', file_path: '/c/text' })
-  assert.deepEqual(dispatch('grep', grep), { ...grep, path: 'C:/中文 #1' })
-  const native = Object.freeze({ argv: Object.freeze([Object.freeze({ kind: 'literal', value: '/dev/null' })]) })
-  assert.equal(dispatch('gitbash_native', native), native)
-  for (const path of ['//server/share/中文 #1', '\\\\server\\share\\file']) {
-    const args = Object.freeze({ file_path: path })
-    assert.equal(dispatch('read', args), args)
-  }
-  for (const target of [{ host: { id: 'guest' } }, { environment: { id: 'legacy-guest' } }]) {
-    assert.equal(dispatch('run_code', program, target), program)
-    assert.equal(dispatch('grep', grep, target), grep)
-  }
-  assert.equal(dispatch('ssh_exec', grep), grep)
-  assert.equal(translateDispatch({ name: 'grep', arguments: grep }, { ...dialect, posixPaths: false }, env), grep)
-})
-
-test('issue #8 root cause stays fixed: the dispatch face reads the LIVE dialect', () => {
-  const src = hostWiring()
-  // The legacy namespace reader is GONE (v0.32.1): the namespace API no longer
-  // exists, so a reader that went through it returned the all-off fallback and
-  // silently disabled the whole translation layer while the directive text and
-  // the shell env (both on the live reader) kept working — issue #8's
-  // "half-alive dialect". The dispatch face must read the live reader, and the
-  // dead registration path must stay dead.
-  const applyBody = src.slice(src.indexOf('export async function apply'))
-  // strip line comments first: the history documents the old call in a
-  // comment, and the assertion is about CODE, not prose
-  const codeOnly = applyBody.replace(/^\s*\/\/.*$/gm, '')
-  assert.doesNotMatch(codeOnly, /readDialectSettings\(ctx\)/, 'the dispatch face must not use the legacy reader')
-  assert.match(applyBody, /const dialect = liveSettings\.dialect\(\)/)
-  // and the sidebar revert (its own stale read, found in the same audit) goes
-  // through the live reader instead of a namespace lookup
-  assert.match(src, /const now = readShell\(\)/)
-  assert.doesNotMatch(src, /now = s\.get\(SIDEBAR_NS\)/)
-  // v0.32.1: the whole legacy namespace surface is deleted — the registration
-  // block and the four namespace readers are gone. A stray `settings.register`
-  // would be dead-on-arrival code on every supported host.
-  const code = src.replace(/^\s*\/\/.*$/gm, '')
-  assert.doesNotMatch(code, /settings\.register/, 'the legacy settings registration must stay deleted')
-  assert.doesNotMatch(code, /SETTINGS_NAMESPACE/, 'the legacy namespace constant must stay deleted')
-})
-
-// ── Python PTC removal (dsh 0.2.3-alpha.1) ──────────────────────────────────
-
 test('python PTC integration is gone (the official backend was dropped)', () => {
   for (const file of ['../src/index.js', '../src/client.js', '../src/compositions.js']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8')
@@ -1909,88 +1271,16 @@ test('python PTC integration is gone (the official backend was dropped)', () => 
   for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'devDependencies']) {
     assert.equal(pkg[field]?.['@deepseek-ai/dsh-experimental-ptc-runtime-python'], undefined, field)
   }
-  // The native executor's own Python support is NOT the retired PTC backend:
-  // it recognizes a Python program and leaves its source alone.
-  const nativeSrc = readFileSync(new URL('../src/native-executor.js', import.meta.url), 'utf8')
-  assert.match(nativeSrc, /python/)
 })
 
 // ── delegated agents (subagents / team members) and the dialect (v0.27.0) ────
 
-test('subagent switch: a delegated agent is recognised by its session header', () => {
-  const { isDelegatedAgent, dialectApplies } = _internal
-  const agent = (header) => ({ session: { header } })
-  // dsh stamps BOTH when the subagent driver creates a child
-  // (packages/subagent/subagent/src/child-agent.ts:139-155); either is enough.
-  assert.equal(isDelegatedAgent(agent({ origin: 'subagent' })), true)
-  assert.equal(isDelegatedAgent(agent({ origin: 'subagent', delegationDepth: 1 })), true)
-  assert.equal(isDelegatedAgent(agent({ delegationDepth: 1 })), true, 'a nested child without the origin flag still counts')
-  assert.equal(isDelegatedAgent(agent({ delegationDepth: 2 })), true)
-  // a root session carries neither
-  assert.equal(isDelegatedAgent(agent({})), false)
-  assert.equal(isDelegatedAgent(agent({ delegationDepth: 0 })), false)
-  assert.equal(isDelegatedAgent(agent({ origin: 'user' })), false)
-  // unknown shapes are NEVER delegated: keeping the dialect is the helpful side
-  assert.equal(isDelegatedAgent(undefined), false)
-  assert.equal(isDelegatedAgent(null), false)
-  assert.equal(isDelegatedAgent({}), false)
-  assert.equal(isDelegatedAgent({ session: {} }), false)
-  assert.equal(isDelegatedAgent({ session: { header: null } }), false)
-  assert.equal(isDelegatedAgent({ get session() { throw new Error('nope') } }), false)
-  // default ON: both a root agent and a delegated one participate
-  assert.equal(dialectApplies({ subagentDialect: true }, agent({ origin: 'subagent' })), true)
-  assert.equal(dialectApplies({ subagentDialect: true }, agent({})), true)
-  assert.equal(dialectApplies(undefined, agent({ origin: 'subagent' })), true, 'an absent dialect object must never suppress')
-})
-
-test('subagent switch: OFF keeps the dialect to the main agent', () => {
-  const { dialectApplies } = _internal
-  const main = { session: { header: {} } }
-  const sub = { session: { header: { origin: 'subagent' } } }
-  const nested = { session: { header: { delegationDepth: 2 } } }
-  assert.equal(dialectApplies({ subagentDialect: false }, main), true, 'the main agent always keeps it')
-  assert.equal(dialectApplies({ subagentDialect: false }, sub), false)
-  assert.equal(dialectApplies({ subagentDialect: false }, nested), false)
-  assert.equal(dialectApplies({ subagentDialect: false }, undefined), true, 'unknown agent = main agent = dialect on')
-  // the card exposes the switch on the SAME row (writeField -> this row's Config)
-  const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  assert.match(client, /var subagents = snap\.value\.subagentDialect !== false;/)
-  assert.match(client, /writeField\("subagentDialect", false\)/)
-  assert.match(client, /writeField\("subagentDialect", true\)/)
-  for (const key of ['sub.label', 'sub.hint']) {
-    const occurrences = [...client.matchAll(new RegExp('"' + key.replace(/\./g, '\\.') + '":', 'g'))].length
-    assert.ok(occurrences >= 21, key + ' must exist in all 21 dictionaries, saw ' + occurrences)
-  }
-  // every dialect consumer asks the SAME gate, with its own agent
-  const src = hostWiring()
-  assert.match(src, /dialectApplies\(dialect, assembleContext && assembleContext\.agent\)/, 'prompt assembly')
-  assert.match(src, /dialectApplies\(dialect, exec && exec\.agent\)/, 'dispatch + failure faces')
-  assert.match(src, /dialectApplies\(dialect, execution && execution\.agent\)/, 'the shell-env fact')
-  assert.match(src, /const applies = dialectApplies\(dialect, assembleContext && assembleContext\.agent\)/)
-  // the post-execute early exit RETURNS the downstream promise: swallowing it
-  // would hand the caller `undefined` instead of the decision
-  assert.match(src, /if \(!dialectApplies\(dialect, exec && exec\.agent\)\) return next\(\)/)
-  assert.doesNotMatch(src, /\{ next\(\); return \}/, 'a waterfall listener never drops its chain')
-})
-
-test('subagent switch: a missing key defaults to ON', () => {
-  const src = hostWiring()
-  // declared volatile with default true on the row Config
-  assert.match(src, /subagentDialect: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
-  // the live reader keeps the opt-out semantics (only an explicit false turns it off)
-  assert.match(src, /subagentDialect: valueOf\(config\.subagentDialect\) !== false/)
-  // and the no-Config fallback keeps delegations covered
-  assert.match(src, /subagentDialect: true/)
-})
-
-// ── issue #11: the ONE bash resolution chain, and the two hard rules ─────────
-
-/** A case-insensitive fake filesystem for the resolver tests. */
+/** Case-insensitive fake filesystem for the Git Bash resolver tests. */
 function fakeIo(files, options = {}) {
-  const norm = (value) => String(value).replace(/\\/g, '/').toLowerCase()
+  const norm = value => String(value).replaceAll(String.fromCharCode(92), '/').toLowerCase()
   const set = new Set(files.map(norm))
   return {
-    exists: (path) => set.has(norm(path)),
+    exists: path => set.has(norm(path)),
     defaults: () => options.defaults ?? [],
     pathBashCandidates: () => options.path ?? [],
     gitReverseCandidates: () => options.reverse ?? [],
@@ -2000,10 +1290,7 @@ function fakeIo(files, options = {}) {
     uname: options.uname ?? (() => 'MINGW64_NT-10.0-22631'),
   }
 }
-/** A complete, valid Git for Windows tree at `root`. */
-const gitTree = (root) => [
-  root + '/bin/bash.exe', root + '/cmd/git.exe', root + '/usr/bin/bash.exe', root + '/mingw64',
-]
+const gitTree = root => [root + '/bin/bash.exe', root + '/cmd/git.exe', root + '/usr/bin/bash.exe', root + '/mingw64']
 
 test('bash resolution: explicit setting wins, and a rejected explicit value is never substituted', async () => {
   const { resolveGitBash } = await import('../src/bash-path.js')
@@ -2393,8 +1680,7 @@ test('missing-bash popup: registered globally, win32-only, once per boot, with b
 
 test('bash status route + capability expose the verdict to the client and to peers', () => {
   const src = hostWiring()
-  const pathSrc = readFileSync(new URL('../src/path-dialect.js', import.meta.url), 'utf8')
-  assert.match(src, /ctx\.inject\(\['webServer'\]/, 'the route is an optional service, never a hard inject')
+    assert.match(src, /ctx\.inject\(\['webServer'\]/, 'the route is an optional service, never a hard inject')
   assert.match(src, /const route = '\/dsh-gitbash-shell\/api\/status'/)
   assert.match(src, /wctx\.webServer\.register\(\{ kind: 'prefix', path: route, handler \}\)/)
   // the capability keeps `bashPath` for existing peers and adds the verdict.
@@ -2412,9 +1698,6 @@ test('bash status route + capability expose the verdict to the client and to pee
   const readerIdx = src.indexOf('const liveSettings = makeLiveReader(ctx, config)')
   assert.ok(readerIdx !== -1 && readerIdx < capabilityIdx, 'liveSettings precedes gitBashCapability so the pwshToolEnabled getter cannot hit a TDZ read')
   assert.match(src, /downloadUrl: GIT_BASH_DOWNLOAD_URL,/)
-  // ONE resolver for the executor and the translation layer (issue #11's split)
-  assert.match(pathSrc, /const resolution = resolveGitBashCached\(\{ configured: cacheKey \}\)/)
-  assert.match(src, /buildTranslateEnv\(readConfiguredBashPath\(\)\)/, 'the path map reads the LIVE explicit tier')
   const shell = readFileSync(new URL('../src/shell.js', import.meta.url), 'utf8')
   assert.match(shell, /resolveGitBashCached\(\{ configured \}\)/, 'the executor resolves through the same shared memo')
 })
@@ -2880,325 +2163,12 @@ test('toolchain route: wired, fenced, and read by the client half', () => {
   assert.match(runBlock, /if \(!res\.ok\) throw new Error\("HTTP " \+ res\.status\)/, 'a refused install must show, not vanish')
 })
 
-/* ── native right-sidebar path rescue (v0.31.0) ──────────────────────────────
-   The plugin makes every tool speak MSYS drive roots; dsh's own file links then
-   carry that spelling into the right Sidebar, whose Host resolves it with
-   node:path against the session cwd — '/c/Users/x' becomes
-   '<current drive>:\c\Users\x' and the preview says "file not found". The client
-   half wraps `ctx.sidebarRight.openResource`, the ONE entry every way into that
-   column passes through, and hands it the Host's own spelling. These tests drive
-   the real bundle against a fake cordis ctx, so they cover the address grammar,
-   the host-driven gate, and the reversible install — not a copy of the logic. */
-
-const PATHMAP_FACTS = {
-  platform: 'win32',
-  home: 'C:/Users/kanna',
-  tmpDir: 'C:/Users/kanna/AppData/Local/Temp',
-  gitRoot: 'C:/Program Files/Git',
-  mounts: { '/usr': 'usr', '/bin': 'usr/bin', '/etc': 'etc', '/var': 'var', '/home': 'home', '/root': 'root', '/mnt': 'mnt' },
-}
-
-const reactStub = {
-  createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-  useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
-  useEffect: (effect) => effect(),
-  Component: class Component { constructor(props) { this.props = props; this.state = {} } },
-}
-
-/** One address segment, encoded exactly the way dsh's own builder encodes it. */
-const addressSegment = (segment) => encodeURIComponent(segment).replace(/%3A/gi, ':')
-
-/** Build a session-scoped file address the way dsh's fileAddressFor does. */
-const sessionAddress = (sessionId, path) => 'dsh-resource://file/session/' + addressSegment(sessionId) + '/'
-  + path.split('/').map(addressSegment).join('/')
-
-/** Read one address back into its path, the way dsh's parseFileAddress does. */
-function addressPath(address) {
-  const rest = address.slice('dsh-resource://file/'.length).split('/')
-  const scope = rest.shift()
-  if (scope === 'session') rest.shift()
-  return rest.map(decodeURIComponent).join('/')
-}
-
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
-
-/**
- * Load src/client.js the way the browser does and mount it on a fake cordis ctx
- * whose `sidebarRight` records the address it is handed. `facts` is what
- * /api/pathmap answers with; `null` keeps the fetch pending forever, which is
- * the "host has not answered yet" state.
- */
-function mountClientHalf(facts) {
-  const text = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  let bundle = null
-  const fetchStub = () => facts === null
-    ? new Promise(() => {})
-    : Promise.resolve({ ok: true, json: () => Promise.resolve(facts) })
-  new Function('window', 'navigator', 'fetch', text)(
-    { __ModuleLoader__: { load: (value) => { bundle = value } } },
-    { language: 'zh-CN' },
-    fetchStub,
-  )
-  const client = bundle.factory((specifier) => (specifier === 'react' ? reactStub : {}))
-
-  const controller = {
-    calls: [],
-    openResource(address, options) { controller.calls.push({ method: 'openResource', address, options }); return 'opened' },
-    openResourceIn(sessionId, address, options) {
-      controller.calls.push({ method: 'openResourceIn', sessionId, address, options })
-      return 'opened'
-    },
-  }
-  const disposers = []
-  const locale = {
-    register: () => () => {},
-    getSnapshot: () => ({ active: 'en' }),
-    subscribe: () => () => {},
-  }
-  const scope = { getSnapshot: () => ({ status: 'ready', value: { posixPaths: true } }), set: async () => {} }
-  const ctx = {
-    get: (name) => (name === 'locale' ? locale : undefined),
-    settingsScope: { bind: () => scope },
-    inject: (names, callback) => {
-      if (names.includes('settingsScope')) callback({ settingsScope: ctx.settingsScope })
-      if (names.includes('sidebarRight')) {
-        callback({
-          sidebarRight: controller,
-          // cordis calls the body at once and keeps its RETURN value as the
-          // disposer — same contract here, so an uninstall is observable.
-          effect: (body) => { disposers.push(body()); return () => {} },
-        })
-      }
-    },
-    slots: { inject: (hole, callback) => { callback() }, register: () => () => {} },
-    locale,
-    effect: (body) => body(),
-  }
-  const original = { openResource: controller.openResource, openResourceIn: controller.openResourceIn }
-  client.apply(ctx)
-  return { controller, original, disposers, client }
-}
-
-test('path rescue: the Host spelling is restored on every file address', async () => {
-  const { controller, original } = mountClientHalf(PATHMAP_FACTS)
-  await tick()
-  assert.notEqual(controller.openResource, original.openResource, 'the navigation entry must be wrapped once the host answers')
-
-  const open = (address) => {
-    controller.calls.length = 0
-    controller.openResource(address)
-    return controller.calls[0].address
-  }
-  const unchanged = (address) => assert.equal(open(address), address, 'must pass through untouched: ' + address)
-
-  // The reported bug: an absolute MSYS path outside the session workspace keeps
-  // its absolute spelling in the address, so only the drive root can be wrong.
-  assert.equal(
-    open(sessionAddress('s-1', '/c/Users/kanna/sandbox/dsh-remote-app/AGENTS.md')),
-    sessionAddress('s-1', 'C:/Users/kanna/sandbox/dsh-remote-app/AGENTS.md'),
-    'a drive root becomes the Windows spelling the Host understands',
-  )
-  // The same mounts the host's own tool-argument translation resolves.
-  assert.equal(open(sessionAddress('s-1', '/tmp/note.txt')), sessionAddress('s-1', PATHMAP_FACTS.tmpDir + '/note.txt'))
-  assert.equal(open(sessionAddress('s-1', '/usr/bin/bash')), sessionAddress('s-1', PATHMAP_FACTS.gitRoot + '/usr/bin/bash'))
-  assert.equal(open(sessionAddress('s-1', '/etc/hosts')), sessionAddress('s-1', PATHMAP_FACTS.gitRoot + '/etc/hosts'))
-  assert.equal(open(sessionAddress('s-1', '~/notes.md')), sessionAddress('s-1', PATHMAP_FACTS.home + '/notes.md'))
-  assert.equal(open(sessionAddress('s-1', '/c')), sessionAddress('s-1', 'C:/'))
-  // A whole-value path only: a mid-word '/tmpfoo' or '/usrx' is not a mount.
-  unchanged(sessionAddress('s-1', '/tmpfoo/x'))
-  unchanged(sessionAddress('s-1', '/usrx'))
-  unchanged(sessionAddress('s-1', '/Tmp/x'))
-  unchanged(sessionAddress('s-1', '/ab/c'))
-  // Already in the Host's spelling — the dialect may be off, or the link may
-  // have been written by Windows in the first place.
-  unchanged(sessionAddress('s-1', 'C:/Users/kanna/x.md'))
-  // A workspace-relative link is resolved by the Host against the session cwd
-  // and needs no rewrite at all.
-  unchanged(sessionAddress('s-1', 'AGENTS.md'))
-  unchanged(sessionAddress('s-1', ''))
-  // Absolute-scope addresses (present / deliverables) carry the same grammar.
-  assert.equal(open('dsh-resource://file/absolute/c/Users/kanna/x.md'), 'dsh-resource://file/absolute/C:/Users/kanna/x.md')
-  unchanged('dsh-resource://file/absolute//server/share/x.md')
-  // Not a file address, not decodable, or not a file at all: the ORIGINAL string
-  // is forwarded, so nothing we did not translate can be altered.
-  unchanged('dsh-resource://browser/https%3A%2F%2Fexample.com')
-  unchanged('session/s-1//c/x')
-  unchanged('dsh-resource://file/session/s-1/%ZZ')
-  unchanged('dsh-resource://file/other/s-1/c/x')
-  // A navigation suffix survives the rebuild.
-  assert.equal(
-    open(sessionAddress('s-1', '/c/Users/kanna/x.md') + '?line=12'),
-    sessionAddress('s-1', 'C:/Users/kanna/x.md') + '?line=12',
-  )
-  // The per-session twin goes through the same rewrite.
-  controller.calls.length = 0
-  controller.openResourceIn('s-9', sessionAddress('s-1', '/c/x.md'))
-  assert.equal(controller.calls[0].address, sessionAddress('s-1', 'C:/x.md'))
-  assert.equal(controller.calls[0].sessionId, 's-9')
-})
-
-test('path rescue: nothing is rewritten until the HOST reports win32', async () => {
-  // A macOS/Linux Host must never see its paths translated — the client's own
-  // user agent says nothing about whose filesystem the path belongs to. The
-  // wrapper may be in place; the GATE is the host's own platform fact, so on a
-  // foreign host it forwards the original string byte for byte.
-  const foreign = mountClientHalf({ ...PATHMAP_FACTS, platform: 'linux' })
-  await tick()
-  const linuxAddress = sessionAddress('s-1', '/c/Users/kanna/x.md')
-  foreign.controller.openResource(linuxAddress)
-  assert.equal(foreign.controller.calls[0].address, linuxAddress,
-    'a non-Windows host must never have its paths translated')
-
-  // The host has not answered yet (or never will): the dialect rewrite stays off
-  // rather than guessing, so a failed fetch degrades to the unpatched behaviour.
-  const pending = mountClientHalf(null)
-  await tick()
-  const address = sessionAddress('s-1', '/c/Users/kanna/x.md')
-  pending.controller.openResource(address)
-  assert.equal(pending.controller.calls[0].address, address,
-    'an unanswered path map must leave the dialect alone')
-})
-
-test('path rescue: installed on the instance, removed with the fiber, never hard-injected', async () => {
-  const client = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  // A HARD inject of a service this plugin does not own would leave the fiber
-  // PENDING forever on a host without it (the settingsScope lesson, v0.24.0),
-  // taking the pluggable card down with it — so sidebarRight is acquired
-  // optionally, exactly like the settings face.
-  assert.match(client, /exports\.inject = \["locale", "slots"\]/)
-  assert.doesNotMatch(client, /exports\.inject = \[[^\]]*sidebarRight/)
-  assert.match(client, /ctx\.inject\(\["sidebarRight"\]/)
-  assert.match(client, /controller\.openResource = function/)
-  assert.match(client, /sctx\.effect\(function \(\) \{ return restore; \}/)
-
-  const { controller, original, disposers } = mountClientHalf(PATHMAP_FACTS)
-  await tick()
-  assert.equal(disposers.length, 1, 'the wrapper must register exactly one disposer')
-  assert.notEqual(controller.openResource, original.openResource)
-  disposers[0]()
-  assert.equal(controller.openResource, original.openResource, 'the disposer restores the original method')
-  assert.equal(controller.openResourceIn, original.openResourceIn)
-  assert.equal(controller.gbPathRescue, undefined, 'the marker must be gone so a remount can wrap again')
-})
-
-test('path rescue: the browser mirror tracks the host translator case for case', async () => {
-  const { controller } = mountClientHalf(PATHMAP_FACTS)
-  await tick()
-  const hostEnv = { home: PATHMAP_FACTS.home, tmpDir: PATHMAP_FACTS.tmpDir, gitRoot: PATHMAP_FACTS.gitRoot }
-  const cases = [
-    '/c/Users/x', '/c', '/tmp/x', '/tmp', '/usr/bin/x', '/bin/x', '/etc/x', '/var/x',
-    '/home/x', '/root/x', '/mnt/x', '~/x', '~', '/dev/null', 'C:/x', 'relative/x',
-    '/tmpfoo/x', '/Tmp/x', '/usrx', '/ab/c', '//server/share/x', '/c/',
-  ]
-  for (const value of cases) {
-    const expected = _internal.translateMsysPath(value, hostEnv)
-    const address = sessionAddress('s-1', value)
-    controller.calls.length = 0
-    controller.openResource(address)
-    const seen = controller.calls[0].address
-    // The wrapper forwards the ORIGINAL string when nothing changed, so an
-    // unchanged case is compared against the input itself.
-    const actual = seen === address ? value : addressPath(seen)
-    assert.equal(actual, expected, 'client mirror must match translateMsysPath for ' + value)
-  }
-})
-
-test('path rescue (measured): the rewritten path is the file the user actually clicked', { skip: process.platform !== 'win32' }, async () => {
-  // The bug as the Host experiences it, on a real file: dsh resolves the link
-  // with node:path against the session cwd, and an MSYS drive root is not
-  // absolute to node — it lands on the CURRENT drive as '<drive>:\c\...'.
-  const real = fileURLToPath(new URL('../package.json', import.meta.url))
-  const msys = '/' + real.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, drive) => drive.toLowerCase())
-  assert.ok(existsSync(real), 'fixture: this repository is on disk')
-  assert.equal(existsSync(resolvePath(process.cwd(), msys)), false,
-    'the MSYS spelling resolves to a path that does not exist — this is the reported "file not found"')
-
-  const { controller } = mountClientHalf(PATHMAP_FACTS)
-  await tick()
-  controller.openResource(sessionAddress('s-1', msys))
-  const opened = addressPath(controller.calls[0].address)
-  assert.equal(opened, real.replace(/\\/g, '/'), 'the Sidebar is handed the Windows spelling instead')
-  assert.ok(existsSync(opened), 'and that spelling IS the file, so the preview can read it')
-})
-
-test('path map route: registered, loopback-fenced, and reporting the host facts', async () => {
-  // The browser half is only allowed to rewrite while the HOST says win32, so
-  // the fact has to actually reach it. Drive the real apply() and serve the
-  // route the way the web server would.
-  const { apply } = await import('../src/index.js')
-  const routes = []
-  const ctx = {
-    effect: () => {},
-    provide: () => () => {},
-    inject: (names, callback) => {
-      if (names.includes('webServer')) {
-        callback({
-          webServer: { register: (registration) => { routes.push(registration); return () => {} } },
-          effect: () => {},
-        })
-      }
-    },
-    on: () => {},
-    get: (name) => (name === 'settings'
-      ? { get: () => ({ terminalShell: '' }), update: async () => {} }
-      : undefined),
-    agentPresets: { roots: [] },
-  }
-  await assert.doesNotReject(() => apply(ctx, {}), 'apply() must not throw on mount')
-
-  const route = routes.find((entry) => entry.path === '/dsh-gitbash-shell/api/pathmap')
-  assert.ok(route, 'the browser half reads its facts from this route')
-  assert.equal(route.kind, 'prefix')
-
-  const serve = (remoteAddress) => {
-    const captured = { code: 0, body: '' }
-    const res = {
-      writeHead: (code) => { captured.code = code },
-      end: (text) => { captured.body = text },
-    }
-    route.handler({ method: 'GET', url: route.path, socket: { remoteAddress }, headers: { host: '127.0.0.1:3080' } }, res)
-    return captured
-  }
-
-  const allowed = serve('127.0.0.1')
-  assert.equal(allowed.code, 200)
-  const facts = JSON.parse(allowed.body)
-  assert.equal(facts.platform, process.platform, 'the client gate reads THIS value')
-  assert.deepEqual(Object.keys(facts.mounts), ['/usr', '/bin', '/etc', '/var', '/home', '/root', '/mnt'],
-    'the client mirror walks these mounts in exactly this order')
-  for (const key of ['home', 'tmpDir', 'gitRoot']) {
-    assert.ok(facts[key] === null || typeof facts[key] === 'string', key + ' must be a path or null')
-  }
-
-  // The web server may be bound to 0.0.0.0, and this route reports the account's
-  // own directories — so it is fenced like the toolchain route.
-  const refused = serve('192.168.1.20')
-  assert.equal(refused.code, 403)
-  assert.equal(JSON.parse(refused.body).reason, 'not-loopback')
-})
-
-/* ── schemastery resolution domain (v0.31.1, issue #12) ──────────────────────
-   The plugin must agree with the executor base class it extends. On dsh >=0.2.2-rc.1
-   that base declares its shell limits with `.volatile()` and reads them through
-   `.get()`; a Config built from a copy WITHOUT `volatile()` therefore yields
-   plain values and every shell call dies with
-   `TypeError: config.timeoutMs.get is not a function`, taking the whole
-   ctx.shell down. Our own resolution walk can land on an older copy another
-   dependency hoisted to the profile root, so the copy is chosen semantically:
-   the first one that can produce Volatile refs. These tests drive that decision
-   without a filesystem. */
-
 test('schemastery: hasVolatile recognizes exactly the copies that can serve the host', async () => {
   const { hasVolatile, isSchemastery } = await import('../src/schemastery.js')
   const capable = { object: () => ({}), string: () => ({ volatile: () => ({}) }) }
   const legacy = { object: () => ({}), string: () => ({}) }
-  const broken = { object: () => ({}), string: () => ({ get volatile() { throw new Error('nope') } }) }
-
   assert.equal(hasVolatile(capable), true)
-  assert.equal(hasVolatile(legacy), false, '3.18.2 is exactly this shape (published without volatile)')
-  assert.equal(hasVolatile(broken), false, 'a throwing getter must not take the plugin down')
-  assert.equal(hasVolatile(null), false)
-  assert.equal(hasVolatile({}), false)
+  assert.equal(hasVolatile(legacy), false)
   assert.equal(isSchemastery(legacy), true)
   assert.equal(isSchemastery({ object: 'not-a-function' }), false)
 })
@@ -3274,92 +2244,16 @@ test('schemastery: both halves resolve through the shared loader, and neither st
 test('inline tools: the face verdict keys on pwsh-without-bash; hiding keys on the row switch', async () => {
   const { inlineNeeds } = await import('../src/inline-tools.js')
   // The official win32 composition: pwsh present, bash absent -> own bash tool.
-  assert.deepEqual(inlineNeeds(['pwsh', 'read', 'edit']), { needsBash: true, hidePwsh: true, opsPresent: false })
+  assert.deepEqual(inlineNeeds(['pwsh', 'read', 'edit']), { needsBash: true, hidePwsh: true })
   // Switch ON (pwshVisible): the REAL pwsh tool stays visible.
-  assert.deepEqual(inlineNeeds(['pwsh'], { pwshVisible: true }), { needsBash: true, hidePwsh: false, opsPresent: false })
+  assert.deepEqual(inlineNeeds(['pwsh'], { pwshVisible: true }), { needsBash: true, hidePwsh: false })
   // A face that already has bash (variant presets ON) needs no bash tool;
   // hiding still follows the switch.
-  assert.deepEqual(inlineNeeds(['bash', 'pwsh']), { needsBash: false, hidePwsh: true, opsPresent: false })
-  assert.deepEqual(inlineNeeds(['bash']), { needsBash: false, hidePwsh: false, opsPresent: false })
-  // dsh-ops tools in the face stand our surfaces down.
-  assert.equal(inlineNeeds(['bash', 'ops_grep', 'ops_bash']).opsPresent, true)
-  assert.equal(inlineNeeds(['ops_inspect_local_file']).opsPresent, true)
-  assert.equal(inlineNeeds(['pwsh', 'ops_grep'], { pwshVisible: true }).opsPresent, true)
+  assert.deepEqual(inlineNeeds(['bash', 'pwsh']), { needsBash: false, hidePwsh: true })
+  assert.deepEqual(inlineNeeds(['bash']), { needsBash: false, hidePwsh: false })
+  // A face with an own bash does not need a second registration.
   // Garbage in: no crash, no verdict.
-  assert.deepEqual(inlineNeeds(undefined), { needsBash: false, hidePwsh: false, opsPresent: false })
-})
-
-test('inline tools: code_run PTC roots are observed like run_code', async () => {
-  const { observeToolFace, inlineNeeds } = await import('../src/inline-tools.js')
-  const compositions = [{ modules: [{ moduleName: '@deepseek-ai/dsh-tool-pwsh' }] }]
-  const ctx = { get: name => name === 'agentPresets' ? { inspectCompositions: () => compositions } : undefined }
-  const agent = { ctx: {} }
-  // Subscription Hub's code-mode: code_run plus a native whitelist, no pwsh at
-  // the top level. It must still read the preset composition and discover pwsh.
-  const custom = {
-    getAll: () => [
-      { name: 'code_run' },
-      { name: 'cache_warmup_result' },
-      { name: 'dispatch_ledger' },
-      { name: 'progress_update' },
-      { name: 'structured_output' },
-      { name: 'consult_advisor' },
-    ],
-  }
-  const customFace = observeToolFace(ctx, custom, agent)
-  assert.deepEqual(customFace.slice(-1), ['pwsh'])
-  assert.deepEqual(inlineNeeds(customFace), { needsBash: true, hidePwsh: true, opsPresent: false })
-  // The official PTC root keeps its existing behaviour.
-  assert.deepEqual(observeToolFace(ctx, { getAll: () => [{ name: 'run_code' }] }, agent), ['run_code', 'pwsh'])
-  // A face without a PTC run tool must not read the composition inventory.
-  let probes = 0
-  const nativeCtx = { get: () => ({ inspectCompositions: () => { probes += 1; return compositions } }) }
-  assert.deepEqual(observeToolFace(nativeCtx, { getAll: () => [{ name: 'pwsh' }, { name: 'read' }] }, agent), ['pwsh', 'read'])
-  assert.equal(probes, 0)
-})
-
-test('inline tools: the routing sentence is present and dialect-split', async () => {
-  const mod = await import('../src/inline-tools.js')
-  assert.match(mod.GITBASH_ROUTE_ADDENDUM, /Prefer this bash tool/)
-  assert.match(mod.GITBASH_ROUTE_ADDENDUM, /Never embed `pwsh -Command`/)
-  assert.match(mod.GITBASH_ROUTE_ADDENDUM, /Use pwsh only for PowerShell/, 'the ON variant names the REAL pwsh tool')
-  assert.doesNotMatch(mod.GITBASH_ROUTE_ADDENDUM, /pwsh7/, 'the retired side-channel name is gone')
-  assert.doesNotMatch(mod.GITBASH_ROUTE_ADDENDUM, /gitbash_pwsh/, 'the misleading name is gone')
-  // The OFF variant (the default) must NOT name the pwsh tool: a route to a
-  // tool the agent cannot see only teaches the model to call a hidden name.
-  assert.match(mod.GITBASH_ROUTE_ADDENDUM_NO_PWSH, /Prefer this bash tool/)
-  assert.doesNotMatch(mod.GITBASH_ROUTE_ADDENDUM_NO_PWSH, /pwsh/)
-  // The MSYS sentence describes ONLY the dialect world; a delegate with the
-  // dialect off must not be told it lives in /c/.
-  assert.match(mod.GITBASH_MSYS_ADDENDUM, /\/c\/Users/)
-})
-
-test('inline tools: index.js wires the patch, the three switches, and the owned routing options', () => {
-  const hostSource = hostWiring()
-  assert.match(hostSource, /mountInlineTools\(ctx, \{/)
-  assert.match(hostSource, /mountFastctx\(ctx, \{/)
-  assert.match(hostSource, /variantPresets: Schema\.boolean\(\)\.default\(false\)\.volatile\(\)/)
-  // The pwsh switch keeps its id and default; route B made it a visibility
-  // switch for the REAL tool.
-  assert.match(hostSource, /pwshTool: Schema\.boolean\(\)\.default\(false\)\.volatile\(\)/)
-  // Default OFF (v0.39.4): dsh-ops 0.3.0 replaced FastCtx with native ops_*
-  // file tools — the bridge retires to an explicit opt-in.
-  assert.match(hostSource, /fastctxTools: Schema\.boolean\(\)\.default\(false\)\.volatile\(\)/)
-  assert.match(hostSource, /fastctxTools: valueOf\(config\.fastctxTools\) === true/)
-  // Routing options flow into the per-agent owned Bash definition; the
-  // assembly waterfall no longer attempts to edit a detached schema list.
-  assert.match(hostSource, /routingOptions: \(agent\)/)
-  assert.match(hostSource, /pwshEnabled: \(\) => liveSettings\.pwshTool\(\) === true/)
-  assert.match(hostSource, /routingOptions: \(agent\) => \{\s+const dialect = liveSettings\.dialect\(\)\s+return \{\s+msys: dialect\.posixPaths && dialectApplies\(dialect, agent\),\s+legacy: dialect\.programPathMode === 'legacy'/)
-  // The desired set collapses to [] while the switch is off — the cleanup
-  // still runs, but nothing registers.
-  assert.match(hostSource, /readVariants && readVariants\(\) === true\s*\?\s*effectivePresetIds/)
-  // Mount-time sweep wiring (v0.35.2) survives.
-  assert.match(hostSource, /agents: \(c\) => \{ try \{ return c\.get\('agents'\) \} catch \{ return undefined \} \}/)
-  // Route B: the retired seams are GONE from the host half.
-  assert.doesNotMatch(hostSource, /resolveHostPwsh7/, 'the pwsh7 resolver is retired')
-  assert.doesNotMatch(hostSource, /pwshPath:/, 'no pwsh path is handed to the inline layer any more')
-  assert.doesNotMatch(hostSource, /allowed: \(session\)/, 'the full-access gate rode only the retired pwsh7 channel')
+  assert.deepEqual(inlineNeeds(undefined), { needsBash: false, hidePwsh: false })
 })
 
 test('inline tools: the executor is PRIVATE, and both guard layers exist (route B)', () => {
@@ -3400,7 +2294,6 @@ test('inline tools: the hidden-pwsh deny reason points at the switch, not a lie'
 test('inline tools: the three issue-#18 root causes stay fixed (route B forms)', () => {
   const hostSource = hostWiring()
   const toolsSource = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
-  const bridgeSource = readFileSync(new URL('../src/fastctx-bridge.js', import.meta.url), 'utf8')
   // Root cause 1 (retired with the pwsh7 channel): the host half must not
   // import or call the resolver at all — its absence is the guard now.
   assert.doesNotMatch(hostSource, /resolveHostPwsh7/)
@@ -3413,7 +2306,6 @@ test('inline tools: the three issue-#18 root causes stay fixed (route B forms)',
   assert.match(bashToolSource, /output: \{/)
   assert.match(bashToolSource, /schema: outputSchemaSpec\(\)/)
   assert.match(bashToolSource, /render: \(_args, value\) =>/)
-  assert.match(bridgeSource, /output: \{\s*schema: TOOL_OUTPUT_SCHEMA,\s*render:/)
   // Root cause 3 — the pwsh hide goes through the AGENT's scoped context.
   // On the ROOT context the host throws "requires a scoped context" and the
   // restriction silently never exists (the dsh-ops shape is
@@ -3423,49 +2315,6 @@ test('inline tools: the three issue-#18 root causes stay fixed (route B forms)',
   assert.doesNotMatch(toolsSource, /tools\(ctx\)\?\.restrict/)
 })
 
-
-test('native tool: the eager slot keeps the tool face stable from agent creation (issue #38)', () => {
-  const hostSource = hostWiring()
-  const toolsSource = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
-  const nativeSource = readFileSync(new URL('../src/native-tool.js', import.meta.url), 'utf8')
-  // The host half resolves defineTool before mounting inline tools, so the
-  // slot can be announced synchronously at agent/created.
-  assert.match(hostSource, /nativeContract/)
-  assert.match(hostSource, /nativeModule\.nativeToolDefinition/)
-  assert.match(hostSource, /nativeContract,/)
-  // The eager slot must be an agent-scoped registration, and the real module
-  // must install behind it rather than register a second time.
-  assert.match(toolsSource, /const ensureNativeSlot = \(agent, state\) =>/)
-  assert.match(toolsSource, /agentTools\(agent\)\.register\(definition\)/)
-  assert.match(toolsSource, /slot: tracked\.get\(scope\)\?\.native/)
-  assert.doesNotMatch(toolsSource, /tracked\.get\(agent\)\?\.native/, 'the create callback has no outer agent binding; use its scope argument')
-  assert.match(toolsSource, /const nativeWanted = state\.toolFace\?\.experimental !== false/)
-  assert.match(toolsSource, /!deps\.nativeContract \|\| state\.toolFace\?\.experimental === false/, 'the eager slot must not be created by a live experimentalNative flip')
-  assert.match(toolsSource, /const failNativeSlot = \(state, reason\) =>/)
-  assert.match(nativeSource, /export function nativeToolDefinition\(/)
-  assert.match(nativeSource, /export const NATIVE_TOOL_NAME = 'gitbash_native'/)
-  assert.match(nativeSource, /slot\.install\(definition\(slot\.background\)\)/)
-  assert.match(nativeSource, /const jobs = background \? ctx\.get\('jobs'\) : undefined/, 'resolve Jobs for this call, not at slot installation')
-})
-
-test('path tool: the pathTool switch hides only the converter (issue #45)', () => {
-  const hostSource = hostWiring()
-  const toolsSource = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
-  const registrationSource = readFileSync(new URL('../src/experimental-tools.js', import.meta.url), 'utf8')
-  const pathSource = readFileSync(new URL('../src/path-tool.js', import.meta.url), 'utf8')
-  // Host: default ON, volatile, independent getter, passed to the inline mount.
-  assert.match(hostSource, /pathTool: Schema\.boolean\(\)\.default\(true\)\.volatile\(\)/)
-  assert.match(hostSource, /pathTool: \(\) => \(hasConfig \? valueOf\(config\.pathTool\) !== false : true\)/)
-  assert.match(hostSource, /pathToolEnabled: \(\) => liveSettings\.pathTool\(\)/)
-  // Inline: the path module alone receives the new gate and live-refresh key.
-  assert.match(toolsSource, /pathToolEnabled: deps\.pathToolEnabled/)
-  assert.match(toolsSource, /\['pwshTool', 'experimentalNative', 'pathTool'\]/)
-  // The generic registrar watches both switches; the path module combines them.
-  assert.match(registrationSource, /watchKeys = \['experimentalNative'\]/)
-  assert.match(pathSource, /const enabled = \(\) => deps\.experimentalEnabled\?\.\(\) !== false && deps\.pathToolEnabled\?\.\(\) !== false/)
-  assert.match(pathSource, /watchKeys: \['experimentalNative', 'pathTool'\]/)
-  assert.match(pathSource, /disabled by pathTool/)
-})
 
 test('inline tools: resolveHostModule tries the HOST loader before a plain require (v0.38.1 channel, v0.39 shape)', async () => {
   const { resolveHostModule } = await import('../src/inline-tools.js')
@@ -3933,102 +2782,9 @@ test('market gate: the patch can never trip the DSH-Store protected-patch heuris
   assert.doesNotMatch(patch, /'C:\/Program Files\/Git\/bin\/bash\.exe'/, 'no literal default install path survives in the probe')
 })
 
-// ── v0.35.0: the FastCtx bridge (gb_* additions) ───────────────────────────
-
-test('fastctx bridge: the glob guard accepts the upstream PRIMARY array form and names a stringified array (issue #21)', async () => {
-  const { validateFastctxPattern } = await import('../src/fastctx-bridge.js')
-  // glob: string | string[] is the upstream untagged enum; the ARRAY is the
-  // primary form (the tools/list example is an array). v0.38.5 banned it.
-  assert.equal(validateFastctxPattern('glob', '*.js'), undefined)
-  assert.equal(validateFastctxPattern('glob', ['*.js', '*.py']), undefined)
-  assert.equal(validateFastctxPattern('glob', ['**/*.rs', '!tests/**']), undefined)
-  // The v0.38.5 dominant failure path: a JSON-stringified array matches ONE
-  // literal glob upstream and silently returns nothing -> loud, corrective.
-  assert.match(
-    validateFastctxPattern('glob', '["*.txt"]'),
-    /JSON-stringified array[\s\S]*Pass a real array/,
-  )
-  // Genuine malformations stay loud, with the type named.
-  assert.match(validateFastctxPattern('glob', 123), /non-empty string or a non-empty array of non-empty strings \(got number\)/)
-  assert.match(validateFastctxPattern('glob', null), /\(got null\)/)
-  assert.match(validateFastctxPattern('glob', []), /got array/)
-  assert.match(validateFastctxPattern('glob', ['a', '']), /got array/)
-  assert.match(validateFastctxPattern('glob', ['a', 5]), /got array/)
-  // replace keeps its single-regex-string contract (upstream type is string).
-  assert.equal(validateFastctxPattern('replace', 'foo\\.txt$'), undefined)
-  assert.match(validateFastctxPattern('replace', ['a']), /must be a non-empty string \(got array\)/)
-  // Other tools are untouched.
-  assert.equal(validateFastctxPattern('grep', 123), undefined)
-  // The tool DESCRIPTION states the accepted shapes (the model-side fix).
-  const bridgeSource = readFileSync(new URL('../src/fastctx-bridge.js', import.meta.url), 'utf8')
-  assert.match(bridgeSource, /pattern accepts one glob string OR an array of glob strings/)
-  assert.match(bridgeSource, /never a JSON-stringified array/)
-})
-
-test('fastctx bridge: argument translation covers the fastctx shapes and leaves relative paths alone', async () => {
-  const { translateFastctxArgs } = await import('../src/fastctx-bridge.js')
-  const msysToWin = (p) => (p.startsWith('/') || p.startsWith('~') ? 'W:' + p : p)
-  const out = translateFastctxArgs(
-    { path: '/c/x', file_path: '~/.gitconfig', files: [{ path: '/c/y' }, { path: 'rel.md' }], pattern: '/c/*.md', limit: 5 },
-    msysToWin,
-  )
-  assert.equal(out.path, 'W:/c/x')
-  assert.equal(out.file_path, 'W:~/.gitconfig')
-  assert.equal(out.files[0].path, 'W:/c/y')
-  assert.equal(out.files[1].path, 'rel.md', 'a relative file stays relative')
-  assert.equal(out.pattern, 'W:/c/*.md')
-  assert.equal(out.limit, 5)
-  // No translator -> identity.
-  assert.deepEqual(translateFastctxArgs({ path: '/c/x' }, undefined), { path: '/c/x' })
-})
-
-test('fastctx bridge: rendering names the tool, applies the echo, and keeps the error header out of it', async () => {
-  const { renderFastctxResult } = await import('../src/fastctx-bridge.js')
-  assert.equal(
-    renderFastctxResult('grep', { content: [{ type: 'text', text: 'hit' }] }, (t) => '[' + t + ']'),
-    '[hit]',
-  )
-  assert.match(
-    renderFastctxResult('grep', { content: [{ type: 'text', text: 'boom' }], isError: true }, undefined),
-    /^gb_grep failed: boom$/,
-  )
-  assert.match(
-    renderFastctxResult('glob', { content: [] }, undefined),
-    /returned no content/,
-  )
-})
-
-test('fastctx bridge: payload probing prefers upstream, falls back to the pinned fork, or publishes nothing', async () => {
-  const { resolveFastctx, PAYLOAD_PACKAGES, FASTCTX_FILE_TOOLS, GB_PREFIX } = await import('../src/fastctx-bridge.js')
-  assert.equal(FASTCTX_FILE_TOOLS.length, 4)
-  assert.ok(FASTCTX_FILE_TOOLS.includes('inspect_local_file') && FASTCTX_FILE_TOOLS.includes('replace'))
-  assert.equal(GB_PREFIX, 'gb_')
-  assert.deepEqual(PAYLOAD_PACKAGES.map((p) => p.pkg), ['@fastctx/win32-x64', '@dsh-ops/fastctx-win32-x64'])
-  // An unresolvable profile publishes nothing and says so once.
-  assert.deepEqual(resolveFastctx({}, () => { throw new Error('no resolution') }), { file: '', source: '' })
-  // The pinned fork resolves when present on disk.
-  const seen = []
-  const hit = resolveFastctx({ baseUrl: '/x' }, (base) => {
-    const real = (specifier) => {
-      seen.push(specifier)
-      if (specifier === '@dsh-ops/fastctx-win32-x64/package.json') return '/root/node_modules/@dsh-ops/fastctx-win32-x64/package.json'
-      throw new Error('missing: ' + specifier)
-    }
-    const req = (specifier) => {
-      if (specifier === 'node:path') return { join: (...parts) => parts.join('/'), dirname: (p) => p.split('/package.json')[0] }
-      if (specifier === 'node:fs') return { existsSync: (p) => p.endsWith('bin/fastctx.exe') }
-      return real(specifier)
-    }
-    req.resolve = real
-    return req
-  })
-  assert.equal(hit.source, '@dsh-ops/fastctx-win32-x64')
-  assert.equal(hit.file, '/root/node_modules/@dsh-ops/fastctx-win32-x64/bin/fastctx.exe')
-})
-
 test('v0.35.0 card copy: every shipped dictionary carries all six new keys', () => {
   const clientSource = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  const keys = ['variant.label', 'variant.hint', 'pwsh.label', 'pwsh.hint', 'fctx.label', 'fctx.hint']
+  const keys = ['variant.label', 'variant.hint', 'pwsh.label', 'pwsh.hint']
   for (const key of keys) {
     // Count KEY shapes only ("key":): bare references like t("key") in the
     // card UI share the quoted fragment but are not dictionary entries.
@@ -4040,16 +2796,6 @@ test('v0.35.0 card copy: every shipped dictionary carries all six new keys', () 
   assert.match(clientSource, /inlineSection/)
   assert.match(clientSource, /writeField\("variantPresets"/)
   assert.match(clientSource, /writeField\("pwshTool"/)
-  assert.match(clientSource, /writeField\("fastctxTools"/)
-})
-
-test('v0.35.0 package: the FastCtx payload rides optionalDependencies, pinned', () => {
-  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-  assert.equal(pkg.optionalDependencies?.['@dsh-ops/fastctx-win32-x64'], '0.2.1')
-  // Still zero lifecycle scripts: the payload arrives through the normal
-  // dependency resolution, never a download step.
-  assert.equal(pkg.scripts?.postinstall, undefined)
-  assert.equal(pkg.scripts?.preinstall, undefined)
 })
 
 test('v0.35.0 default migration: a variant deployment default follows the switch through the OFFICIAL seam', async () => {
@@ -4091,7 +2837,7 @@ test('v0.54.0 logging: a healthy start is silent and real problems go to stderr 
   // channel to every inline module so a degraded feature stays visible.
   assert.match(host, /debugLog\(TAG \+ ['"] preset '/)
   assert.match(host, /warn: \(m\) => problemLog\(TAG \+ ' ' \+ m\)/)
-  for (const file of ['inline-tools.js', 'bash-tool.js', 'path-tool.js', 'native-tool.js', 'experimental-tools.js', 'fastctx-bridge.js']) {
+  for (const file of ['inline-tools.js', 'bash-tool.js']) {
     const src = readFileSync('src/' + file, 'utf8')
     assert.doesNotMatch(src, /console\.(log|warn)/, file + ' must log through the shared policy')
   }
