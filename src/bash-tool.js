@@ -368,8 +368,8 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         jobCtx.effect(() => () => {
           unregister()
           try {
-            // Cordis FiberState.ACTIVE is the numeric enum member 2.
-            if (ctx.fiber?.state === 2) foregroundOnly = register(bashTool(undefined))
+            // 0.4.1 made LOADING live too (fiber.isLive); older hosts only know state 2 (ACTIVE).
+            if (ctx.fiber?.isLive === true || ctx.fiber?.state === 2) foregroundOnly = register(bashTool(undefined))
           } catch { /* the scope is going away */ }
         })
       })

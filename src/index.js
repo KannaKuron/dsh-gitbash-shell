@@ -6,15 +6,14 @@ import { prepareToolOwnership } from './tool-ownership.js'
  * channel WITHOUT touching the host's official PowerShell executor (route B,
  * v0.39.0 — the executor instance lives in ./shell.js and is constructed in a
  * private scope for the plugin's own bash tool). On startup it also registers
- * four Git Bash agent preset variants, mirroring how dsh-ptc-cordis-preset
- * ships its 'ptc-cordis' preset:
+ * up to four opt-in Git Bash agent preset variants (variantPresets, default
+ * off):
  *
- *   standard-gitbash — 标准模式 · Git Bash (tool-bash on, tool-pwsh off)
+ *   standard-gitbash — 传统模式 · Git Bash (tool-bash on, tool-pwsh off)
  *   minimal-gitbash  — 极简模式 · Git Bash (persistent Git Bash terminal)
  *   code-gitbash     — PTC 模式 · Git Bash (Code Mode presentation)
- *   cordis-gitbash   — 创造模式 · Git Bash (self-modifying toolset; skills
- *                       copied from the INSTALLED shipped 'cordis' preset so
- *                       the guidance tracks the deployment)
+ *   cordis-gitbash   — 创造模式 · Git Bash (legacy id; hidden on 0.4.1+,
+ *                       where the built-in cordis preset was removed)
  *
  * Presets are registered declaratively through agentPresets.register(); the
  * composition data lives in src/compositions.js. Earlier releases materialized
@@ -43,6 +42,7 @@ import { debugLog, problemLog } from './log.js'
 import { adoptGlobalPtcPatch, globalPtcReport } from './global-ptc.js'
 import { resolveHostModule } from './bash-tool.js'
 import { rootInterface } from './tool-face.js'
+import { mountPlugin } from './cordis-mount.js'
 
 /** Plugin identity for cordis.yml rows. */
 export const name = 'dsh-gitbash-shell'
@@ -66,60 +66,20 @@ export const VARIANT_DEFAULT_SUCCESSORS = Object.freeze({
   'standard-gitbash': 'standard',
   'minimal-gitbash': 'minimal',
   'code-gitbash': 'ptc',
-  'cordis-gitbash': 'cordis',
+  'cordis-gitbash': 'standard',
 })
 
 /**
- * The variant dsh-ptc-cordis-preset already covers while cooperating: its
- * `PTC 创造模式` is materialized against Git Bash too, so our own
- * `创造模式 · Git Bash` describes the same mode (their issue #7).
+ * Picker visibility of the variants once the host supports `availability`
+ * (dsh 0.4.1): standard became legacy, minimal became hidden and the official
+ * cordis preset was removed, so its variant stays resolvable by id but is no
+ * longer offered as a new choice. Omitted on older hosts.
  */
-export const PEER_COVERED_PRESET_ID = 'cordis-gitbash'
-
-/**
- * Service dsh-ptc-cordis-preset publishes: `{ id, gitBashActive }`.
- */
-export const PEER_CAPABILITY = 'ptcCordisPreset'
-
-/**
- * Read one boolean fact off the peer's capability object. A getter is honoured
- * so a live peer can report its current switch rather than a boot-time copy;
- * anything absent, of the wrong type, or throwing reads as false — the
- * conservative direction is always "the peer is not covering the mode".
- * @param {object|undefined} capability - the peer's published capability.
- * @param {string} field - the field name to read.
- * @returns {boolean} the fact, false when it cannot be established.
- */
-export function peerFact(capability, field) {
-  if (capability === null || capability === undefined) return false
-  try {
-    const raw = capability[field]
-    const value = typeof raw === 'function' ? raw.call(capability) : raw
-    return value === true
-  } catch {
-    return false
-  }
-}
-
-/**
- * The roster this plugin serves: the configured list, minus the variant a peer
- * already covers. Two independent facts must BOTH hold before anything is
- * dropped — the user's `suppressPeerCordis` switch (row Config, default OFF)
- * and the peer actually reporting a Git Bash-materialized preset. A peer that
- * is absent, inactive, or mounted later than this row therefore never costs
- * the user a variant, and the default keeps the historical four-variant roster
- * byte for byte.
- * @param {string[]} configured - the row's `presets` list (empty/absent = default).
- * @param {object} [options] - live decision inputs.
- * @param {boolean} [options.suppress] - the live `suppressPeerCordis` switch.
- * @param {boolean} [options.peerGitBash] - the peer capability's `gitBashActive`.
- * @returns {string[]} the ids to register (or materialize), in configured order.
- */
-export function effectivePresetIds(configured, { suppress, peerGitBash } = {}) {
-  const list = Array.isArray(configured) && configured.length > 0 ? [...configured] : [...PRESET_IDS]
-  if (suppress !== true || peerGitBash !== true) return list
-  return list.filter((id) => id !== PEER_COVERED_PRESET_ID)
-}
+export const VARIANT_AVAILABILITY = Object.freeze({
+  'standard-gitbash': 'legacy',
+  'minimal-gitbash': 'hidden',
+  'cordis-gitbash': 'hidden',
+})
 
 /**
  * The ONE bash resolver (v0.28.0, issue #11): the executor (src/shell.js) and
@@ -127,7 +87,7 @@ export function effectivePresetIds(configured, { suppress, peerGitBash } = {}) {
  * resolve different Git Bash installations.
  */
 import {
-  DEFAULT_GIT_BASH, GIT_BASH_DOWNLOAD_URL, bashResolutionReport,
+  GIT_BASH_DOWNLOAD_URL, bashResolutionReport,
   effectiveConfiguredBashPath, executorConfiguredBashPath, resolveGitBashCached,
 } from './bash-path.js'
 import {
@@ -196,7 +156,7 @@ function classify(target) {
 // its `register` THROWS on a duplicate provider id. `tool-cordis` registers
 // the same provider ids from every preset that mounts it, so a process
 // hosting both the built-in Creation mode and any cordis-derived preset
-// (cordis-gitbash here, ptc-cordis from dsh-ptc-cordis-preset) fails the
+// (a persisted legacy variant such as cordis-gitbash beside the built-in ptc)
 // SECOND mount. Two registrants of the SAME package produce identical
 // manifests, so replacing the stored entry instead of throwing is a no-op for
 // consumers, and the identity-guarded disposer keeps teardown consistent.
@@ -332,7 +292,8 @@ function cleanupLegacyTrees(presetIds) {
  * @returns {Promise<{timeContext: boolean, toolSchedule: boolean,
  *   pluginMarket: boolean, compaction: boolean, office: boolean,
  *   toolOffice: boolean, toolRegistryPtc: boolean, toolExecutorPtc: boolean,
- *   progressUpdates: boolean, workflow: boolean, profileContext: boolean}>}
+ *   progressUpdates: boolean, workflow: boolean, profileContext: boolean,
+ *   toolCua: boolean}>}
  */
 export async function probeHostExtras(ctx, resolve) {
   let ok = resolve
@@ -347,7 +308,7 @@ export async function probeHostExtras(ctx, resolve) {
       ok = () => false
     }
   }
-  const [timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflowPtc, toolWorkflow] = await Promise.all([
+  const [timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflowPtc, toolWorkflow, toolCua] = await Promise.all([
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-time-context')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-schedule')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-plugin-market/tools')).then(Boolean),
@@ -359,6 +320,7 @@ export async function probeHostExtras(ctx, resolve) {
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-progress-updates')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-workflow-ptc')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-workflow')).then(Boolean),
+    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-cua')).then(Boolean),
   ])
   const workflow = workflowPtc && toolWorkflow
   let profileContext = false
@@ -367,7 +329,7 @@ export async function probeHostExtras(ctx, resolve) {
   } catch {
     profileContext = false
   }
-  return { timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflow, profileContext }
+  return { timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflow, profileContext, toolCua }
 }
 
 /** Run one probe predicate; ANY failure reads as "absent" (a throwing
@@ -429,7 +391,17 @@ async function migrateVariantDefault(ctx, readVariants) {
     if (readVariants() === true || readDefault() !== current) return true
     await settings.update('agent-preset-registry', { selectedDefault: target })
     const after = readDefault()
-    if (after !== target) {
+    // 0.4.1: defaultId falls back to an offered preset when the saved target is
+    // a legacy preset and the Legacy switch is off; the settings row is the
+    // authoritative read-back in that case.
+    let stuck = after !== target
+    if (stuck && typeof settings.describe === 'function') {
+      try {
+        const row = settings.describe().find((entry) => entry && entry.ns === 'agent-preset-registry')
+        if (row && row.value && row.value.selectedDefault === target) stuck = false
+      } catch { /* keep the primary read-back verdict */ }
+    }
+    if (stuck) {
       problemLog(TAG + ' default-preset migration did not stick (read back "' + after + '"). Set an OFFICIAL default or turn variantPresets on.')
       return false
     }
@@ -449,35 +421,39 @@ async function registerVariant(ctx, presetId, { skillsDir, hostExtras = {}, read
   const plugins = meta.kind === 'minimal'
     ? minimalPluginsFor({ bashPath: minimalPtyBashPath(readBashResolution), hostExtras })
     : pluginsFor({ kind: meta.kind, skillsDir, hostExtras })
-  return ctx.agentPresets.register({
+  const definition = {
     id: presetId,
     name: meta.name,
     description: meta.description,
     order: meta.order,
     plugins,
-  })
+  }
+  // `availability` exists from 0.4.1 on; the tool-cua package is this
+  // generation's marker, so older registries never receive the unknown key.
+  if (hostExtras.toolCua === true) {
+    const availability = VARIANT_AVAILABILITY[presetId]
+    if (availability !== undefined) definition.availability = availability
+  }
+  return ctx.agentPresets.register(definition)
 }
 
 /**
  * Declarative-era wiring: keep exactly one registration per VARIANT THIS HOST
- * SHOULD SERVE for the plugin's lifetime, and re-reconcile whenever that set
- * changes. Two inputs drive it — the live `suppressPeerCordis` switch and the
- * peer capability appearing (or leaving) via `ctx.inject`, which fires
- * independent of row activation order. The peer's own coverage only counts
- * while it reports a Git Bash-materialized preset.
+ * SHOULD SERVE for the plugin's lifetime, and re-reconcile whenever the
+ * `variantPresets` switch changes.
  *
  * The roster picks entries up immediately; sessions already pinned to a
- * variant keep their revision until recomposed, so suppressing a variant never
+ * variant keep their revision until recomposed, so retiring a variant never
  * rewrites a running session.
  * @param {object} ctx - the plugin's mounting context.
  * @param {string[]} presetIds - the row's configured variants.
- * @param {() => boolean} readSuppress - live dedupe switch reader.
  * @param {() => object} readBashResolution - lazy Git Bash resolution reader
  *   (the chain shared with the executor and the capability); the minimal
  *   variant's PTY row reads it once per registration (issue #15).
+ * @param {() => boolean} readVariants - live `variantPresets` switch reader.
  * @returns {Promise<void>} resolves once the first reconcile finished.
  */
-async function runDeclarativeEra(ctx, presetIds, readSuppress, readBashResolution, readVariants) {
+async function runDeclarativeEra(ctx, presetIds, readBashResolution, readVariants) {
   cleanupLegacyTrees(presetIds)
   const skillsDir = await resolveSkillsDir()
   // Optional official rows (time-context / tool-schedule / plugin-market /
@@ -486,7 +462,6 @@ async function runDeclarativeEra(ctx, presetIds, readSuppress, readBashResolutio
   const hostExtras = await probeHostExtras(ctx)
   /** presetId -> unregister, i.e. exactly what is live right now. */
   const live = new Map()
-  let peerGitBash = false
   let serial = Promise.resolve()
   let closed = false
   ctx.effect(() => async () => {
@@ -503,9 +478,7 @@ async function runDeclarativeEra(ctx, presetIds, readSuppress, readBashResolutio
   // v0.35.0: the variant roster is opt-in (`variantPresets`, default OFF).
   // OFF means an EMPTY desired set — the cleanup above still runs, so a
   // legacy materialized tree never survives just because the switch is off.
-  const desired = () => (readVariants && readVariants() === true
-    ? effectivePresetIds(presetIds, { suppress: readSuppress(), peerGitBash })
-    : [])
+  const desired = () => (readVariants && readVariants() === true ? presetIds : [])
 
   const reconcile = () => {
     if (closed) return serial
@@ -522,7 +495,7 @@ async function runDeclarativeEra(ctx, presetIds, readSuppress, readBashResolutio
         live.delete(presetId)
         try {
           await off()
-          debugLog(TAG + " preset '" + presetId + "' retired (dsh-ptc-cordis-preset covers Creation mode on Git Bash)")
+          debugLog(TAG + " preset '" + presetId + "' retired")
         } catch (error) {
           live.set(presetId, off)
           problemLog(TAG + " preset '" + presetId + "' retirement failed: " + (error && error.message ? error.message : error))
@@ -566,45 +539,20 @@ async function runDeclarativeEra(ctx, presetIds, readSuppress, readBashResolutio
       ].filter(Boolean).join(' + ') + ']'
     : ''))
 
-  // The peer's capability: `ctx.inject` makes this independent of row order,
-  // and the child scope's disposer runs when the peer unmounts (or its row is
-  // disabled), which restores the variant.
-  try {
-    ctx.inject([PEER_CAPABILITY], (peerCtx) => {
-      try {
-        const coverage = peerCtx[PEER_CAPABILITY] ?? peerCtx.get(PEER_CAPABILITY)
-        const nextGitBash = peerFact(coverage, 'gitBashActive')
-        if (nextGitBash !== peerGitBash) {
-          peerGitBash = nextGitBash
-          void reconcile()
-        }
-      } catch (error) {
-        problemLog(TAG + ' peer coverage read failed: ' + (error && error.message ? error.message : error))
-      }
-      peerCtx.effect(() => () => {
-        if (!peerGitBash) return
-        peerGitBash = false
-        void reconcile()
-      }, 'dsh-gitbash-shell: peer coverage release')
-    })
-  } catch (error) {
-    problemLog(TAG + ' peer capability wiring failed: ' + (error && error.message ? error.message : error))
-  }
-
   // The switches themselves: a volatile Config edit on this row lands as a
   // loader/volatile-update event on this fiber (v0.35.0 adds variantPresets).
   try {
     ctx.on('loader/volatile-update', (paths) => {
       try {
         if (!Array.isArray(paths) || !paths.some((path) => Array.isArray(path)
-          && (path[0] === 'suppressPeerCordis' || path[0] === 'variantPresets'))) return
+          && path[0] === 'variantPresets')) return
         void reconcile()
       } catch (error) {
-        problemLog(TAG + ' dedupe switch handling failed: ' + (error && error.message ? error.message : error))
+        problemLog(TAG + ' variant switch handling failed: ' + (error && error.message ? error.message : error))
       }
     })
   } catch (error) {
-    problemLog(TAG + ' dedupe switch wiring failed: ' + (error && error.message ? error.message : error))
+    problemLog(TAG + ' variant switch wiring failed: ' + (error && error.message ? error.message : error))
   }
 
   // If settings appears after an OFF transition failed closed, retry it.
@@ -617,8 +565,7 @@ export async function apply(ctx, config = {}) {
   // The shim rides along every mount of this plugin and degrades silently if
   // the upstream shape differs from what we verified.
   //
-  // INSTALL TIMING (aligned with dsh-ptc-cordis-preset 0.6.3): the host
-  // runner row activates AFTER this plugin's row, so a one-shot
+  // INSTALL TIMING: the host runner row activates AFTER this plugin's row, so a one-shot
   // installRegisterShim(ctx.get('cordisInspect')) sampled a service that was
   // not provided yet and silently installed nothing — every later mount of a
   // second cordis-mode preset (e.g. 'cordis · Git Bash' beside the built-in
@@ -637,19 +584,12 @@ export async function apply(ctx, config = {}) {
     problemLog(`${TAG} inspect-registry shim wiring failed: ${error?.message ?? error}`)
   }
 
-  // Era-aware live settings: every consumer below re-reads the row Config
-  // refs on every use (volatile), so a flipped knob lands on the next
-  // dispatch with zero wiring. Declared BEFORE the cooperation capability so
-  // its getters share the same reader (v0.40.3 pwshToolEnabled) — the
-  // capability must answer with the exact value the masking layer sees.
+  // Live settings: every consumer below re-reads the row Config refs on every
+  // use (volatile), so a flipped knob lands on the next dispatch with zero
+  // wiring.
   const liveSettings = makeLiveReader(ctx, config)
   let readAgents
 
-  // ── cooperation capability ────────────────────────────────────────────────
-  // Publish whether the Git Bash shell stack is active on this host so peer
-  // plugins (e.g. dsh-ptc-cordis-preset) can adopt it in the presets they
-  // materialize: service present, 'active: true' on Windows, 'active: false'
-  // where the bundle is installed but the platform stack stayed native.
   /* The explicit tier of the resolution chain, in its documented priority:
      the (pre-v0.39, legacy-profile) `gitbash-executor` row's config > the `gitbash-shell` row's
      `bashPath` field > empty (= run the automatic chain). Both this layer and
@@ -666,44 +606,6 @@ export async function apply(ctx, config = {}) {
      listener). */
   const readConfiguredBashPath = () => effectiveConfiguredBashPath(executorConfiguredBashPath(ctx), rowBashPath(config))
   const readBashResolution = () => resolveGitBashCached({ configured: readConfiguredBashPath() })
-  const gitBashCapability = {
-    // v0.35.0 semantics, unchanged shape: `active` answers "does command
-    // execution run on Git Bash on this host" — TRUE regardless of the
-    // variantPresets switch, because the inline tool patch carries the
-    // official presets too. Peers (dsh-ptc-cordis-preset) key their roster
-    // wording and dedupe on exactly this fact.
-    active: process.platform === 'win32',
-    // Additive (v0.35.1): the inline tool patch gives EVERY OFFICIAL preset
-    // Git Bash, so a roster suffix like "· Git Bash" no longer distinguishes
-    // anything — peers reading this flag drop the suffix (dsh-ptc-cordis-preset
-    // v0.17.3+); older peers ignore it and keep the v0.34 wording.
-    get inlinePatched() { return process.platform === 'win32' },
-    // Additive (v0.40.3): whether the official pwsh row is VISIBLE for agents
-    // on this host — the exact `pwshTool() === true` verdict the masking layer
-    // reads (src/inline-tools.js hidePwsh), so peers composing the same row
-    // key off one signal instead of re-deriving the switch. Default OFF
-    // (bash-first); the switch is live, so a flip lands on the next read.
-    // Older peers ignore the field and keep the v0.20.0 ops-only behavior.
-    get pwshToolEnabled() { return liveSettings.pwshTool() === true },
-    // Kept for existing consumers (peer plugins read `bashPath`): the resolved
-    // interpreter. When resolution failed we report the explicit value (or the
-    // historical default) so the ENOENT a consumer may hit names a real path —
-    // never a substitute shell. Getters keep the capability live (issue #13):
-    // a consumer reading it after the rows settle sees the settled verdict.
-    get bashPath() {
-      const resolution = readBashResolution()
-      return resolution.ok ? resolution.path : (readConfiguredBashPath() || DEFAULT_GIT_BASH)
-    },
-    // Additive (v0.28.0): the full verdict, for the guided popup and peers.
-    get ok() { return readBashResolution().ok },
-    get source() { return readBashResolution().source },
-    get configured() { return readBashResolution().configured },
-    get tried() { return readBashResolution().tried },
-    downloadUrl: GIT_BASH_DOWNLOAD_URL,
-  }
-  const disposeGitBash = ctx.provide('gitBash', gitBashCapability)
-  ctx.effect(() => disposeGitBash, 'dsh-gitbash-shell: gitBash capability')
-
   // ── fail-loud bash report + the client-visible status route (v0.28.0) ──
   // issue #11: the old failure mode was "every command dies with
   // `spawn C:/Program Files/Git/bin/bash.exe ENOENT` and nothing explains it".
@@ -990,7 +892,7 @@ export async function apply(ctx, config = {}) {
         agents: (c) => { try { return c.get('agents') } catch { return undefined } },
         createScope: (agentCtx) => {
           let childCtx
-          const fiber = agentCtx.plugin((c) => { childCtx = c })
+          const fiber = mountPlugin(agentCtx, (c) => { childCtx = c })
           return {
             // cordis plugin() starts the fiber ASYNCHRONOUSLY — the apply
             // callback that captures childCtx has NOT run when plugin()
@@ -1046,10 +948,10 @@ export async function apply(ctx, config = {}) {
 
   // ── declarative preset registration ───────────────────────────────────────
   try {
-    await runDeclarativeEra(ctx, presetIds, () => liveSettings.suppressPeerCordis(), readBashResolution, () => liveSettings.variantPresets())
+    await runDeclarativeEra(ctx, presetIds, readBashResolution, () => liveSettings.variantPresets())
   } catch (error) {
     problemLog(TAG + ' declarative registration failed: ' + (error && error.message ? error.message : error))
   }
 }
 // Test surface: pure helpers, no Cordis context required.
-export const _internal = { PRESET_IDS, VARIANT_DEFAULT_SUCCESSORS, PEER_COVERED_PRESET_ID, PEER_CAPABILITY, peerFact, effectivePresetIds, adoptSidebarShell, MARKER_FILE, classify, hashTree, installRegisterShim, probeHostExtras }
+export const _internal = { PRESET_IDS, VARIANT_DEFAULT_SUCCESSORS, VARIANT_AVAILABILITY, adoptSidebarShell, MARKER_FILE, classify, hashTree, installRegisterShim, probeHostExtras, registerVariant }

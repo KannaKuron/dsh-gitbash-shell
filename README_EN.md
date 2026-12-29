@@ -16,8 +16,9 @@
 ### Host requirement & preset alignment
 
 Since v0.59.0 the host floor is **dsh >= 0.2.2-rc.1**, and one build serves
-three host generations: **0.2.2-rc.5** (same generation as 0.2.3-alpha.4),
-**0.3.0-rc.1 through 0.3.0-rc.5**, and the **0.4.0 generation (through 0.4.0-alpha.2)**. The gate reads `engines.dsh` (ignoring the peer whenever that
+four host generations: **0.2.2-rc.5** (same generation as 0.2.3-alpha.4),
+**0.3.0-rc.1 through 0.3.0-rc.5**, the **0.4.0 generation (through 0.4.0-alpha.2)** and the
+**0.4.1 generation (verified with 0.4.1-alpha.1)**. The gate reads `engines.dsh` (ignoring the peer whenever that
 field exists; `semver` evaluates with `includePrerelease: true`).
 `peerDependencies` mirrors the same range and stays `optional`.
 Generation differences are always detected at RUNTIME, never by version
@@ -59,12 +60,22 @@ subagent rows move to the root after compaction and before `tool-ask-user`.
 Cordis adds the Harness-customization sentence to its persona. The native and
 PTC registry rows remain, and no retired tool-presentation package is used.
 Tool copy describes progress updates and subagents rather than a workflow.
+The 0.4.1 generation changes, also detected by the `tool-cua` package probe, are:
+the official `cordis` preset is removed (this plugin keeps `cordis-gitbash` as a
+legacy id whose default successor is now `standard`; on 0.4.1 hosts it registers
+with `availability: 'hidden'`); `standard` is renamed to Legacy mode and carries
+`availability: 'legacy'`, `minimal` carries `availability: 'hidden'`; `standard`
+and `ptc` carry the official `tool-cua` row (`ptc` exposes `cua`, `standard`
+exposes `cua_run_code`), `ptc` gains `tool-cordis`, and the `ptc` plugin-market
+row follows `profileContext`. The new field is only passed on hosts that
+support `availability`, so older hosts are unaffected.
 `dsh.compatibility.dshReleases` records 0.2.2-rc.5 / 0.2.3-alpha.4 /
-0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1 / 0.4.0-alpha.2 (a repository ledger
+0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1 / 0.4.0-alpha.2 / 0.4.1-alpha.1 (a repository ledger
 not read by the host gate). The rc.2 through rc.5 variants use the rc.1 layout
 (the four official preset texts are byte-identical from rc.1 through rc.5,
-sha256 checked), and 0.4.0-alpha.2 has the same four preset sha256 values and
-row layout as 0.4.0-alpha.1. Per-release isolated-host and real-machine
+sha256 checked), 0.4.0-alpha.2 has the same four preset sha256 values and
+row layout as 0.4.0-alpha.1, and 0.4.1-alpha.1's three official presets
+(cordis removed) are audited by `tests/align-official.mjs`. Per-release isolated-host and real-machine
 verification records live in CHANGELOG.
 
 **Guidance and preset selection.** Optional recommendations require a tool visible
@@ -141,7 +152,9 @@ The variants are OFF by default. **The deployment default preset migrates
 automatically**: if you had set a variant (`*-gitbash`) as the default, the
 first boot after upgrading switches it to the official successor through the
 official settings seam (`standard-gitbash→standard`, `minimal-gitbash→minimal`,
-`code-gitbash→ptc`, `cordis-gitbash→cordis`) — idempotent, roster-checked
+`code-gitbash→ptc`, `cordis-gitbash→standard`; the official `cordis` preset was
+removed in 0.4.1, so the variant remains resolvable by id but is hidden from new
+session pickers) — idempotent, roster-checked
 before writing, and verified by read-back; with `variantPresets` ON nothing
 migrates. **Pinned SESSIONS cannot be migrated** (the official
 `agent-preset/locked` rule blocks a mid-session switch) — open a new session;
@@ -193,22 +206,16 @@ commands or guess output encodings.
 
 ## Config
 
-The `gitbash-shell` row (also the configForms key) takes the `presets` list and
-the cooperation switch:
+The `gitbash-shell` row (also the configForms key) takes the `presets` list:
 
 ```yaml
 - id: gitbash-shell
   config:
     presets: [standard-gitbash, minimal-gitbash]   # all four by default
-    suppressPeerCordis: false                       # dedupe against dsh-ptc-cordis-preset, off by default
 ```
 
-`suppressPeerCordis` (boolean, **off by default**) drops `创造模式 · Git Bash` (`cordis-gitbash`)
-from the roster only while two facts hold **at the same time**: the switch is `true` **and**
-dsh-ptc-cordis-preset reports that its `PTC 创造模式` is the Git Bash variant. Off by default means
-the four-variant default roster is unchanged; see
-[Cooperation with dsh-ptc-cordis-preset](#cooperation-with-dsh-ptc-cordis-preset) for the decision
-rule, the timing, and how both sides share one state.
+Since v0.63.0 there is no `suppressPeerCordis` field: cooperation with the retired
+dsh-ptc-cordis-preset plugin was removed entirely.
 
 Own-bash-tool config: `bashPath` lives on the settings card (= the `bashPath`
 field of the `gitbash-shell` row config); a pre-v0.39 legacy profile's
@@ -251,60 +258,7 @@ This version no longer adopts dsh-ops rows, translates `ops_*` arguments, or shi
 
 All automatic path/dialect translation is also removed (prompt path rewrite, path-argument and result rewriting, `run_code` path-literal rewriting, the `DSH_PATH_DIALECT` environment fact, and switches such as `posixPaths`/`subagentDialect`/`programPathMode`/`codePaths`/`virtualMounts`/`localTools`), along with `gitbash_native`, `gitbash_to_native_path`, `pathTool` and `fastctxTools`. Ordinary model calls need only the Git Bash `bash` tool; file tools and `run_code` programs use Windows native or cwd-relative paths; official `pwsh` stays opt-in. See [execution and access boundaries](<docs/experimental-native-execution.md>) and [validation scope](<docs/experimental-native-verification.md>).
 
-## Cooperation with dsh-ptc-cordis-preset
-
-This plugin publishes a `gitBash` host capability (`{ active, bashPath }`, plus
-`pwshToolEnabled` and the Windows `inlinePatched` shape; active only on Windows).
-[dsh-ptc-cordis-preset](https://github.com/KannaKuron/dsh-ptc-cordis-preset)
-v0.5.0+ detects it: with the current inline-patch shape (`inlinePatched: true`)
-it keeps the official win32 shape (`tool-pwsh` on, `tool-bash` off) and this
-plugin's inline patch supplies the private Git Bash tool; older peers register
-the Git Bash shape. Without this plugin the PTC preset stays as its own plugin
-manages it.
-
-### Dedupe switch: `suppressPeerCordis` (off by default, v0.25.0)
-
-Once the cooperation is active, `创造模式 · Git Bash` (this plugin's `cordis-gitbash`) and the
-peer's Git Bash-materialized `PTC 创造模式` describe the same mode, and with both plugins installed
-they are listed side by side by default. Turning on `suppressPeerCordis` in this plugin's row
-Config is what retires this plugin's variant (request and tradeoffs:
-[issue #7](https://github.com/KannaKuron/dsh-gitbash-shell/issues/7)).
-
-**Two facts must BOTH hold — neither alone is enough:**
-
-- the switch is `true`;
-- and the peer reports `gitBashActive: true` through the `ptcCordisPreset` host capability (that
-  is, its `PTC 创造模式` really is the Git Bash variant).
-
-A peer that is **absent / not mounted yet / not active / older than 0.14.0** ⇒ nothing is dropped:
-we would rather show one extra roster entry than cost the user a mode because the peer could not be
-seen. The switch is off by default, so nothing changes unless you ask for it.
-
-**When it takes effect:**
-
-The switch is **live**: it rides the row Config's volatile channel and the peer
-capability is watched through `ctx.inject(['ptcCordisPreset'])` (**independent
-of plugin row activation order**); either change reconciles on the spot —
-retiring logs `preset 'cordis-gitbash' retired (dsh-ptc-cordis-preset covers
-Creation mode on Git Bash)`, restoring logs `preset 'cordis-gitbash'
-registered declaratively`. Sessions already mounted keep their own composition
-snapshot and are never rewritten; the roster change shows up for new sessions.
-
-**Both settings cards show one and the same state**: the single authoritative value lives in this
-plugin's own row Config; the peer's card binds that same row through
-`ctx.configForms.get('gitbash-shell')` and writes the same field (DSH officially supports editing a
-namespace another plugin owns), so a change on either side shows up on the other immediately —
-there is no second copy and no sync logic.
-
-The settings card's own **Plugin cooperation** fold detects the peer through the keyed
-`plugins.bundle.config` slot (`dsh-ptc-cordis-preset`) instead of the `configForms` namespace:
-since dsh-ptc-cordis-preset v0.29.0 an empty Config no longer opens that namespace, and the old
-probe would report an installed peer as missing.
-
-**Versions**: the switch itself ships in **this plugin ≥ 0.25.0**; the peer's cooperation
-capability ships in **dsh-ptc-cordis-preset ≥ 0.14.0**.
-
-### Global PTC SDK: `globalPtcSdk` (off by default)
+## Global PTC SDK: `globalPtcSdk` (off by default)
 
 The settings card's **Global PTC SDK** row controls the profile's root executor. OFF adopts no overrides.
 ON writes `tool-registry-native: { disabled: true }` and `tool-registry-ptc: { disabled: false }`, so agents

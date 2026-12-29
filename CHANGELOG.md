@@ -3,6 +3,17 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.63.0 — 2026-12-30
+
+**类型**: feat / fix / docs（适配 DSH 0.4.1-alpha.1；彻底移除与已停更的 dsh-ptc-cordis-preset 的联动）
+
+- **0.4.1 组合适配**　新增 `@deepseek-ai/dsh-tool-cua` 包探测（`hostExtras.toolCua`）：在 0.4.1+ 宿主上，`standard`/`ptc` 变体补入官方 `tool-cua` 行（`ptc` 用 `exposedTool: 'cua'`，`standard` 用 `cua_run_code`），`ptc` 补入 `tool-cordis` 行且插件市场行改为跟随 `profileContext`；官方 0.4.1 已删除内置 `cordis` preset，`cordis-gitbash` 仍保留为 legacy id、默认后继改为 `standard`。`standard-gitbash` 更名「传统模式 · Git Bash」，变体 `order` 对齐官方。
+- **可用性元数据与默认迁移**　宿主支持 `availability` 时（以 `toolCua` 探测识别）为 `standard-gitbash` 设置 `legacy`、`minimal-gitbash`/`cordis-gitbash` 设置 `hidden`；旧宿主不传该未知字段。`migrateVariantDefault` 在 0.4.1 上兼容「legacy 默认模式未对选择器开放时 `defaultId` 回退到 `ptc`」的读回语义，通过 `settings.describe()` 核对持久化值，避免误报迁移失败。
+- **0.4.1 运行时兼容**　新增 `src/cordis-mount.js`：优先使用新宿主 `ctx.use()`（`ctx.plugin()` 已弃用），旧 cordis 子上下文中裸读 `ctx.use` 会抛 inject 错误，因此探测时用 try/catch 回退到 `ctx.plugin()`；私有执行器与预设挂载共用该 helper。`src/bash-tool.js` 以前台隐藏判定同时接受新宿主 `ctx.fiber.isLive === true` 与旧宿主 `state === 2`。
+- **彻底删除 dsh-ptc-cordis-preset 联动（不保留兼容）**　移除 `gitBash` 协作能力发布（`ctx.provide('gitBash', …)`）、`ptcCordisPreset` 能力读取、`PEER_COVERED_PRESET_ID`/`PEER_CAPABILITY`/`peerFact`/`effectivePresetIds`、`suppressPeerCordis` 行配置与 volatile 监听分支；`runDeclarativeEra` 不再接收去重读取器。设置卡移除「插件联动」fold、对应 peer slot 探测与 21 门语言的 `sec.peer`/`sec.dedupe`/`dedupe.label`/`dedupe.hint` 文案。README/README_EN/AGENTS/docs 与冒烟断言同步清理，并新增回归断言确保不再提供 `gitBash` 能力。
+- **测试**　`tests/align-official.mjs` 增加 `dsh-v0.4.1-alpha.1` 世代 pin（standard/ptc/minimal 三份 sha256，内置 cordis 已删除）并以 `tool-cua` 包识别新代；新增 0.4.1 行方言、市场门控与 `availability` 传播用例；删除已废弃的 peer 去重测试并同步 client hook 索引断言。`npm test` 全绿；`DSH_PRESET_DIR=/e/project/deepseek-harness/packages/bundle/web-app/presets node tests/align-official.mjs` 三代对齐通过。
+- 相关：[Release v0.63.0](https://github.com/KannaKuron/dsh-gitbash-shell/releases/tag/v0.63.0)
+
 ## v0.62.0 — 2026-12-28
 
 **类型**: breaking / refactor（精简工具面：移除自动路径方言、额外 native 工具与 dsh-ops 专属兼容）

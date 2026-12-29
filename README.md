@@ -49,21 +49,30 @@ POSIX 宿主上完整保留;
 > ⚠️ **从 0.34.x 升级**:变体默认关闭。**全局默认模式会自动迁移**——若你之前把默认设成
 > 某个变体(`*-gitbash`),升级后首次启动会经官方设置通道切到对应官方模式
 > (`standard-gitbash→standard`、`minimal-gitbash→minimal`、`code-gitbash→ptc`、
-> `cordis-gitbash→cordis`);打开 `variantPresets` 则不迁移、一切照旧。钉在变体上的
+> `cordis-gitbash→standard`;0.4.1 起官方内置 `cordis` 已移除,该变体仍可按 id 解析,
+> 但不再出现在新会话选择器里);打开 `variantPresets` 则不迁移、一切照旧。钉在变体上的
 > **旧会话**无法被迁移(官方 `agent-preset/locked` 锁定),请新建会话。
 
-原有 `标准模式`/`极简模式`/`PTC 模式`/`创造模式`(shipped)与
-dsh-ptc-cordis-preset 的 `PTC 创造模式` 用户 preset 均不受影响、自动受益。
+原有官方模式(`传统模式`、`极简模式`、`智能体模式`/PTC)均不受影响、自动受益;
+DSH 0.4.1 起「创造模式」(内置 `cordis`)已由官方移除。v0.63.0 起本插件也不再有
+`suppressPeerCordis` 去重开关与 `ptcCordisPreset`/`gitBash` 协作能力——上游
+dsh-ptc-cordis-preset 已被官方智能体模式替代并停更,相关联动代码已整体删除。
 
 ### 宿主要求与 preset 对齐
 
-自 v0.59.0 起宿主下限为 **dsh >= 0.2.2-rc.1**,同一份代码同时兼容三代宿主:
-**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)、**0.3.0-rc.1 至 0.3.0-rc.5** 与 **0.4.0 代(至 0.4.0-alpha.2)**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
+自 v0.59.0 起宿主下限为 **dsh >= 0.2.2-rc.1**,同一份代码同时兼容四代宿主:
+**0.2.2-rc.5**(与 0.2.3-alpha.4 同代)、**0.3.0-rc.1 至 0.3.0-rc.5**、**0.4.0 代(至 0.4.0-alpha.2)** 与 **0.4.1 代(以 0.4.1-alpha.1 验证)**。门禁读 `engines.dsh`(只要见到该字段就忽略 peer,`semver` 以 `includePrerelease: true` 求值),`peerDependencies` 同步声明并标 `optional`。
 各代差异一律**运行时探测**,绝不按版本号分支:工具面观测(`getAll` vs
 `definitions`/`schemas`,`src/tool-face.js`)、远端执行宿主(`exec.host`+`ctx.execHosts` vs
 `exec.environment`+`ctx.environments`,`src/exec-host-bash.js`)、PTC 根行
 (`tool-registry-ptc` vs `tool-executor-ptc`)、文档工具(`tool-document` vs `tool-office`)、
 是否提供 `progress-updates`、是否仍带 `workflow-ptc`/`tool-workflow`、standard 是否带 `tool-cordis`、PTC 是否硬关 manager —— 全部由包身份/服务形状判定。
+0.4.1 代另有以下官方变化,同样由 `tool-cua` 包探测判定:官方 `cordis` preset 删除(本插件
+`cordis-gitbash` 变体保留为 legacy id、默认后继改为 `standard`,在 0.4.1 宿主上以
+`availability: 'hidden'` 注册);`standard` 更名「传统模式」并标 `availability: 'legacy'`,
+`minimal` 标 `availability: 'hidden'`;`standard`/`ptc` 收录官方 `tool-cua` 行(`ptc` 暴露
+`cua`,`standard` 暴露 `cua_run_code`),`ptc` 增加 `tool-cordis`,且 `ptc` 的插件市场行改为
+跟随 `profileContext`。这些新字段只在支持 `availability` 的 0.4.1+ 宿主上传递,旧宿主未知字段零影响。
 四个变体的行集是 `src/compositions.js` 里已提交的 JS 数据,镜像官方
 standard/minimal/ptc/cordis 行切分并叠加 Git Bash 增量;`tests/align-official.mjs` 对
 **各代官方 preset 文本**逐行对齐(rc.1、rc.5、0.4.0 代 checkout,或 `DSH_PRESET_DIR` 指向已安装的
@@ -91,7 +100,7 @@ chat 预设、preset `order` 位移,既有行文本未变),因此新代行切分
 旧代(0.2.2-rc.5)PTC 根行是 `tool-executor-ptc`、文档工具是 `tool-office`、standard
 不带 `tool-cordis`、PTC 硬关 manager —— 探测到旧包时自动切换,组合测试锁各代。
 **0.4.0 代行方言**:官方在 `persona` 后加入 `progress-updates`,删除 `delegation` 组与 `workflow-ptc`/`tool-workflow`,把 `tool-subagent-control`、`tool-subagent`、`tool-subagent-fork` 提到根级(`compaction` 之后、`tool-ask-user` 之前;取消 `interrupt`)。PTC 根行沿用 `tool-registry-ptc`/`tool-registry-native`,不引用已移除的 `@deepseek-ai/dsh-agent-tool-presentation`。`cordis` 变体的 persona 追加定制 DeepSeek Harness 的说明,三套全工具变体的工具文案同步为进度更新和子代理。
-`dsh.compatibility.dshReleases` 台账登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1 / 0.4.0-alpha.2(该台账为仓库自记,宿主门禁不读取)。rc.2 至 rc.5 的四个变体沿用 rc.1 行结构(rc.3 至 rc.5 的四份官方 preset 文本 sha256 与 rc.1 相同),0.4.0-alpha.2 的四份官方 preset 文本 sha256 与 0.4.0-alpha.1 相同、行结构一致。各版本隔离宿主与真机验证记录见 CHANGELOG。
+`dsh.compatibility.dshReleases` 台账登记 0.2.2-rc.5 / 0.2.3-alpha.4 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.4.0-alpha.1 / 0.4.0-alpha.2 / 0.4.1-alpha.1(该台账为仓库自记,宿主门禁不读取)。rc.2 至 rc.5 的四个变体沿用 rc.1 行结构(rc.3 至 rc.5 的四份官方 preset 文本 sha256 与 rc.1 相同),0.4.0-alpha.2 的四份官方 preset 文本 sha256 与 0.4.0-alpha.1 相同、行结构一致,0.4.1-alpha.1 的三份官方 preset(内置 cordis 已删除)纳入 `tests/align-official.mjs` 对齐。各版本隔离宿主与真机验证记录见 CHANGELOG。
 
 **提示与预设切换**：只有当前步骤确认可用的工具才会出现在补充建议中。已有其他 Bash 时不抢占其定义；诊断不假定 SDK 或改写第三方程序。空白会话切到 Chat 会撤下本插件的 Bash 工具，其他会话不受影响。
 
@@ -174,14 +183,9 @@ volatile-update 触发重注册):
 - id: gitbash-shell
   config:
     presets: [standard-gitbash, minimal-gitbash]   # 默认注册全部 4 个
-    suppressPeerCordis: false                       # 与 dsh-ptc-cordis-preset 去重,默认关
 ```
 
-去重开关 `suppressPeerCordis`(布尔,**默认 `false`**)只在两个事实**同时**成立时才把
-`创造模式 · Git Bash`(`cordis-gitbash`)从名录里摘掉:开关为 `true` **且**
-dsh-ptc-cordis-preset 报告它的 `PTC 创造模式` 已经是 Git Bash 版。默认关 ⇒ 名录与
-0.24.x 的四个变体逐字不变;判定细节、生效时机与两侧同步方式见下方
-[「与 dsh-ptc-cordis-preset 联动」](#与-dsh-ptc-cordis-preset-联动)。
+v0.63.0 起不再有 `suppressPeerCordis` 字段:与已停更的 dsh-ptc-cordis-preset 的联动已整体移除。
 
 配合 `agent-presets` 的 `default`,新会话直接落在 Git Bash 模式,免去每次在
 模式选择器里翻找(原版 shipped 模式无法替换或隐藏——部署级、只读):
@@ -298,51 +302,7 @@ dsh plugin --profile web remove dsh-gitbash-shell
 preset 会被插件自动清理;宿主官方 PowerShell 执行器原样保留(本插件从未替换它),
 官方 `pwsh` 工具不再被隐藏。
 
-## 与 dsh-ptc-cordis-preset 联动
-
-本插件在 host 上发布 `gitBash` 能力服务(`{ active, bashPath }`,并带 `pwshToolEnabled` 与 Windows 上的 `inlinePatched` 形态;仅 Windows 为 active)。
-[dsh-ptc-cordis-preset](https://github.com/KannaKuron/dsh-ptc-cordis-preset) v0.5.0+ 在注册
-`PTC 创造模式` 时会检测该信号:当前行内补位形态(`inlinePatched: true`)下对方保持官方 win32 形态
-(`tool-pwsh` 启用、`tool-bash` 关闭),由本插件的行内补位提供私有 Git Bash 工具;
-旧版对方按 Git Bash 形态注册。只装本插件时 PTC 创造模式保持原样(由它自己的插件管理)。
-
-### 去重开关:`suppressPeerCordis`(默认关,v0.25.0)
-
-联动生效后,`创造模式 · Git Bash`(本插件的 `cordis-gitbash`)与对方已经 Git Bash 化的
-`PTC 创造模式` 面向的是同一件事,而两插件同装时它们默认**并列出现**。把本插件行 Config 上的
-`suppressPeerCordis` 打开,本插件才会把自己的那个变体摘掉(需求与取舍见
-[issue #7](https://github.com/KannaKuron/dsh-gitbash-shell/issues/7))。
-
-**判定 = 两个事实同时成立,缺一不可**:
-
-- 开关为 `true`;
-- 且对方通过 host 能力服务 `ptcCordisPreset` 报告 `gitBashActive: true`(即它的
-  `PTC 创造模式` 确实按 Git Bash 版生效)。
-
-对方**没装 / 尚未挂载 / 没生效 / 版本低于 0.14.0** ⇒ 一律**不摘**:宁可名录里多一个条目,
-也绝不因为"探测不到对方"就少给用户一个模式。默认关,所以不主动打开就没有任何行为变化。
-
-**生效时机**:
-
-- **开关是实时的**:走行 Config 的 volatile 通道,对方的能力则经
-  `ctx.inject(['ptcCordisPreset'])` 观察(**与插件行激活顺序无关**),两边任一变化都当场
-  reconcile——摘掉打日志 `preset 'cordis-gitbash' retired (dsh-ptc-cordis-preset covers Creation
-  mode on Git Bash)`,恢复打 `preset 'cordis-gitbash' registered declaratively`。已经挂载的会话
-  钉在自己的组合快照上,不受影响;名录变化从新会话开始可见。
-
-**两侧设置卡上是同一份状态**:权威值只有本插件这一行 Config 一份;对方的设置卡通过
-`ctx.configForms.get('gitbash-shell')` **绑定同一行**、写同一个字段(DSH 官方支持编辑另一个
-插件所拥有的命名空间),所以任一侧改动另一侧立即同步——不存在两份拷贝,也没有同步逻辑。
-
-本插件设置卡上的「插件联动」fold 用 `plugins.bundle.config` 的 slot key 判断对方是否安装
-(`dsh-ptc-cordis-preset`),不再看 `configForms` 命名空间:dsh-ptc-cordis-preset v0.29.0
-起 Config 为空,空 Schema 不再打开该命名空间,旧探测会把已安装的对方误判成「未安装」。
-
-
-**依赖版本**:去重开关本体在**本插件 ≥ 0.25.0**;对方的协作能力在
-**dsh-ptc-cordis-preset ≥ 0.14.0**。
-
-### 全局 PTC SDK:`globalPtcSdk`(默认关)
+## 全局 PTC SDK:`globalPtcSdk`(默认关)
 
 设置卡的「Global PTC SDK」控制 profile 的 root executor。默认关闭时不新增任何覆盖;开启后写入
 `tool-registry-native: { disabled: true }` 与 `tool-registry-ptc: { disabled: false }`,让未显式挂载

@@ -67,16 +67,6 @@ export const Config = Schema === null ? undefined : Schema.object({
    */
   autoTerminalShell: Schema.boolean().default(true).volatile(),
   /**
-   * Dedupe switch against dsh-ptc-cordis-preset (their issue #7, v0.25.0):
-   * ON while that plugin is installed AND materializing its `PTC 创造模式`
-   * against Git Bash drops OUR `创造模式 · Git Bash` from the roster, because
-   * the two describe the same mode. Default OFF — the historical four-variant
-   * roster is unchanged until asked for. The same state is rendered on their
-   * settings card too (their card binds this row through configForms), so
-   * changing it on either side changes it here.
-   */
-  suppressPeerCordis: Schema.boolean().default(false).volatile(),
-  /**
    * Serve the four `* · Git Bash` VARIANT presets (v0.34.x behaviour) instead
    * of relying on the inline tool patch (v0.35.0). Default OFF for every user
    * — new and existing — per the owner's explicit call: the official presets
@@ -156,8 +146,6 @@ export function makeLiveReader(ctx, config) {
     variantPresets: () => (hasConfig ? valueOf(config.variantPresets) === true : false),
     pwshTool: () => (hasConfig ? valueOf(config.pwshTool) === true : false),
     experimentalNative: () => (hasConfig ? valueOf(config.experimentalNative) !== false : true),
-    // Default OFF: only an explicit true asks for deduplication.
-    suppressPeerCordis: () => (hasConfig ? valueOf(config.suppressPeerCordis) === true : false),
     globalPtcSdk: () => (hasConfig ? valueOf(config.globalPtcSdk) === true : false),
   }
 }

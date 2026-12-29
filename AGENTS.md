@@ -6,7 +6,7 @@
 
 - 本插件提供 Git for Windows Bash 命令工具，不替换 DSH 官方 PowerShell executor；官方 `pwsh` 默认隐藏并可选开启。Windows 受限或策略不明时按 fail-closed 拒绝，用户显式关闭 `experimentalNative` 后是 UNCONFINED Bash。
 - 不注册 `DSH_PATH_DIALECT`，不转换工具路径参数、结果或 `run_code` 源码，不注入 `/c/` 或额外路由提示；文件工具和 `run_code` 自行使用其宿主路径语义。
-- 不提供 `gitbash_native`、路径转换工具或 FastCtx 文件工具；不接管 dsh-ops preset 行，不提供 dsh-ops 专属兼容。与 PTC 仅通过 `gitBash` / `ptcCordisPreset` 协作能力联动，终端适配仍保留。
+- 不提供 `gitbash_native`、路径转换工具或 FastCtx 文件工具；不接管 dsh-ops preset 行，不提供 dsh-ops 专属兼容。v0.63.0 起与已停更的 dsh-ptc-cordis-preset 的联动（`gitBash`/`ptcCordisPreset` 能力、去重开关与设置卡分栏）已整体删除，终端适配仍保留。
 - 下方原有 path-dialect、FastCtx、gitbash_native、dsh-ops 与工具路由章节是历史设计记录，不作为当前实现要求，不得按其恢复已退役能力。改动以源码、测试与当前 README 为准。
 
 ## 环境与工具
@@ -26,20 +26,24 @@
 
 ## 宿主基线与多代兼容纪律(2026-12-13 起)
 
-- 运行时服务 `engines.dsh` 声明的下限(当前 `0.2.2-rc.1`),同一份代码兼容**三代宿主**:
-  0.2.2-rc.5(与 0.2.3-alpha.4 同代)、0.3.0-rc.1 至 0.3.0-rc.5,与 0.4.0 代(兼容至 0.4.0-alpha.2)。各代差异**一律运行时探测**
+- 运行时服务 `engines.dsh` 声明的下限(当前 `0.2.2-rc.1`),同一份代码兼容**四代宿主**:
+  0.2.2-rc.5(与 0.2.3-alpha.4 同代)、0.3.0-rc.1 至 0.3.0-rc.5、0.4.0 代(至 0.4.0-alpha.2)
+  与 0.4.1 代(以 0.4.1-alpha.1 验证)。各代差异**一律运行时探测**
   (服务/包/方法形状,`typeof` 与 `ctx.get`),绝不按版本号分支;探测点在 `src/tool-face.js`(工具面 getAll vs
   definitions/schemas、根接口、exec.host 与 exec.environment 绑定)。远端适配从各自的
   ctx.execHosts / ctx.environments 取服务，执行与结果映射共用 `src/remote-bash.js`。
   组合行由 `src/index.js` 的 `probeHostExtras` 探测(PTC 根行 tool-registry-ptc vs tool-executor-ptc、
   tool-document vs tool-office、progress-updates 以及 workflow-ptc/tool-workflow 是否存在)。
-  0.4.0 代的根级 subagent 行、persona 文案和工具描述由 `hostExtras.progressUpdates`/`workflow` 选择;
+ 0.4.0 代的根级 subagent 行、persona 文案和工具描述由 `hostExtras.progressUpdates`/`workflow` 选择;
+  0.4.1 代由 `hostExtras.toolCua`(`@deepseek-ai/dsh-tool-cua` 包探测)识别:标准模式更名传统模式、
+  内置 cordis preset 删除、`tool-cua` 行与 ptc 的 `tool-cordis`/市场行门控随之变化,`availability`
+  元数据只在 0.4.1+ 宿主上传给 registry;`cordis-gitbash` 默认后继改为 `standard`。
   Jobs 前台隐藏状态由 `JobRegistry.detach` 探测启用,description author 字段与
   `ESCALATION_SCHEMA_FIELDS.command`/`SandboxPolicyRequest.parent` 按宿主导出或调用方能力传递。
   下限变更时同步 `package.json` / `dsh.plugin.json` / README / AGENTS / CHANGELOG 与测试;
   删除任何旧路径前必须先证明各仍支持的宿主代都不再需要它(仅"新宿主能用"不够)。
 - 每次 dsh 大版本或破坏性 rc 适配,重做全仓审计:删除各代宿主都不再需要的设置面、物化资产与测试夹具;旧注释改写成当前契约,不把历史当现状。多代探测本身是当前契约,不得当成"历史探测"清掉。
-- 必须保留并写明理由:用户数据迁移(旧物化树、旧 profile 行字段)、当前跨插件契约(dsh-ptc-cordis-preset / better-sidebar / terminal bundle)、平台分支、可选官方能力的按包探测与降级。dsh-ops / FastCtx 不属于当前兼容面。
+- 必须保留并写明理由:用户数据迁移(旧物化树、旧 profile 行字段)、当前跨插件契约(better-sidebar / terminal bundle)、平台分支、可选官方能力的按包探测与降级。dsh-ops / FastCtx 与已停更的 dsh-ptc-cordis-preset 不属于当前兼容面。
 - 清理不得改变用户数据:只删 marker 判定为 unmodified 的旧物化树;用户手改或外来目录绝不碰。
 
 ## 变更记录纪律(2026-09-13 起)
@@ -65,12 +69,12 @@
    (`pwshTool` 开关显示);`pwsh7` 旁路已随 route B 退役;`gb_*` FastCtx 文件工具
    (`src/fastctx-bridge.js`,与 dsh-ops 自动让位);
 3) 声明式 preset 变体(`src/index.js` + `src/compositions.js`,`variantPresets` 开关**默认关**,
-   开启时以 `ctx.agentPresets.register` 注册 standard/minimal/ptc/cordis 四个 `* · Git Bash`
-   变体;启动时单向清理旧物化残留目录,清理不受开关影响);
-4) 发布 `gitBash` 宿主能力服务供 dsh-ptc-cordis-preset 联动。
+  开启时以 `ctx.agentPresets.register` 注册 standard/minimal/ptc/cordis 四个 `* · Git Bash`
+  变体;启动时单向清理旧物化残留目录,清理不受开关影响);
+4) 不再发布 `gitBash` 协作能力,也不再读取 `ptcCordisPreset`:v0.63.0 起联动代码整体删除。
 
 ## 核心不变量(改代码前必读)
-0. **声明式唯一路径(v0.32.0 起)**:宿主下限 `>=0.2.2-rc.1`(兼容 0.2.2-rc.5、0.3.0-rc.* 与 0.4.0 代(至 0.4.0-alpha.2),差异运行时探测)(兼容门禁 `plugin-compatibility.ts` 优先读 `engines.dsh`,只要存在该字段就忽略 peer,`semver.satisfies` 以 `includePrerelease: true` 求值;peer 同步声明同一 range 并标 `peerDependenciesMeta.optional`,否则 autoInstallPeers 场景下对只有 prerelease 的 `@deepseek-ai/dsh` 解析失败),**era/物化/present/rows/detectPeerCoverage 已全部删除**——`apply()` 直走声明式注册 `runDeclarativeEra`(v0.35.0 起受 `variantPresets` 开关门控,默认关=desired 为空集,见 §4l),各代共走这一条声明式路径,差异只体现在 hostExtras 探测出的行方言。要点:四个变体由 `pluginsFor({ kind, skillsDir, hostExtras })` / `minimalPluginsFor({ bashPath })` 生成行集(`src/compositions.js`,镜像官方 0.3.0-rc.1、0.2.2-rc.5 与 0.4.0 代(至 0.4.0-alpha.2)适用的 standard/minimal/ptc/cordis 行切分 + Git Bash 增量;可选行由 `hostExtras` 按包探测(见第 8 条);minimal 变体由 `minimalPluginsFor({ bashPath, hostExtras })` 生成;minimal 的 PTY 行 `bashPath` 由 index.js 经 `minimalPtyBashPath(readBashResolution)` 每次注册时懒解析喂入——解析失败兜底可见默认路径,见 §4h 的两条硬边界与 issue #15);cordis 变体的 skills 直接指向 `@deepseek-ai/dsh-agent-preset` 包旁目录(现场解析,不拷贝);**preset id 永不随官方改名**(`code-gitbash` 保持历史 id——会话钉在 id 上,改名即 preset not found);预设清单沿用行配置 `presets`(Config 的普通字段,改动触发重挂载);reconcile 必须**先退役再注册**(宿主 registry 拒绝重复 id,与 dsh-ptc-cordis-preset v0.16.0 的翻转教训同款)。**设置面**:host 半**顶层 await 经 `src/schemastery.js` 解析 schemastery** 并导出 `Config`(开关直接 `.volatile()`;拿不到 schemastery 时 `Config = undefined`,插件照常挂载;取哪一份由**语义能力**决定,见 §4k),apply 内 `makeLiveReader(ctx, config)` 供所有翻译层消费点(shellEnv 解析器、prompt 组装、tools/execute、post-execute、posix 指示闭包、adoptSidebar)逐次读取;client 半经 `configForms` 挂详情页设置卡;**挂载行 id `gitbash-shell`**(同时是 configForms key)。**绝不用顶层静态 peer import(v0.24.3 加固)**:`@deepseek-ai/schemastery` 是 peer,普通 Node 从本包位置解析不到它;顶层静态 import 一旦失败,dsh Loader 把插件行的导入失败当**非致命跳过**(`vendor/loader/src/config/entry.ts` `_init()`:logger.error + return,永不建 fiber)⇒ 本插件连 preset 变体、执行器接线与 client 半全部消失,而宿主日志全绿(与 dsh-better-workspace issue #9 同一失败类;已用"除静态 peer import 外完全相同"的夹具插件实证)。冒烟有"不得出现静态导入行"断言。**legacy settings 面已整体删除(v0.32.1)**:宿主侧的 namespace 注册块、makeLiveReader/dialectSettings 的 era 探测、四个 settings.get(ns) 读取器与 client 半的 settingsScope 注入 + settings.plugin.item 旧座位全部移除(宿主 settings 服务只余 describe/update;冒烟守卫「源码不得再出现 settings.register/SETTINGS_NAMESPACE」);设置面只剩行 Config + configForms 详情页卡这一条路。
+0. **声明式唯一路径(v0.32.0 起)**:宿主下限 `>=0.2.2-rc.1`(兼容 0.2.2-rc.5、0.3.0-rc.*、0.4.0 代(至 0.4.0-alpha.2)与 0.4.1 代(以 0.4.1-alpha.1 验证),差异运行时探测)(兼容门禁 `plugin-compatibility.ts` 优先读 `engines.dsh`,只要存在该字段就忽略 peer,`semver.satisfies` 以 `includePrerelease: true` 求值;peer 同步声明同一 range 并标 `peerDependenciesMeta.optional`,否则 autoInstallPeers 场景下对只有 prerelease 的 `@deepseek-ai/dsh` 解析失败),**era/物化/present/rows/detectPeerCoverage 已全部删除**——`apply()` 直走声明式注册 `runDeclarativeEra`(v0.35.0 起受 `variantPresets` 开关门控,默认关=desired 为空集,见 §4l),各代共走这一条声明式路径,差异只体现在 hostExtras 探测出的行方言。要点:四个变体由 `pluginsFor({ kind, skillsDir, hostExtras })` / `minimalPluginsFor({ bashPath })` 生成行集(`src/compositions.js`,镜像官方 0.3.0-rc.1、0.2.2-rc.5、0.4.0 代(至 0.4.0-alpha.2)与 0.4.1 代适用的 standard/minimal/ptc/cordis 行切分 + Git Bash 增量;0.4.1 代增加 `tool-cua` 行与 `availability` 元数据、官方 cordis preset 已删除;可选行由 `hostExtras` 按包探测(见第 8 条);minimal 变体由 `minimalPluginsFor({ bashPath, hostExtras })` 生成;minimal 的 PTY 行 `bashPath` 由 index.js 经 `minimalPtyBashPath(readBashResolution)` 每次注册时懒解析喂入——解析失败兜底可见默认路径,见 §4h 的两条硬边界与 issue #15);cordis 变体的 skills 直接指向 `@deepseek-ai/dsh-agent-preset` 包旁目录(现场解析,不拷贝);**preset id 永不随官方改名**(`code-gitbash` 保持历史 id——会话钉在 id 上,改名即 preset not found);预设清单沿用行配置 `presets`(Config 的普通字段,改动触发重挂载);reconcile 必须**先退役再注册**(宿主 registry 拒绝重复 id)。`runDeclarativeEra(ctx, presetIds, readBashResolution, readVariants)` 不再接收去重开关或读取 peer 能力;`ctx.use`/`ctx.plugin` 兼容挂载见 `src/cordis-mount.js`(旧版 cordis 子上下文裸读 `ctx.use` 会抛错,必须 try/catch)。**设置面**:host 半**顶层 await 经 `src/schemastery.js` 解析 schemastery** 并导出 `Config`(开关直接 `.volatile()`;拿不到 schemastery 时 `Config = undefined`,插件照常挂载;取哪一份由**语义能力**决定,见 §4k),apply 内 `makeLiveReader(ctx, config)` 供所有翻译层消费点(shellEnv 解析器、prompt 组装、tools/execute、post-execute、posix 指示闭包、adoptSidebar)逐次读取;client 半经 `configForms` 挂详情页设置卡;**挂载行 id `gitbash-shell`**(同时是 configForms key)。**绝不用顶层静态 peer import(v0.24.3 加固)**:`@deepseek-ai/schemastery` 是 peer,普通 Node 从本包位置解析不到它;顶层静态 import 一旦失败,dsh Loader 把插件行的导入失败当**非致命跳过**(`vendor/loader/src/config/entry.ts` `_init()`:logger.error + return,永不建 fiber)⇒ 本插件连 preset 变体、执行器接线与 client 半全部消失,而宿主日志全绿(与 dsh-better-workspace issue #9 同一失败类;已用"除静态 peer import 外完全相同"的夹具插件实证)。冒烟有"不得出现静态导入行"断言。**legacy settings 面已整体删除(v0.32.1)**:宿主侧的 namespace 注册块、makeLiveReader/dialectSettings 的 era 探测、四个 settings.get(ns) 读取器与 client 半的 settingsScope 注入 + settings.plugin.item 旧座位全部移除(宿主 settings 服务只余 describe/update;冒烟守卫「源码不得再出现 settings.register/SETTINGS_NAMESPACE」);设置面只剩行 Config + configForms 详情页卡这一条路。
 
 1. **执行器替换 full-access argv；Windows 未验证受限能力必须 fail-closed**:
    沙箱/生命周期基础设施沿用 `@deepseek-ai/dsh-bash-sandbox`;full-access 必须显式 Git for Windows
@@ -104,8 +108,8 @@
    在声明式注册前跑,`.plugin-managed.json`(managedBy + 逐文件 sha256)是唯一判据——
    `unmodified` → 删 + 日志;`user-modified` / `foreign`(marker 不识别)→ 绝不碰。
    这是**单向清理**:声明式 era 本插件再也不写任何目录。
-4. **`gitBash` 能力服务**是联动契约:`{ active, bashPath }`,仅 Windows 为 active;
-   形状变更要同步 dsh-ptc-cordis-preset(v0.6.0+ 依赖)。
+4. **`gitBash` 协作能力已于 v0.63.0 删除**:不再 `ctx.provide('gitBash', ...)`;`tool-cua` 包
+   仍是 0.4.1 代判据,`availability` 元数据仅在 0.4.1+ 宿主传递。
  4a. **inspect-registry shim 的安装时机(v0.7.2,对齐 ptc 0.6.3)**:shim 曾在 apply() 里
     一次性 ctx.get('cordisInspect') 采样——宿主 runner 行激活晚于本插件行,服务尚未
     provide,shim 静默未安装,之后第二个 cordis 模式 preset(如内置 cordis + cordis-gitbash)
@@ -210,27 +214,7 @@
      「空格后那个词自带分隔符」时跨空格,免得把英文吞进路径。
      改这一层必须跑冒烟里的「one dialect on BOTH faces」「post-execute branch」「whole-value path」
      「success echo rides tools/execute」四例。
- 4e. **与 dsh-ptc-cordis-preset 的去重(v0.25.0,issue #7)**:联动生效后对方的 `PTC 创造模式` 已是
-     Git Bash 版,与本插件的 `创造模式 · Git Bash`(`cordis-gitbash`,`PEER_COVERED_PRESET_ID`)指向
-     同一件事;开关 `suppressPeerCordis`(本插件行 Config 的 volatile 布尔,默认 **false**)
-     只决定要不要摘掉本插件那一条。
-     - ① **判定必须「开关 ON 且对方能力报 gitBashActive」,缺一不可**:纯函数
-       `effectivePresetIds(configured, { suppress, peerGitBash })` 是唯一判据。对方缺失/未装/未生效/尚未挂载/版本 < 0.14.0 ⇒ **一律不摘**——
-       **绝不能因为「探测不到对方」就少注册一个变体**(宁可多一条名录,不可少一个模式);默认 false
-       保持默认四变体名录不变。信号只认对方 `ctx.provide('ptcCordisPreset', { id, gitBashActive })`
-       的主动上报,**不要**去 `agentPresets.list()` 按 name/description 猜(文本会随对方版本漂移、还可能
-       被用户改)。
-     - ② **接线与节律**:`ctx.inject(['ptcCordisPreset'])`(与行激活顺序无关,同 4a 的教训)+
-       `ctx.on('loader/volatile-update')` 监听本行开关,两者都触发**串行 reconcile**
-       (`runDeclarativeEra`):不再需要的 `unregister`(**先删 `live` 表再 await**——宿主 registry
-       拒绝重复 id,必须先退役再注册)、重新需要的 `register`,retire/register 各打一行日志;
-       已挂载会话钉在组合快照上、不受影响。
-     - ③ **权威状态只有一份**:就是本插件这一行 Config;对方的设置卡
-       经 `ctx.configForms.get('gitbash-shell')` 绑定**同一行**写**同一字段**(官方支持编辑另一插件拥有的
-       命名空间)。**不要再引入第二份镜像字段或双向同步逻辑**。
-     - ④ **服务契约**:能力名 `ptcCordisPreset`、形状 `{ id, gitBashActive }` 由 dsh-ptc-cordis-preset
-       **≥0.14.0** 提供(本插件侧的去重开关自 ≥0.25.0);**该形状变更要同步对方仓库**。改这一层必须跑
-       冒烟里的去重判定矩阵与接线断言。
+ 4e. **与 dsh-ptc-cordis-preset 的联动已删除(v0.63.0)**:不再发布 `gitBash` 能力、不读取 `ptcCordisPreset`、不再有 `suppressPeerCordis` 配置/设置卡分栏/去重逻辑;`src/cordis-mount.js` 新增 `ctx.use()`(0.4.1+)配合旧宿主 `ctx.plugin()` 的兼容挂载。详见 CHANGELOG v0.63.0。
 4f. **Python PTC 后端已随官方删除(v0.56.0)**:dsh 0.2.3-alpha.1 起删除了 `ptc-runtime-python`
      与实验包 `@deepseek-ai/dsh-experimental-ptc-runtime-python`。本仓库因此删除 `pythonRuntime`
      镜像设置卡、`pythonActive` 组合互斥、peer `pythonBackend` 读取与全部「python switch」测试/文案;
@@ -389,6 +373,7 @@
     0.4.0 代(0.4.0-alpha.1 起,至 0.4.0-alpha.2 一致)在 persona 后加入 progress-updates、删除 delegation 组与 workflow-ptc/tool-workflow、
     将三个 subagent 行提到根级,并在 cordis persona 追加定制 Harness 的说明;聊天预设新增的
     optional-working-directory-context/tool-registry-native 不属于本插件的四个变体。
+   **0.4.1 代(0.4.1-alpha.1)**:官方内置 `cordis` preset 删除(`cordis-gitbash` 以 `availability: hidden` 保留,默认后继改 `standard`),`standard` 更名传统模式并标 `legacy`、`minimal` 标 `hidden`;新增 `tool-cua` 行(`ptc` 用 `cua`、`standard` 用 `cua_run_code`),`ptc` 增加 `tool-cordis` 且市场行跟随 `profileContext`;由 `probeHostExtras` 的 `toolCua` 探测识别,`availability` 只在 0.4.1+ 传递。
    宿主下限已是 `0.2.2-rc.1`,这些行仍由 `probeHostExtras(ctx)` 从 **`ctx.baseUrl`**(行挂载同一解析基准)逐包 `require.resolve`
    探测(time-context、tool-schedule、plugin-market/tools、compaction-basic、tool-document/tool-office、
    tool-registry-ptc/tool-executor-ptc、progress-updates、workflow-ptc 与 tool-workflow),可用才加行
@@ -692,10 +677,7 @@
        `bash tool did not register for this agent`。extraModules 的 `applied` 标志保持。
      - **description getter 重入**。第三方 `getAll` 包装可在返回前投影工具 schema（`dsh-tool-manager` 的 `beforeRead` → `schemas`），投影又读取 `description`。自有 Bash getter 只读设置和本工具描述，禁止枚举注册表。改 getter 或 routing 时跑 `tests/compatibility-regressions.mjs` 的 issue #53 用例，验证直接读取及 `getAll` 内投影均不增加枚举次数。
      - 可选工具提示由 `src/tool-routing.js` 的 `stepRoutingHintFor` 组装。新宿主取当前 agent 的 `toolStep.declarations` 与 `getAll(agent)` 中相同的定义，旧宿主取 `toolSet.view(agent)`。各代都须确认本插件的 Bash 在场。工具重名检查由 `src/tool-ownership.js` 负责。
-     - **客户端「插件联动」fold 不再看 `configForms`**:ptc-cordis v0.29.0 的空 Config 不再服务
-       `ptc-cordis` 命名空间,`snapshot.status === 'ready'` 恒假。判据改成
-       `slots.entries('plugins.bundle.config')` 里是否存在 `options.key === 'dsh-ptc-cordis-preset'`
-       (`PEER_PLUGIN_KEY`,`src/client.js`),并按该 slot 订阅刷新。
+     - 客户端设置卡不再有「插件联动」fold(v0.63.0 起随联动整体删除);`props.ctx` 仍供 locale/configForms 使用。
 
 10. **日志策略(issue #46)**:健康启动必须静默——preset 注册/退役、工具面接线、侧栏终端接管等成功路径只走 `src/log.js` 的 `debugLog`,仅当 `DSH_GITBASH_DEBUG` 为 `1`/`true`/`yes` 时输出。真正的降级与失败(不可解析的 schemastery、注册/接线失败、拒绝执行)走 `problemLog`(`console.warn`,始终可见),并通过 inline mount 的 `warn` 回调传给各模块。`src/**` 中除 `log.js` 外不得出现 `console.log`;新增生命周期文案时先判断它是否属于“健康启动”,属于就绝不能写进 `console.log`/`problemLog`。smoke 有静态守卫。
 
@@ -772,14 +754,9 @@
 5. **升级 dsh 后**(v0.14.0 起强制):按第 9 条把四个内置 preset 各核对一遍——行序列 + 提示词 +
    disabled 默认值;smoke 的 `compositions: full variants mirror the current host row split`
    锁住对齐;真机确认声明式注册日志出现四个变体且模式选择器里都能挂载。
-6. **去重改动(§4e,v0.25.0 起)**:隔离实例(`DSH_HOME` 独立 + 新建 profile + 两份插件 `link:` 安装
-   + 探针插件定时打印 `agentPresets.list()`)里**真的翻转开关**看名录:默认两侧条目并存 → 写
-   行 Config `suppressPeerCordis: true`(经 configForms 或 volatile 通道)后出现 `preset 'cordis-gitbash'
-   retired …` 且名录少一条 → 写回 `false` 后出现 `preset 'cordis-gitbash' registered declaratively`
-   且名录恢复。非 Windows 机上用探针副本把 `gitBash` 能力的 `active` 强制为 `true` 模拟 win32 语义;
-   顺带在无头浏览器确认对方设置卡上的镜像行渲染出来(同一份状态)。
+6. **与 dsh-ptc-cordis-preset 的联动已删除(v0.63.0)**:源码、测试与设置卡均不再有 `gitBash`/`ptcCordisPreset`/`suppressPeerCordis`/`effectivePresetIds`;冒烟断言 capability 不再被提供且联动测试已移除。
 7. **Python PTC 已删除(§4f,v0.56.0)**:本仓库不再有 `pythonRuntime` 卡片与 peer 后端三态。
-   验证只需确认设置卡只剩 7 个 fold、21 门词典无 `python.*`/`sec.python`、源码与 package 不含
+   验证只需确认设置卡只剩 6 个 fold、21 门词典无 `python.*`/`sec.python`、源码与 package 不含
    `pythonRuntime|pythonBackend|PEER_PYTHON|CPython|experimental-ptc-runtime-python`,且
    `native-executor` 仍保留 Python 源码原样透传。
 8. **子代理开关改动(§4g,v0.27.0 起)**:隔离实例 + **真** root/child/nested agent(`ctx.agents.create({ parentAgent, meta: { origin: 'subagent', delegationDepth } })`),

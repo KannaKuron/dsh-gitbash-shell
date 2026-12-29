@@ -103,15 +103,15 @@ test('host preview: real Core registry waits for activation then retires a regis
   registry.activate = async () => { entered(); await activation }
   const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const body = src.slice(src.indexOf('async function runDeclarativeEra('), src.indexOf('\nexport async function apply('))
-  const run = new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'effectivePresetIds', 'registerVariant', 'migrateVariantDefault', 'TAG', 'PEER_CAPABILITY', 'peerFact', 'PEER_PYTHON_FIELD', 'peerBackend', 'pythonBackendActive', 'PEER_PYTHON_BACKEND_FIELD', 'debugLog', 'problemLog', body + '\nreturn runDeclarativeEra')(
-    () => {}, async () => undefined, async () => ({}), x.effectivePresetIds,
+  const run = new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'registerVariant', 'migrateVariantDefault', 'TAG', 'debugLog', 'problemLog', body + '\nreturn runDeclarativeEra')(
+    () => {}, async () => undefined, async () => ({}),
     (ctx, id) => ctx.agentPresets.register({ id, plugins: [] }), async () => true,
-    '[host-preview]', x.PEER_CAPABILITY, x.peerFact, x.PEER_PYTHON_FIELD, x.peerBackend, x.pythonBackendActive, x.PEER_PYTHON_BACKEND_FIELD, () => {}, message => assert.fail(message),
+    '[host-preview]', () => {}, message => assert.fail(message),
   )
   let ctx, variants = false
   const owner = root.plugin({ inject: ['agentPresets'], apply(value) { ctx = value } })
   cleanups.push(() => owner.dispose()); await owner
-  await run(ctx, ['standard-gitbash'], () => false, () => ({ ok: false }), () => variants)
+  await run(ctx, ['standard-gitbash'], () => ({ ok: false }), () => variants)
   variants = true; ctx.emit('loader/volatile-update', [['variantPresets']]); await starting
   assert.equal(registry.definitions.has('standard-gitbash'), true)
   let disposed = false

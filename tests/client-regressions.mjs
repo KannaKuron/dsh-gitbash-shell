@@ -70,7 +70,7 @@ function cardFixture({ expanded = false, diagnostics, clipboard } = {}) {
     setLocale: tag => { active = tag },
     dictionaries,
     writes,
-    setJob: (job) => { overrides = new Map([[6, job]]) },
+    setJob: (job) => { overrides = new Map([[5, job]]) },
     setFetchMode: (mode) => { fetchMode = mode },
     child(element) {
       // Separate component state. The parent's slot zero forces the card open.
@@ -371,7 +371,7 @@ test('client: pending, ready and unavailable snapshots call the same hooks', () 
   assert.deepEqual(unavailable.hooks, ready.hooks)
   // v0.45.0 added the init-script draft hydration alongside the bash-path one;
   // the alpha.2 Python PTC removal dropped the Windows-host state hook.
-  assert.equal(ready.hooks.filter((kind) => kind === 'effect').length, 5)
+  assert.equal(ready.hooks.filter((kind) => kind === 'effect').length, 4)
   assert.equal(pending.effects.at(-2)(), undefined)
   assert.equal(pending.effects.at(-1)(), undefined)
   assert.equal(fixture.timers.size, 0)
@@ -389,11 +389,11 @@ for (const failure of ['network-error', 'http-error']) {
     await fixture.runTimer()
     assert.equal(fixture.pollingCalls, 1)
     assert.equal(fixture.timers.size, 1, 'a failed fetch must leave a retry timer')
-    assert.equal(fixture.setters.filter((row) => row.index === 6).length, 0)
+    assert.equal(fixture.setters.filter((row) => row.index === 5).length, 0)
     fixture.setFetchMode('success')
     await fixture.runTimer()
     assert.equal(fixture.pollingCalls, 2)
-    assert.equal(fixture.setters.filter((row) => row.index === 6).length, 1)
+    assert.equal(fixture.setters.filter((row) => row.index === 5).length, 1)
     cleanup()
     assert.equal(fixture.timers.size, 0)
   })
@@ -409,7 +409,7 @@ test('client: cleanup prevents a failed in-flight poll from scheduling a retry',
   cleanup()
   await polling
   assert.equal(fixture.timers.size, 0)
-  assert.equal(fixture.setters.filter((row) => row.index === 6).length, 0)
+  assert.equal(fixture.setters.filter((row) => row.index === 5).length, 0)
 })
 
 test('client: experimental switch defaults ON and writes the authoritative field both ways', async () => {

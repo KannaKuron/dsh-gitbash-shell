@@ -33,7 +33,7 @@
 - 开启 `variantPresets` 时以 `ctx.agentPresets.register` 声明式注册 `standard-gitbash`/`minimal-gitbash`/`code-gitbash`/`cordis-gitbash` 四个变体并停止行内补位（两者互斥）；四份行集是 `src/compositions.js` 中已提交的数据，多代宿主差异全部运行时探测。
 - 首次运行只补记已绑定的预设时保持原有工具注册；进入 Chat 等受限预设立即撤回插件工具，切回允许 Bash 的预设后第一步即可见，调用会等待本次挂载完成。
 - 同名工具的所有权检查覆盖全局、祖先与当前 agent；已有外部同名工具不覆盖，隐藏工具也计入。
-- `pwshTool`（默认关）独立控制官方 `pwsh` 的可见性；`variantPresets`、`suppressPeerCordis` 等开关互不耦合。
+- `pwshTool`（默认关）独立控制官方 `pwsh` 的可见性；`variantPresets` 等开关互不耦合。与已停更的 dsh-ptc-cordis-preset 的联动（`suppressPeerCordis`）已于 v0.63.0 删除。
 
 ## 5. 持久终端当前事实
 

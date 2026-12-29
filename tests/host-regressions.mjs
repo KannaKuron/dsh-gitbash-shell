@@ -16,13 +16,13 @@ const migration = source.slice(source.indexOf('async function migrateVariantDefa
 const declarative = source.slice(source.indexOf('async function runDeclarativeEra('), source.indexOf('\nexport async function apply('))
 
 function runtime(register) {
-  return new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'effectivePresetIds', 'registerVariant', 'TAG', 'PEER_CAPABILITY', 'peerFact', 'PRESET_IDS', 'VARIANT_DEFAULT_SUCCESSORS', 'problemLog', 'debugLog', migration + declarative + '\nreturn runDeclarativeEra')(
-    () => {}, async () => undefined, async () => ({}), x.effectivePresetIds, register,
-    '[host-regression]', x.PEER_CAPABILITY, x.peerFact, x.PRESET_IDS, x.VARIANT_DEFAULT_SUCCESSORS, () => {}, () => {},
+  return new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'registerVariant', 'TAG', 'PRESET_IDS', 'VARIANT_DEFAULT_SUCCESSORS', 'problemLog', 'debugLog', migration + declarative + '\nreturn runDeclarativeEra')(
+    () => {}, async () => undefined, async () => ({}), register,
+    '[host-regression]', x.PRESET_IDS, x.VARIANT_DEFAULT_SUCCESSORS, () => {}, () => {},
   )
 }
 
-async function fixture(t, { enabled = false, defaultId = 'standard', registerGate, retireGate, migrate = true } = {}) {
+async function fixture(t, { enabled = false, defaultId = 'standard', registerGate, retireGate, migrate = true, legacyHidden = false } = {}) {
   const effects = [], listeners = new Map(), injects = new Map(), definitions = new Set(), timeline = []
   let variants = enabled, selected = defaultId
   const settings = {
@@ -31,9 +31,10 @@ async function fixture(t, { enabled = false, defaultId = 'standard', registerGat
       timeline.push('default:' + patch.selectedDefault)
       if (migrate) selected = patch.selectedDefault
     },
+    describe() { return [{ ns: 'agent-preset-registry', value: { selectedDefault: selected } }] },
   }
   const ctx = {
-    agentPresets: { get defaultId() { return selected }, async list() { return [{ id: 'standard' }, { id: 'ptc' }, { id: 'cordis' }, { id: 'minimal' }] } },
+    agentPresets: { get defaultId() { return legacyHidden && selected === 'standard' ? 'ptc' : selected }, async list() { return [{ id: 'standard' }, { id: 'ptc' }, { id: 'cordis' }, { id: 'minimal' }] } },
     get(name) { return name === 'settings' ? settings : undefined },
     effect(fn) { const off = fn(); effects.push(off); return off },
     on(name, fn) { listeners.set(name, fn) },
@@ -52,10 +53,10 @@ async function fixture(t, { enabled = false, defaultId = 'standard', registerGat
   let disposePromise
   const dispose = () => disposePromise ??= (async () => { for (const off of [...effects].reverse()) await off() })()
   t.after(dispose)
-  await runtime(register)(ctx, ['standard-gitbash'], () => false, () => ({ ok: false }), () => variants)
+  await runtime(register)(ctx, ['standard-gitbash'], () => ({ ok: false }), () => variants)
   return {
     ctx, definitions, timeline, dispose, injects,
-    get defaultId() { return selected },
+    get defaultId() { return legacyHidden && selected === 'standard' ? 'ptc' : selected },
     update(value) { variants = value; listeners.get('loader/volatile-update')([['variantPresets']]) },
   }
 }
@@ -131,6 +132,17 @@ test('host: dynamic OFF migrates deployment default before retiring the variant'
   assert.equal(f.timeline.filter((row) => row.startsWith('default:')).length, 1)
 })
 
+test('host: 0.4.1 offered-default fallback does not mask a persisted migration', async (t) => {
+  // The saved default is standard, but the Legacy switch is off: defaultId()
+  // reads back ptc. The settings row still holds the persisted target, which
+  // must count as a successful write so the old variant can retire.
+  const f = await fixture(t, { enabled: true, defaultId: 'standard-gitbash', legacyHidden: true })
+  f.update(false); await flush()
+  assert.equal(f.defaultId, 'ptc')
+  assert.equal(f.definitions.size, 0)
+  assert.ok(f.timeline.indexOf('default:standard') < f.timeline.indexOf('off:standard-gitbash'))
+})
+
 test('host: unverifiable default migration does not retire its live variant', async (t) => {
   const f = await fixture(t, { enabled: true, defaultId: 'standard-gitbash', migrate: false })
   f.update(false); await flush()
@@ -145,7 +157,7 @@ test('host: disposal attempts every unregister even when one fails', async () =>
     retired.push(id)
     if (id === 'standard-gitbash') throw new Error('fixture retirement failure')
   }
-  await runtime(register)(ctx, ['standard-gitbash', 'cordis-gitbash'], () => false, () => ({ ok: false }), () => true)
+  await runtime(register)(ctx, ['standard-gitbash', 'cordis-gitbash'], () => ({ ok: false }), () => true)
   await assert.rejects(effects[0](), /Git Bash preset cleanup failed/)
   assert.deepEqual(retired, ['standard-gitbash', 'cordis-gitbash'])
 })

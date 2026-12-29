@@ -254,7 +254,7 @@ test('manifest and package versions stay in sync', () => {
   assert.equal(pkg.engines.dsh, '>=0.2.2-rc.1')
   assert.equal(manifest.engines.dsh, pkg.engines.dsh)
   assert.equal(pkg.dsh.compatibility.dsh, pkg.engines.dsh)
-  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-alpha.1', '0.4.0-alpha.2']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
+  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.1-alpha.1']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
   assert.equal(pkg.scripts.version !== undefined, true, 'the version script must exist so bumps stay in sync')
 })
 
@@ -806,6 +806,52 @@ test('compositions: rc hosts retain workflow delegation, persona text and varian
   }
 })
 
+test('compositions: the 0.4.1 generation adds tool-cua, ptc tool-cordis and the ptc market gate', async () => {
+  const { pluginsFor } = await import('../src/compositions.js')
+  const row = (rows, id) => rows.find((r) => r.id === id)
+  const ids = (rows) => rows.map((r) => r.id)
+  const hostExtras = { office: true, toolRegistryPtc: true, profileContext: true, pluginMarket: true, progressUpdates: true, workflow: false, toolCua: true, toolSchedule: true }
+  for (const kind of ['standard', 'ptc']) {
+    const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras })
+    const at = ids(rows).indexOf('tool-cua')
+    assert.equal(at, ids(rows).indexOf('tool-jobs') + 1, kind)
+    assert.equal(ids(rows)[at + 1], 'tool-schedule', kind)
+    assert.deepEqual(row(rows, 'tool-cua'), { id: 'tool-cua', name: '@deepseek-ai/dsh-tool-cua', config: { exposedTool: kind === 'ptc' ? 'cua' : 'cua_run_code' } }, kind)
+  }
+  const ptc = pluginsFor({ kind: 'ptc', skillsDir: '/skills', hostExtras })
+  assert.equal(ids(ptc).includes('tool-cordis'), true, '0.4.1 ptc carries tool-cordis')
+  assert.equal(ids(ptc).indexOf('tool-cordis'), ids(ptc).indexOf('tool-registry-ptc') + 1)
+  assert.equal(row(ptc, 'tool-plugin-market').disabled, undefined, 'ptc follows the live profile context')
+  const std = pluginsFor({ kind: 'standard', skillsDir: '/skills', hostExtras })
+  assert.equal(row(std, 'tool-plugin-market').disabled, true)
+  const ptcOff = pluginsFor({ kind: 'ptc', skillsDir: '/skills', hostExtras: { ...hostExtras, profileContext: false } })
+  assert.equal(row(ptcOff, 'tool-plugin-market').disabled, true)
+  const old = pluginsFor({ kind: 'ptc', skillsDir: '/skills', hostExtras: { ...hostExtras, toolCua: false } })
+  assert.equal(ids(old).includes('tool-cua'), false)
+  assert.equal(ids(old).includes('tool-cordis'), false)
+  assert.equal(row(old, 'tool-plugin-market').disabled, true)
+})
+
+test('variants: 0.4.1 availability metadata follows the host generation', async () => {
+  const { registerVariant } = (await import('../src/index.js'))._internal
+  const seen = []
+  const ctx = { agentPresets: { async register(def) { seen.push(def); return async () => {} } } }
+  const base = { skillsDir: '/skills', readBashResolution: () => ({ ok: true, path: '/bin/bash' }) }
+  for (const id of ['standard-gitbash', 'code-gitbash', 'minimal-gitbash', 'cordis-gitbash']) {
+    await registerVariant(ctx, id, { ...base, hostExtras: { toolCua: true, ...(id === 'minimal-gitbash' ? { compaction: true } : {}) } })
+  }
+  const byId = Object.fromEntries(seen.map((d) => [d.id, d]))
+  assert.equal(byId['standard-gitbash'].availability, 'legacy')
+  assert.equal(byId['code-gitbash'].availability, undefined)
+  assert.equal(byId['minimal-gitbash'].availability, 'hidden')
+  assert.equal(byId['cordis-gitbash'].availability, 'hidden')
+  seen.length = 0
+  for (const id of ['standard-gitbash', 'code-gitbash', 'minimal-gitbash', 'cordis-gitbash']) {
+    await registerVariant(ctx, id, { ...base, hostExtras: {} })
+  }
+  for (const def of seen) assert.equal(Object.hasOwn(def, 'availability'), false, def.id + ': older registries never see availability')
+})
+
 test('tool-face: one observation spans both host generations', async () => {
   const { listedTools, listedToolNames } = await import('../src/tool-face.js')
   const modern = { getAll: (scope) => [{ name: 'bash' }, { name: 'run_code', scope }] }
@@ -833,8 +879,8 @@ test('tool-face: one observation spans both host generations', async () => {
 
 test('probeHostExtras resolves from the host base and degrades to false', async () => {
   const { probeHostExtras } = await import('../src/index.js')
-  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, toolOffice: true, toolRegistryPtc: true, toolExecutorPtc: true, progressUpdates: true, workflow: true, profileContext: false }
-  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, toolOffice: false, toolRegistryPtc: false, toolExecutorPtc: false, progressUpdates: false, workflow: false, profileContext: false }
+  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, toolOffice: true, toolRegistryPtc: true, toolExecutorPtc: true, progressUpdates: true, workflow: true, profileContext: false, toolCua: true }
+  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, toolOffice: false, toolRegistryPtc: false, toolExecutorPtc: false, progressUpdates: false, workflow: false, profileContext: false, toolCua: false }
   assert.deepEqual(await probeHostExtras(undefined, () => true), all)
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-schedule'), { ...none, toolSchedule: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-document'), { ...none, office: true })
@@ -843,6 +889,7 @@ test('probeHostExtras resolves from the host base and degrades to false', async 
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-registry-ptc'), { ...none, toolRegistryPtc: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-executor-ptc'), { ...none, toolExecutorPtc: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-progress-updates'), { ...none, progressUpdates: true })
+  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-cua'), { ...none, toolCua: true })
   assert.equal((await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-workflow-ptc')).workflow, false, 'workflow needs both retired packages')
   assert.equal((await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-workflow')).workflow, false, 'workflow needs both retired packages')
   // a throwing resolver reads as "absent" — never rejects the boot
@@ -869,7 +916,7 @@ test('host half: lazy Config with the single-generation schemastery loader', asy
   assert.match(resolver, /await import\(pathToFileURL\(entry\)\.href\)/)
   assert.match(hostSource, /export const Config = Schema === null \? undefined : Schema\.object\(/)
   assert.match(hostSource, /export const inject = \['agentPresets'\]/, 'the preset registry is a hard dependency')
-  assert.match(hostSource, /await runDeclarativeEra\(ctx, presetIds, \(\) => liveSettings\.suppressPeerCordis\(\), readBashResolution, \(\) => liveSettings\.variantPresets\(\)\)/)
+  assert.match(hostSource, /await runDeclarativeEra\(ctx, presetIds, readBashResolution, \(\) => liveSettings\.variantPresets\(\)\)/)
 })
 
 test('client half: settings acquisition through configForms only, no dead inject', () => {
@@ -1137,82 +1184,11 @@ test('better-sidebar 0.32 terminal selection rides webTerminals (issue #47)', as
   assert.deepEqual(selected, [], 'a late response cannot adopt after the switch is turned off')
 })
 
-// ── peer dedupe against dsh-ptc-cordis-preset (v0.25.0, their issue #7) ──────
-
-test('effectivePresetIds drops only the peer-covered variant, and only when both facts hold', () => {
-  const { effectivePresetIds, PRESET_IDS, PEER_COVERED_PRESET_ID } = _internal
-  assert.equal(PEER_COVERED_PRESET_ID, 'cordis-gitbash')
-  // default: nothing changes — the historical four-variant roster, byte for byte
-  assert.deepEqual(effectivePresetIds(PRESET_IDS), [...PRESET_IDS])
-  assert.deepEqual(effectivePresetIds(undefined), [...PRESET_IDS])
-  // either fact alone is not enough
-  assert.deepEqual(effectivePresetIds(PRESET_IDS, { suppress: false, peerGitBash: true }), [...PRESET_IDS])
-  assert.deepEqual(effectivePresetIds(PRESET_IDS, { suppress: true, peerGitBash: false }), [...PRESET_IDS])
-  assert.deepEqual(effectivePresetIds(PRESET_IDS, {}), [...PRESET_IDS])
-  // both facts → exactly the peer-covered variant leaves, order preserved
-  assert.deepEqual(
-    effectivePresetIds(PRESET_IDS, { suppress: true, peerGitBash: true }),
-    ['standard-gitbash', 'minimal-gitbash', 'code-gitbash'],
-  )
-  // an explicit row list is still honored, and an empty one falls back to the default
-  assert.deepEqual(effectivePresetIds(['cordis-gitbash'], { suppress: true, peerGitBash: true }), [])
-  assert.deepEqual(
-    effectivePresetIds([], { suppress: true, peerGitBash: true }),
-    ['standard-gitbash', 'minimal-gitbash', 'code-gitbash'],
-  )
-  // the caller's array is never mutated (the row config is shared state)
-  const configured = [...PRESET_IDS]
-  effectivePresetIds(configured, { suppress: true, peerGitBash: true })
-  assert.deepEqual(configured, PRESET_IDS)
-})
-
-test('host half: the dedupe switch is wired and defaults OFF', () => {
-  const src = hostWiring()
-  // declared on the row Config (volatile)
-  assert.match(src, /suppressPeerCordis: Schema\.boolean\(\)\.default\(false\)\.volatile\(\)/)
-  // reactive — peer capability arrival + the volatile switch itself
-  assert.match(src, /ctx\.inject\(\[PEER_CAPABILITY\]/)
-  assert.match(src, /ctx\.on\('loader\/volatile-update'/)
-  assert.match(src, /const unregister = await registerVariant\(ctx, presetId/)
-  assert.match(src, /live\.delete\(presetId\)/, 'a suppressed variant is retired, not merely skipped')
-})
-
-test('client card: the dedupe row is peer-gated and writes THIS row\'s field', () => {
-  const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
-  // the peer plugin key is a named constant (no scattered literals)
-  assert.match(src, /var PEER_PLUGIN_KEY = "dsh-ptc-cordis-preset"/)
-  // alpha.3: the empty peer Config no longer opens a configForms namespace;
-  // the keyed plugins.bundle.config slot entry is the durable existence signal
-  assert.match(src, /props\.ctx\.get\("slots"\)/)
-  assert.match(src, /slots\.entries\("plugins\.bundle\.config"\)/)
-  assert.match(src, /slots\.subscribe\("plugins\.bundle\.config", read\)/)
-  // the value stays on THIS plugin's row: read from the bound snapshot, written
-  // through the card's own writeField (never a second copy of the state)
-  assert.match(src, /var dedupe = snap\.value\.suppressPeerCordis === true;/)
-  assert.match(src, /writeField\("suppressPeerCordis", true\)/)
-  assert.match(src, /writeField\("suppressPeerCordis", false\)/)
-  // drawn only while the peer's entry is served (an absent peer hides it);
-  // v0.36.0 regroup: the dedupe row rides under ONE `peerSection` heading
-  assert.match(src, /var peerSection = peerInstalled \? fold\("sec\.peer"/)
-  assert.match(src, /\n\t\t\t\tpeerSection,/)
-  // the ctx reaches the component: the inject factory carries it as a plain member
-  assert.match(src, /return \{ scope: scope, ctx: ctx \};/)
-  // hooks stay before the scope's early return (a conditional hook would throw)
-  const hookAt = src.indexOf('var peerState = useState(false);')
-  const earlyReturnAt = src.indexOf('if (snap.status !== "ready") return null;')
-  assert.ok(hookAt > 0 && earlyReturnAt > hookAt, 'the peer hooks must run before the early return')
-  // all three copy keys exist in every dictionary (the parity test also guards this)
-  for (const key of ['dedupe.label', 'dedupe.hint']) {
-    const occurrences = [...src.matchAll(new RegExp('"' + key.replace('.', '\\.') + '":', 'g'))].length
-    assert.ok(occurrences >= 21, key + ' must exist in all 21 dictionaries, saw ' + occurrences)
-  }
-})
-
 test('client card: the body groups current controls into labelled sections', () => {
   const src = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
   // Every section title reads its dictionary key; the three new headings exist
   // in all 21 dictionaries (the parity test cross-checks the key SETS).
-  for (const key of ['sec.mode', 'sec.inline', 'sec.executor', 'sec.terminal', 'sec.tools', 'sec.diag', 'sec.peer']) {
+  for (const key of ['sec.mode', 'sec.inline', 'sec.executor', 'sec.terminal', 'sec.tools', 'sec.diag']) {
     const occurrences = [...src.matchAll(new RegExp('"' + key.replace(/\./g, '\\.') + '":', 'g'))].length
     assert.ok(occurrences >= 21, key + ' must exist in all 21 dictionaries, saw ' + occurrences)
   }
@@ -1224,14 +1200,13 @@ test('client card: the body groups current controls into labelled sections', () 
     'var terminalSection = fold("sec.terminal"',
     'var toolsSection = fold("sec.tools"',
     'var diagnosticsSection = fold("sec.diag"',
-    'var peerSection = peerInstalled ? fold("sec.peer"',
   ].map((marker) => src.indexOf(marker))
   for (let i = 0; i < order.length; i++) {
     assert.ok(order[i] > 0, 'section ' + i + ' is defined')
   }
   const bodyAt = src.indexOf('var bodyContent = E("div"')
   const bodyText = src.slice(bodyAt, src.indexOf('if (pageView)', bodyAt))
-  const sequenceNames = ['modeSection', 'inlineSection', 'executorSection', 'terminalSection', 'toolsSection', 'diagnosticsSection', 'peerSection']
+  const sequenceNames = ['modeSection', 'inlineSection', 'executorSection', 'terminalSection', 'toolsSection', 'diagnosticsSection']
   const sequence = sequenceNames.map((name) => bodyText.indexOf(name))
   for (let i = 0; i < sequence.length; i++) {
     assert.ok(sequence[i] > 0, sequenceNames[i] + ' rides in the body')
@@ -1564,7 +1539,7 @@ test('minimal PTY shellPath rides the resolution chain; unresolved keeps the vis
   // the explicit tier first (not the bare automatic chain), read per
   // registration, never frozen at apply time
   assert.match(src, /minimalPluginsFor\(\{ bashPath: minimalPtyBashPath\(readBashResolution\), hostExtras \}\)/)
-  assert.match(src, /await runDeclarativeEra\(ctx, presetIds, \(\) => liveSettings\.suppressPeerCordis\(\), readBashResolution, \(\) => liveSettings\.variantPresets\(\)\)/)
+  assert.match(src, /await runDeclarativeEra\(ctx, presetIds, readBashResolution, \(\) => liveSettings\.variantPresets\(\)\)/)
 })
 
 test('bash resolution: ONLY Git for Windows counts — WSL, MSYS2, Cygwin and non-Windows git are refused', async () => {
@@ -1678,26 +1653,14 @@ test('missing-bash popup: registered globally, win32-only, once per boot, with b
   assert.ok(zh[1].includes('never falls back to PowerShell'), 'the en copy says the same')
 })
 
-test('bash status route + capability expose the verdict to the client and to peers', () => {
+test('bash status route exposes the verdict to the client; the retired peer capability stays gone', () => {
   const src = hostWiring()
     assert.match(src, /ctx\.inject\(\['webServer'\]/, 'the route is an optional service, never a hard inject')
   assert.match(src, /const route = '\/dsh-gitbash-shell\/api\/status'/)
   assert.match(src, /wctx\.webServer\.register\(\{ kind: 'prefix', path: route, handler \}\)/)
-  // the capability keeps `bashPath` for existing peers and adds the verdict.
-  // Getters since issue #13: a frozen snapshot at apply() time disagreed with
-  // the executor's own lazy resolution (same boot, opposite verdicts).
-  assert.match(src, /const gitBashCapability = \{/)
-  assert.match(src, /get ok\(\) \{ return readBashResolution\(\)\.ok \}/)
-  assert.match(src, /get tried\(\) \{ return readBashResolution\(\)\.tried \}/)
-  // v0.35.1: peers drop the roster suffix while the inline patch is live.
-  assert.match(src, /get inlinePatched\(\) \{ return process\.platform === 'win32' \}/)
-  // v0.40.3: the capability answers the masking layer's EXACT pwsh verdict,
-  // and the live reader is declared before the capability (getter reach).
-  assert.match(src, /get pwshToolEnabled\(\) \{ return liveSettings\.pwshTool\(\) === true \}/)
-  const capabilityIdx = src.indexOf('const gitBashCapability = {')
-  const readerIdx = src.indexOf('const liveSettings = makeLiveReader(ctx, config)')
-  assert.ok(readerIdx !== -1 && readerIdx < capabilityIdx, 'liveSettings precedes gitBashCapability so the pwshToolEnabled getter cannot hit a TDZ read')
-  assert.match(src, /downloadUrl: GIT_BASH_DOWNLOAD_URL,/)
+  // v0.63.0: the gitBash cooperation capability (and its ptc-cordis consumer)
+  // is retired; nothing in the host half provides it any more.
+  assert.doesNotMatch(src, /gitBashCapability|ctx\.provide\('gitBash'/)
   const shell = readFileSync(new URL('../src/shell.js', import.meta.url), 'utf8')
   assert.match(shell, /resolveGitBashCached\(\{ configured \}\)/, 'the executor resolves through the same shared memo')
 })
@@ -2260,7 +2223,7 @@ test('inline tools: the executor is PRIVATE, and both guard layers exist (route 
   const source = readFileSync(new URL('../src/inline-tools.js', import.meta.url), 'utf8')
   // The executor mounts through cordis's class-plugin path in a PRIVATE
   // scope — never as the root ctx.shell service.
-  assert.match(source, /executorScope\.ctx\.plugin\(GitBashSandboxExecutor\)/)
+  assert.match(source, /mountPlugin\(executorScope\.ctx, GitBashSandboxExecutor\)/)
   assert.match(source, /createScope\(ctx\.isolate\('shell'\)\)/, 'a child fiber alone does not isolate services')
   assert.match(source, /executorScope\.ctx\.get\('shell'\)/, 'the empty scope reads the active provider without property-access inject')
   assert.doesNotMatch(source, /return executorScope\.ctx\.shell/, 'the scope has no shell inject declaration')
@@ -2807,7 +2770,7 @@ test('v0.35.0 default migration: a variant deployment default follows the switch
     'standard-gitbash': 'standard',
     'minimal-gitbash': 'minimal',
     'code-gitbash': 'ptc',
-    'cordis-gitbash': 'cordis',
+    'cordis-gitbash': 'standard',
   })
   // Official settings seam, the same namespace the preset picker writes.
   assert.match(hostSource, /settings\.update\('agent-preset-registry', \{ selectedDefault: target \}\)/)

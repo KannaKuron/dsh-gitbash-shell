@@ -1,6 +1,9 @@
 /**
  * dsh-gitbash-shell — declarative composition rows (dsh >= 0.2.2-rc.1,
  * 0.2.2-rc.5, 0.3.0-rc.1 through 0.3.0-rc.5, and the 0.4.0 generation through 0.4.0-alpha.2).
+ * The 0.4.1 generation (through 0.4.1-alpha.1) adds tool-cua to the full
+ * presets, moves tool-cordis into ptc, gates ptc's plugin-market on the live
+ * profile context and drops the built-in cordis preset.
  *
  * A preset is a definition registered through agentPresets.register(). This
  * module is the committed, reviewable composition DATA for the four Git Bash
@@ -77,6 +80,7 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
     compaction = false, profileContext = false, office = false,
     toolOffice = false, toolRegistryPtc = false, toolExecutorPtc = false,
     progressUpdates = false, workflow,
+    toolCua = false,
   } = hostExtras
   const legacyExecutors = toolExecutorPtc && !toolRegistryPtc
   const subagentRows = [
@@ -121,6 +125,13 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
       config: { sampleOverCapGlobResults: false },
     },
     { id: 'tool-jobs', name: '@deepseek-ai/dsh-tool-jobs' },
+    // 0.4.1: the native Computer use tool is a preset row; PTC exposes it as
+    // `cua` inside run_code, the native presets as `cua_run_code`.
+    ...(toolCua ? [{
+      id: 'tool-cua',
+      name: '@deepseek-ai/dsh-tool-cua',
+      config: { exposedTool: kind === 'ptc' ? 'cua' : 'cua_run_code' },
+    }] : []),
     ...(toolSchedule ? [{ id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' }] : []),
     ...((kind === 'standard' || kind === 'ptc') ? [
       // Standard and PTC point skill-filesystem at the authoring skills beside
@@ -194,9 +205,9 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
     if (legacyExecutors) rows.push({ id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc' })
     else rows.push({ id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
   }
-  if (kind === 'cordis' || (kind === 'standard' && !legacyExecutors)) {
-    // 0.2.3-alpha.3 keeps tool-cordis on the standard preset as well; ptc does
-    // not carry it, and the older generation has it on cordis only. The host
+  if (kind === 'cordis' || (kind === 'standard' && !legacyExecutors) || (kind === 'ptc' && toolCua)) {
+    // 0.2.3-alpha.3 keeps tool-cordis on the standard preset as well; on
+    // 0.4.1 it moved into ptc too (the cordis preset was removed). The host
     // composition registers its inspect providers once.
     rows.push({ id: 'tool-cordis', name: '@deepseek-ai/dsh-tool-cordis' })
   }
@@ -220,11 +231,11 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   })
   if (pluginMarket) {
     rows.push({
-      // alpha.3: cordis gates the market on the profile context, while
-      // standard and ptc keep it off outright.
+      // alpha.3: cordis gates the market on the profile context, and 0.4.1
+      // gates ptc the same way; standard keeps it off outright.
       id: 'tool-plugin-market',
       name: '@deepseek-ai/dsh-plugin-market/tools',
-      ...off(kind !== 'cordis' ? true : !profileContext),
+      ...off(kind === 'ptc' && toolCua ? !profileContext : (kind !== 'cordis' ? true : !profileContext)),
     })
   }
   return rows
@@ -346,29 +357,29 @@ export function minimalPluginsFor({ bashPath, hostExtras = {} } = {}) {
 export const PRESET_META = {
   'standard-gitbash': {
     kind: 'standard',
-    name: '标准模式 · Git Bash',
+    name: '传统模式 · Git Bash',
     description: '功能完整的编码 Agent,支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。(Shell 使用 Git Bash)',
     rootSubagentDescription: '功能完整的编码 Agent,支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、进度更新和子代理。(Shell 使用 Git Bash)',
-    order: 1,
+    order: 3,
   },
   'code-gitbash': {
     kind: 'ptc',
     name: 'PTC 模式 · Git Bash',
     description: '功能完整的编码 Agent,但默认不提供 workflow 工具;其他工具通过 PTC 模式 SDK 呈现,让模型用一个 TypeScript 程序组合多步操作。(Shell 使用 Git Bash)',
     rootSubagentDescription: '功能完整的编码 Agent,工具通过 PTC 模式 SDK 呈现,让模型用一个 TypeScript 程序组合多步操作。(Shell 使用 Git Bash)',
-    order: 2,
+    order: 1,
   },
   'minimal-gitbash': {
     kind: 'minimal',
     name: '极简模式 · Git Bash',
     description: '仅提供持久 shell 的单工具编码 Agent。(Shell 使用 Git Bash)',
-    order: 3,
+    order: 4,
   },
   'cordis-gitbash': {
     kind: 'cordis',
     name: '创造模式 · Git Bash',
     description: '用于创建自定义 Agent preset:具备标准模式的全部能力,并提供运行时检查、插件实验和 preset 创作指导。(Shell 使用 Git Bash)',
-    order: 4,
+    order: 5,
   },
 }
 

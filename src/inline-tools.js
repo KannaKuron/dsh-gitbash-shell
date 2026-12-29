@@ -2,6 +2,7 @@ import { hasProgramEntry, listedToolNames } from './tool-face.js'
 import { summarizeAgents } from './diagnostics.js'
 import { AgentMount } from './agent-mount.js'
 import { presetScope, toolNameOccupied } from './tool-ownership.js'
+import { canMountPlugin, mountPlugin } from './cordis-mount.js'
 /**
  * dsh-gitbash-shell/inline-tools — runtime shell-tool patching for the OFFICIAL
  * presets on Windows (v0.35.0; route B since v0.39.0).
@@ -181,7 +182,7 @@ export async function mountPrivateExecutor(ctx, GitBashSandboxExecutor, createSc
     const executor = await Promise.race([
       (async () => {
         if (executorScope.fiber) await executorScope.fiber
-        const fiber = executorScope.ctx.plugin(GitBashSandboxExecutor)
+        const fiber = mountPlugin(executorScope.ctx, GitBashSandboxExecutor)
         await fiber
         const executor = executorScope.ctx.get('shell')
         const sandboxModule = await resolveHostModule(executorScope.ctx, '@deepseek-ai/dsh-sandbox')
@@ -340,14 +341,14 @@ export function mountInlineTools(ctx, deps) {
       if (scope.fiber) await untilDisposed(scope.fiber, state.controller.signal)
       if (!isLive(agent, state)) return
       const registry = scope.ctx?.get('tools')
-      if (!registry || typeof scope.ctx.plugin !== 'function') throw new Error('agent tool registry or plugin scope unavailable')
+      if (!registry || !canMountPlugin(scope.ctx)) throw new Error('agent tool registry or plugin scope unavailable')
       /* alpha.3 PTC roots hide program bindings from ctx.tools, so a registry
          read-back can no longer prove registration. The module reports the
          successful register() call from inside apply() instead; waiting for
          that signal keeps the issue #27 false-positive guard (an INACTIVE
          fiber resolves its await() without ever running apply()). */
       const { promise: waitRegistered, resolve: onRegistered } = Promise.withResolvers()
-      const fiber = scope.ctx.plugin({ ...module, apply(toolCtx, config) {
+      const fiber = mountPlugin(scope.ctx, { ...module, apply(toolCtx, config) {
         toolCtx.effect?.(() => () => { registered.bash = false })
         return module.apply(toolCtx, { ...config, mountSignal: state.controller.signal, slot: state.slots.bash,
           onRegistered() { registered.bash = true; onRegistered() } })
