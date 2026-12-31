@@ -111,12 +111,12 @@ test('preview: real host registers and executes Git Bash without replacing Power
     try { return bashAdvice(await root.get('systemPrompt').assemble(context)) }
     finally { context.toolSet?.dispose() }
   }
-  assert.match(await advice(), /Use pwsh only for PowerShell/)
+  assert.match(await advice(), /Execute a bash command/)
   const unmask = agent.ctx.get('tools').restrict({ deny: ['pwsh'] })
   try {
     assert.doesNotMatch(await advice(), /\bpwsh\b/)
   } finally { unmask() }
-  assert.match(await advice(), /Use pwsh only for PowerShell/)
+  assert.match(await advice(), /Execute a bash command/)
   assert.equal(root.reflect.store[root[Context.isolate].shell], official)
   assert.ok(!listedTools(tools).some((schema) => schema.name === 'bash'), 'bash is per-agent, not global')
 

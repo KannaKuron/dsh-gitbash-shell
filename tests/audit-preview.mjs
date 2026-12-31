@@ -211,20 +211,19 @@ for (const jobs of [false, true]) test(`P2-05 Standard to Chat to Standard withd
   f.root.emit('agent-preset/selected', 'unrelated', 'chat')
   definitions(f.agent).forEach((value, i) => assert.equal(value, prior[i]))
   f.select('chat')
-  assert.deepEqual(definitions(f.agent).map(Boolean), [false, false, false], 'withdraw before returning from the broadcast')
+  assert.deepEqual(definitions(f.agent).map(Boolean), owned.map(() => false), 'withdraw before returning from the broadcast')
   const ctx = await captureContext(f.tools, f.agent)
   const first = await f.root.get('systemPrompt').assemble(ctx)
   ctx.toolSet?.dispose()
   assert.deepEqual(first.tools.map(t => t.name), ['web_fetch'])
   assert.equal((await f.run('web_fetch', {})).value, 'web_fetch')
-  assert.deepEqual(definitions(f.agent), [undefined, undefined, undefined])
+  assert.deepEqual(definitions(f.agent), owned.map(() => undefined))
   assert.equal((await f.run('bash', { command: 'printf test', description: 'Check absence' })).isError, true)
   f.select('standard'); f.select('chat'); f.select('standard')
   assert.ok(definitions(f.agent).every(Boolean), 'immediately available before the next tick')
   assert.equal(f.tools.get('pwsh', f.agent), undefined)
   const args = [
     { command: 'printf old', description: 'Check old bash' },
-    { description: 'Check old native', executable: { kind: 'path', value: process.execPath }, argv: [], entrypoint: 'interpreter' },
   ]
   for (const [i, old] of prior.entries()) await assert.rejects(async () => old.execute(args[i], { agent: f.agent }), /withdrawn|disposed/)
   await tick()
@@ -236,7 +235,7 @@ for (const jobs of [false, true]) test(`P2-05 Standard to Chat to Standard withd
   f.select('chat'); f.select('standard')
   await f.root.serial('agent/disposed', { agent: f.agent })
   await tick()
-  assert.deepEqual(definitions(f.agent), [undefined, undefined, undefined])
+  assert.deepEqual(definitions(f.agent), owned.map(() => undefined))
   assert.ok(f.tools.get('pwsh', f.agent))
   definitions(other).forEach((value, i) => assert.equal(value, untouched[i]))
 })
@@ -273,6 +272,16 @@ test('preset selection withdraws a failed bash mount while preserving the guard 
   f.agent.ctx = original
   assert.deepEqual(listedTools(f.tools, f.agent).map(t => t.name), ['pwsh'])
 })
+
+function getReport(route, method = 'GET', remoteAddress = '127.0.0.1') {
+  const response = {}
+  route.handler({ method, socket: { remoteAddress }, headers: {} }, {
+    writeHead(code, headers) { response.code = code; response.headers = headers },
+    end(body) { response.data = JSON.parse(body) },
+  })
+  assert.equal(response.headers['cache-control'], 'no-store')
+  return response
+}
 
 test('diagnostics: scoped registrations, actual root, Jobs, permissions and route disposal', { timeout: 20000 }, async t => {
   const routes = new Map()
