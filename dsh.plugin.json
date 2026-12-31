@@ -1,6 +1,6 @@
 {
   "id": "dsh-external/dsh-gitbash-shell",
-  "version": "0.63.0",
+  "version": "0.63.1",
   "main": "./src/index.js",
   "description": "Windows Git Bash command tool using a private Git Bash executor; the DSH PowerShell executor stays untouched. Official presets receive Git Bash through an agent-scoped tool, four optional Git Bash preset variants remain available, pwsh is hidden by default and can be enabled, and terminal integration is included. No path dialect rewriting or extra native execution tool.",
   "engines": {

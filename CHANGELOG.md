@@ -3,6 +3,14 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.63.1 — 2026-12-31
+
+**类型**: fix（仅测试修复，无生产行为变更）
+
+- **Windows 真实宿主预览套件修复**：同步 v0.62.0 精简重构遗漏的三类测试失配——P2-05 的期望数组按当前单工具面 `owned = ['bash']` 推导（原断言仍按已删除的三个工具写死），恢复 diagnostics 测试误删的 `getReport` 辅助函数，并将 `tests/preview.mjs` 中旧 `tool-routing` 路由文案断言改为当前 `bashDescription()` 的「Execute a bash command」。
+- **验证**：`npm test` 274 通过、1 项 Windows 专属跳过；修复提交后 GitHub Actions main 全绿（含 3 个 Real Windows host preview 任务：DSH 0.2.2-rc.1、0.2.2-rc.5、0.3.0-rc.2）。
+- 相关：[Release v0.63.1](https://github.com/KannaKuron/dsh-gitbash-shell/releases/tag/v0.63.1)
+
 ## v0.63.0 — 2026-12-30
 
 **类型**: feat / fix / docs（适配 DSH 0.4.1-alpha.1；彻底移除与已停更的 dsh-ptc-cordis-preset 的联动）
