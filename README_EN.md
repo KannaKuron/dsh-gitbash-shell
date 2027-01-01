@@ -36,7 +36,7 @@ Start a new agent session and try: “Run `git status` in Git Bash and tell me w
 
 ## Restore defaults and uninstall
 
-- **Sidebar terminal:** Turning off automatic setup prevents future changes. To undo a default set by this plugin, remove only the `shell` field it added under `terminal-controller` in your profile’s `cordis.patch.yml`, then restart DSH.
+- **Sidebar terminal:** Turning off automatic setup prevents future changes. To undo a default set by this plugin, remove only the `shell` field it added under `terminal-controller` in your profile’s `cordis.patch.yml`, then restart DSH. The plugin writes `args: ['--login', '-i']` by default so `/etc/profile` sets a UTF-8 locale for proper Chinese output. If your terminal still has our earlier default `['-i']` under the name `Git Bash`, runtime adoption automatically adds `--login` after updating (new terminals pick it up immediately, no DSH restart needed). Custom args or custom display names are never changed.
 - **Global PTC SDK:** Off by default. `preset-minimal` is not covered. **Turn the switch off before uninstalling** and check the log while DSH is still running. `lifted-partial` means only some settings were restored. Your edits are kept.
 
 On desktop, uninstall from Plugins. On Web, run this command and restart DSH:

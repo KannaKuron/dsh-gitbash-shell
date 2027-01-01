@@ -61,12 +61,36 @@ export const TERMINAL_ROW_ID = 'terminal-controller'
 export const TERMINAL_SHELL_NAME = 'Git Bash'
 
 /**
- * Arguments written for Git Bash. `['-i']` is not our invention: the official
- * `profile()` in `packages/api/terminal-controller/src/shells.ts` derives
- * exactly `['-i']` for any shell that is not cmd/pwsh/powershell, and `-i`
- * makes bash read its rc files in the interactive terminal.
+ * Arguments written for Git Bash: `['--login', '-i']` (issue #67).
+ *
+ * `-i` is the official `profile()` convention for bash
+ * (`packages/api/terminal-controller/src/shells.ts`) and makes bash read its
+ * rc files in the interactive terminal. `--login` additionally reads
+ * `/etc/profile`, which sets `LANG`: measured on Windows, without login
+ * `LANG` is empty (bash falls back to the C locale and Chinese filenames /
+ * output garble), while `--login -i` yields `LANG=zh_CN.UTF-8`.
+ *
+ * INTERACTIVE SIDEBAR TERMINAL ONLY: the non-interactive agent command tool in
+ * `src/shell.js` deliberately stays non-login (issue #37: `-l` would cd
+ * $HOME, reorder PATH and mix profile stdout into command stdout). Never
+ * copy this argv into `src/shell.js`.
  */
-export const TERMINAL_SHELL_ARGS = ['-i']
+export const TERMINAL_SHELL_ARGS = ['--login', '-i']
+
+/**
+ * The exact args array this plugin wrote before v0.63.2 (`['-i']`, v0.29.0 up
+ * to v0.63.1). Used ONLY to recognise our own previous default for migration;
+ * any other args array (`[]`, `['-l']`, `['-i', '--norc']`, …) is treated
+ * as the user's choice and is never rewritten.
+ */
+export const LEGACY_TERMINAL_SHELL_ARGS = ['-i']
+
+/** Whether `args` is exactly our pre-v0.63.2 default (`['-i']`). */
+function isLegacyDefaultArgs(args) {
+  return Array.isArray(args)
+    && args.length === LEGACY_TERMINAL_SHELL_ARGS.length
+    && args.every((arg, index) => arg === LEGACY_TERMINAL_SHELL_ARGS[index])
+}
 
 /**
  * The ONLY historical name we may rewrite (v0.29.1). v0.29.0 wrote `'bash'`,
@@ -130,7 +154,18 @@ export function planTerminalAdopt({ platform, enabled, resolved, current }) {
     return { action: 'adopt', shell: terminalShellProfile(resolved.trim()), reason: 'the terminal has no shell configured; offering the verified Git Bash' }
   }
   if (normalizeBashPath(current.path) === normalizeBashPath(resolved)) {
+    // Only OUR OWN previous default args (`['-i']`) gain `--login` (issue
+    // #67). Custom args are left untouched, just like custom names.
+    const upgradeArgs = isLegacyDefaultArgs(current.args)
     if (current.name === TERMINAL_SHELL_NAME) {
+      if (upgradeArgs) {
+        return {
+          action: 'update-args',
+          current,
+          shell: { ...current, args: [...TERMINAL_SHELL_ARGS] },
+          reason: 'the terminal runs our earlier default args [-i] without a login shell, so LANG/locale is unset (issue #67) — adding --login',
+        }
+      }
       return { action: 'unchanged', current, reason: 'the terminal already uses this Git Bash under the right name' }
     }
     // Only OUR OWN legacy default is migrated: v0.29.0 wrote `name: 'bash'`,
@@ -140,7 +175,7 @@ export function planTerminalAdopt({ platform, enabled, resolved, current }) {
       return {
         action: 'rename',
         current,
-        shell: { ...current, name: TERMINAL_SHELL_NAME },
+        shell: { ...current, name: TERMINAL_SHELL_NAME, args: upgradeArgs ? [...TERMINAL_SHELL_ARGS] : current.args },
         reason: 'the terminal runs this Git Bash under our own legacy label "'
           + LEGACY_TERMINAL_SHELL_NAME + '" — renaming it to "' + TERMINAL_SHELL_NAME
           + '" so it cannot be confused with the WSL candidate',
@@ -183,13 +218,13 @@ export async function adoptTerminalShell(editor, { platform, enabled, resolved }
   }
   const current = currentTerminalShell(row)
   const plan = planTerminalAdopt({ platform, enabled, resolved, current })
-  if (plan.action !== 'adopt' && plan.action !== 'rename') {
+  if (plan.action !== 'adopt' && plan.action !== 'rename' && plan.action !== 'update-args') {
     return { status: plan.action, current, detail: plan.reason }
   }
-  // `rename` keeps the profile the user already has and only rewrites the
-  // label; `adopt` writes the full profile. Both go through the same
-  // read-back verification below.
-  const renamed = plan.action === 'rename'
+  // `rename` / `update-args` keep the verified path and only rewrite the
+  // plugin-owned fields named by the plan; `adopt` writes the full profile.
+  // All three go through the same read-back verification below.
+  const status = plan.action === 'adopt' ? 'adopted' : (plan.action === 'rename' ? 'renamed' : 'args-updated')
   if (typeof editor.edit !== 'function') {
     return { status: 'write-failed', current, detail: 'the config editor exposes no edit()' }
   }
@@ -209,16 +244,20 @@ export async function adoptTerminalShell(editor, { platform, enabled, resolved }
   const written = currentTerminalShell(after)
   const pathOk = written !== undefined && normalizeBashPath(written.path) === normalizeBashPath(plan.shell.path)
   const nameOk = written !== undefined && written.name === plan.shell.name
-  if (!pathOk || !nameOk) {
+  const argsOk = written !== undefined
+    && Array.isArray(written.args)
+    && written.args.length === plan.shell.args.length
+    && written.args.every((arg, index) => arg === plan.shell.args[index])
+  if (!pathOk || !nameOk || !argsOk) {
     return {
       status: 'write-failed',
       current,
       detail: 'the write did not stick: the terminal row reads '
         + (written === undefined ? '(no shell)' : '"' + written.path + '" as "' + written.name + '"')
-        + (pathOk ? '' : ' [path mismatch]') + (nameOk ? '' : ' [name mismatch]'),
+        + (pathOk ? '' : ' [path mismatch]') + (nameOk ? '' : ' [name mismatch]') + (argsOk ? '' : ' [args mismatch]'),
     }
   }
-  return { status: renamed ? 'renamed' : 'adopted', path: plan.shell.path, current, name: plan.shell.name }
+  return { status, path: plan.shell.path, current, name: plan.shell.name }
 }
 
 /**
@@ -230,10 +269,13 @@ export async function adoptTerminalShell(editor, { platform, enabled, resolved }
 export function terminalAdoptReport(result) {
   switch (result.status) {
     case 'adopted':
-      return 'official sidebar terminal switched to Git Bash: ' + result.path + ' (name "' + TERMINAL_SHELL_NAME + '", args -i) — new terminals use it immediately, already-open ones keep their shell'
+      return 'official sidebar terminal switched to Git Bash: ' + result.path + ' (name "' + TERMINAL_SHELL_NAME + '", args --login -i) — new terminals use it immediately, already-open ones keep their shell'
     case 'renamed':
       return 'official sidebar terminal renamed to "' + TERMINAL_SHELL_NAME + '" (was displaying as "' + (result.current ? result.current.name : '?')
         + '", same Git Bash path ' + result.path + ') — the entry is no longer confusable with the WSL candidate'
+    case 'args-updated':
+      return 'official sidebar terminal Git Bash args updated to --login -i at ' + result.path
+        + ' (was ' + JSON.stringify(result.current ? result.current.args : []) + ') — a login shell loads /etc/profile so LANG is set for Chinese output (issue #67); already-open terminals keep their shell'
     case 'unchanged':
       return 'official sidebar terminal already uses this Git Bash: ' + (result.current ? result.current.path : '') + ' (nothing written)'
     case 'kept-user-choice':
@@ -243,7 +285,7 @@ export function terminalAdoptReport(result) {
     case 'write-failed':
       return 'official sidebar terminal adoption FAILED — ' + result.detail
         + ' | next steps: (1) the new-terminal shell is UNCHANGED, so dsh keeps its own resolution;'
-        + ' (2) set the terminal by hand: add `shell: { path: <git-bash>, name: bash, args: [\'-i\'] }` to the'
+        + ' (2) set the terminal by hand: add `shell: { path: <git-bash>, name: "Git Bash", args: [\'--login\', \'-i\'] }` to the'
         + ' `terminal-controller` row in the profile patch and restart dsh;'
         + ' (3) or turn this plugin\'s "autoTerminalShell" switch off to stop the attempts;'
         + ' (4) the full cause is in the lines above.'

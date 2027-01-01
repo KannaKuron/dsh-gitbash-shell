@@ -3,6 +3,23 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
+## v0.63.2 — 2027-01-02
+
+**类型**: fix（修复 [issue #67](https://github.com/KannaKuron/dsh-gitbash-shell/issues/67)，感谢报告者 [@pingseran](https://github.com/pingseran)）
+
+- **侧栏终端乱码根因（真机复现）**：插件接管官方侧栏终端（`terminal-controller`）时写入的 `args` 是 `['-i']`（非 login shell），bash 不读取 `/etc/profile`，于是跳过 `/etc/profile.d/lang.sh:19` 的 `test -z "${LC_ALL:-${LC_CTYPE:-$LANG}}" && export LANG=$(exec /usr/bin/locale -uU)`。实测本机 Windows Git Bash：`-i` 下 `LANG` / `LC_ALL` / `LC_CTYPE` 全部为空（locale 回退 C，中文文件名排序退化为字节序），`--login -i` 下 `LANG=zh_CN.UTF-8`，与报告者给出的解法一致。
+- **默认参数改为 `['--login', '-i']`**（`TERMINAL_SHELL_ARGS`，`src/terminal-shell.js`）：**仅限交互式侧栏终端**；模型非交互命令工具 `src/shell.js` 保持非 login 不变（issue #37：`-l` 会 `cd $HOME`、重排 PATH 并把 profile 输出混进命令 stdout），冒烟既有 `no login-shell argv` 断言原样保留。
+- **存量迁移严格限定在插件自己写出的旧默认值（§4i 用户选择不覆盖纪律）**：
+  - 新增 `LEGACY_TERMINAL_SHELL_ARGS = ['-i']`；只有 `args` **恰好等于** `['-i']` 才视为插件旧默认并升级为 `['--login', '-i']`。
+  - `name` 为 `'Git Bash'` 且 `args` 为 `['-i']`：新增 `update-args` 动作（返回状态 `args-updated`），只改 `args`、不动 path/name/其它行配置。
+  - `name` 为历史默认 `'bash'`（`rename`）：改名同时若 `args` 也是旧默认 `['-i']` 则一并升级；自定义 `args` 原样保留。
+  - 其它任何 `args`（`[]`、`['-l']`、`['-i','--norc']` 等）以及用户自起名字（`kept-user-name`）**一律零写入**。
+  - 读回校验扩展为 `path` + `name` + `args` 三项，不符返回 `write-failed` 并标出 `[path mismatch]` / `[name mismatch]` / `[args mismatch]`；迁移后再次执行为 `unchanged`（幂等，patch 不变）。
+  - 仍只经官方 `configEditor.edit()` 写入并读回验证，新开的侧栏终端立即生效、无需重启 DSH；已打开的终端保持原 shell。
+- **边界如实说明**：若用户自行起过显示名（非 `Git Bash`/`bash`），按「用户选择绝不覆盖」纪律不会自动改；需要时在 profile `cordis.patch.yml` 的 `terminal-controller.config.shell.args` 手动加 `--login` 或清空 `shell` 字段。README 中英文与 AGENTS.md §4i 已同步。
+- **测试与验证**：`tests/smoke.mjs` 侧栏终端用例扩至 **9 项**（更新未配置接管与改名迁移期望，新增 issue #67 专项：`update-args`/`args-updated`、二次执行 `unchanged` 零写入幂等、`sticky:false` 触发 `[args mismatch]`、5 组自定义 args 全部零写入、`kept-user-name` 不动）；专项 9/9 通过，本机 Windows `npm test` 全套测试文件全绿（exit 0）。
+- 相关链接：[issue #67](https://github.com/KannaKuron/dsh-gitbash-shell/issues/67)、[Release v0.63.2](https://github.com/KannaKuron/dsh-gitbash-shell/releases/tag/v0.63.2)
+
 ## v0.63.1 — 2026-12-31
 
 **类型**: fix（仅测试修复，无生产行为变更）

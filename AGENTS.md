@@ -309,23 +309,32 @@
        日志必须给出可执行下一步;⑥ **回退语义**:关开关只阻止**以后**的写入,**不会**删除已写入的字段 ——
        要彻底恢复原样需删掉该行 `shell` 字段并重启(README 与 21 语言 hint 都写明);⑦ 未改 `shellCandidates` ⇒
        菜单里仍可能列出解析到 WSL 的候选 `bash`,被改的是**默认项** —— 文档必须如实说明,别让用户以为整条菜单被换掉。
-     - **只写空的**:该行没有自己的 shell ⇒ 写 `{path, name:'Git Bash', args:['-i']}`(`-i` 与官方 `profile()` 对 bash 的默认一致);
+     - **只写空的**:该行没有自己的 shell ⇒ 写 `{path, name:'Git Bash', args:['--login','-i']}`
+       (`-i` 与官方 `profile()` 一致;`--login` 自 v0.63.2 起加入,issue #67:`--login` 读 `/etc/profile`
+       设置 `LANG`,实测非 login 下 `LANG` 为空回退 C locale 导致中文乱码,`--login -i` 下 `LANG=zh_CN.UTF-8`。
+       **仅限交互式侧栏终端**:agent 非交互命令工具 `src/shell.js` 仍严禁 login argv,见 issue #37);
        已指向别处 ⇒ **绝不覆盖**,只记日志并说明怎么交还。
      - **显示名必须是 `Git Bash`(v0.29.1,用户实测)**:官方 `shellCandidates` 里那条 `bash` 在 PATH 命中
        `C:\Windows\System32\bash.exe` 的机器上会解析到 **WSL**,于是「新建终端」菜单里出现**两条 `bash`**,用户分不清
        ("新增的gitbash显示名称得是gitbash,不然回合wsl的混了")。`name` 只是 `TerminalShell.name` **显示名**,不影响
        解析/执行,但**必须**与 WSL 候选区分开;`shellCandidates` 仍不动。
-     - **只迁移"我们自己写下的旧默认名"**:`name` 恰为 `LEGACY_TERMINAL_SHELL_NAME = 'bash'`(v0.29.0 的默认值)
-       ⇒ 新增 `rename` 动作**只改 `name`**(path/args 原样保留),同样**写回后读回校验**(路径与名字都要对),
-       不符 ⇒ `write-failed`;迁移后再跑仍是 `unchanged`(**幂等**,patch md5 不变)。
-       **其它任何名字**(`My Bash`、`Git`、用户手改、空名)⇒ 新状态 `kept-user-name`,**不写、不动** ——
-       与"path 指向别处"同级:用户显式起的名就是用户选择,而且自定义名本来也不会与 WSL 候选混淆(Lead 裁决 2026-09-26)。
+     - **只迁移"我们自己写下的旧默认名/旧默认参数"**:
+       - `args` 只有**恰好等于** `LEGACY_TERMINAL_SHELL_ARGS = ['-i']`(v0.29.0–v0.63.1 本插件默认值)才升级为
+         `['--login','-i']`;其它任何 `args`(`[]`、`['-l']`、`['-i','--norc']` 等)都是用户配置,**绝不改动**。
+       - `name` 恰为 `TERMINAL_SHELL_NAME = 'Git Bash'` 且 `args` 为旧默认 `['-i']` ⇒ `update-args` 动作
+         (**只改 `args`**,path/name 不动),返回状态 `args-updated`。
+       - `name` 恰为 `LEGACY_TERMINAL_SHELL_NAME = 'bash'`(v0.29.0 的默认值)⇒ `rename` 动作改 `name` 为 `Git Bash`,
+         若 `args` 同时是旧默认 `['-i']` 则一并升级(否则 `args` 原样保留),返回状态 `renamed`。
+       - 迁移同样**写回后读回校验**(path/name/args 三项都要对),不符 ⇒ `write-failed`(`[path mismatch]`/`[name mismatch]`/`[args mismatch]`);
+         迁移后再跑仍是 `unchanged`(**幂等**,patch md5 不变)。
+       - **其它任何名字**(`My Bash`、`Git`、用户手改、空名)⇒ 状态 `kept-user-name`,**不写、不动**(即使 args 是 `['-i']` 也不写) ——
+         与"path 指向别处"同级:用户显式起的名就是用户选择(Lead 裁决 2026-09-26)。此类用户如需修复可自行加 `--login` 或清空该 shell 字段。
      - **绝不写没验证过的路径**:`resolveShell` 用 `resolveExecutable()` 校验配置路径,失败**没有回退**、直接让「新建终端」启动失败
        ⇒ 只允许写 `src/bash-path.js` 判据全过的 Git Bash。**写入后必须读回校验**,不符 ⇒ `write-failed` + fail-loud。
      - `shellCandidates` 不动(配置的 shell 恒排首位);菜单里可能仍有一条候选 `bash`(解析到 WSL)属预期。
      - 开关 `autoTerminalShell`(volatile,默认 **ON**);文案 21 语言
        `term.label`/`term.hint`。原 `adoptSidebarShell`(dsh-better-sidebar 通道)**保持独立**,两条互不干扰。
-     - 改动必须跑冒烟里的「sidebar terminal」六例 + 真机五态(空→写 `name: Git Bash` / **历史 `bash` 名字→改名迁移** /
+     - 改动必须跑冒烟里的「sidebar terminal」九例(含旧默认 `['-i']` args 迁移与自定义 args 保护)+ 真机五态(空→写 `name: Git Bash` / **历史 `bash` 名字→改名迁移** /
        同值→不写且 patch md5 未变 / 异值→不写 / 开关关→不写),并保留 README 的三步复验清单。
      - **better-sidebar 0.21+ 的 `terminalShell` 已删除(issue #47,v0.55.1)**: 对方的终端标签现在用
        `webTerminals` 终端服务的浏览器本地 shell 偏好(`selectShell`),与官方终端菜单同源。宿主半在

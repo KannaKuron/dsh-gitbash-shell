@@ -1720,12 +1720,13 @@ function fakeEditor(options = {}) {
 test('sidebar terminal: an unset shell is adopted with the official bash profile', async () => {
   const { adoptTerminalShell, terminalAdoptReport, TERMINAL_SHELL_ARGS, TERMINAL_SHELL_NAME } = await import('../src/terminal-shell.js')
   assert.equal(TERMINAL_SHELL_NAME, 'Git Bash', 'the display name is Git Bash, never bare bash (v0.29.1)')
+  assert.deepEqual(TERMINAL_SHELL_ARGS, ['--login', '-i'], 'login shell so /etc/profile sets LANG for Chinese output (issue #67)')
   const editor = fakeEditor({ extra: { scrollback: 1000 } })
   const result = await adoptTerminalShell(editor, { platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe' })
   assert.equal(result.status, 'adopted')
   assert.equal(editor.calls.length, 1, 'exactly one write')
-  assert.deepEqual(editor.calls[0].shell, { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['-i'] })
-  // the profile matches the official `profile()` convention for a bash path…
+  assert.deepEqual(editor.calls[0].shell, { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['--login', '-i'] })
+  // interactive -i from official profile() plus --login for locale env (issue #67)
   assert.deepEqual(editor.calls[0].shell.args, TERMINAL_SHELL_ARGS)
   // …and every other row config field survives the merge
   assert.equal(editor.calls[0].scrollback, 1000, 'unrelated config keys are preserved')
@@ -1736,7 +1737,7 @@ test('sidebar terminal: an unset shell is adopted with the official bash profile
 test('sidebar terminal: same path is left alone, another path is never overwritten', async () => {
   const { adoptTerminalShell, terminalAdoptReport } = await import('../src/terminal-shell.js')
   // already ours under the right name (case/separator-insensitive) → no write at all
-  const same = fakeEditor({ shell: { path: 'q:\\git\\bin\\BASH.EXE', name: 'Git Bash', args: ['-i'] } })
+  const same = fakeEditor({ shell: { path: 'q:\\git\\bin\\BASH.EXE', name: 'Git Bash', args: ['--login', '-i'] } })
   const unchanged = await adoptTerminalShell(same, { platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe' })
   assert.equal(unchanged.status, 'unchanged')
   assert.equal(same.calls.length, 0, 'idempotent: nothing written')
@@ -1849,12 +1850,13 @@ test('sidebar terminal: writes go through the official editor only — no fs pat
 test('sidebar terminal: a historical `bash` label is migrated to Git Bash, then stays put', async () => {
   const { adoptTerminalShell, terminalAdoptReport, planTerminalAdopt } = await import('../src/terminal-shell.js')
   // v0.29.0 wrote `name: 'bash'` — the whole point of v0.29.1 is that an
-  // existing install gets renamed WITHOUT touching path or args.
+  // existing install gets renamed without touching its path; since issue #67
+  // our own legacy `['-i']` default also gains `--login`.
   const editor = fakeEditor({ shell: { path: 'Q:/Git/bin/bash.exe', name: 'bash', args: ['-i'] }, extra: { scrollback: 1000 } })
   const renamed = await adoptTerminalShell(editor, { platform: 'win32', enabled: true, resolved: 'q:\\git\\bin\\bash.exe' })
   assert.equal(renamed.status, 'renamed')
   assert.equal(editor.calls.length, 1, 'exactly one write for the migration')
-  assert.deepEqual(editor.calls[0].shell, { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['-i'] }, 'only the name changes')
+  assert.deepEqual(editor.calls[0].shell, { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['--login', '-i'] }, 'name migrates and legacy args gain --login; path unchanged')
   assert.equal(editor.calls[0].scrollback, 1000, 'unrelated row config preserved')
   assert.equal(editor.state.config.shell.path, 'Q:/Git/bin/bash.exe', 'the path is left exactly as it was')
   assert.match(terminalAdoptReport(renamed), /renamed to "Git Bash"/)
@@ -1875,6 +1877,44 @@ test('sidebar terminal: a historical `bash` label is migrated to Git Bash, then 
   const stuck = await adoptTerminalShell(notSticky, { platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe' })
   assert.equal(stuck.status, 'write-failed')
   assert.match(stuck.detail, /name mismatch/)
+})
+
+test('sidebar terminal: our own legacy [-i] args migrate to [--login, -i], custom args never rewritten (issue #67)', async () => {
+  const { adoptTerminalShell, terminalAdoptReport, planTerminalAdopt } = await import('../src/terminal-shell.js')
+  // name is already ours ('Git Bash'), args are our pre-v0.63.2 default ['-i'] → upgrade args only
+  const editor = fakeEditor({ shell: { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['-i'] }, extra: { scrollback: 500 } })
+  const upgraded = await adoptTerminalShell(editor, { platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe' })
+  assert.equal(upgraded.status, 'args-updated')
+  assert.equal(editor.calls.length, 1, 'exactly one write for args migration')
+  assert.deepEqual(editor.calls[0].shell, { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['--login', '-i'] })
+  assert.equal(editor.calls[0].scrollback, 500, 'unrelated row config preserved')
+  assert.match(terminalAdoptReport(upgraded), /args updated to --login -i/)
+  assert.match(terminalAdoptReport(upgraded), /issue #67/)
+  // second run over the migrated row is a no-op (idempotent → patch md5 stable)
+  const again = await adoptTerminalShell(editor, { platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe' })
+  assert.equal(again.status, 'unchanged')
+  assert.equal(editor.calls.length, 1, 'no second write after args migration')
+  // pure decision action
+  assert.equal(planTerminalAdopt({
+    platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe',
+    current: { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['-i'] },
+  }).action, 'update-args')
+
+  // read-back check covers args: a non-sticky args write is a failure, never reported as upgraded
+  const notSticky = fakeEditor({ shell: { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: ['-i'] }, sticky: false })
+  const stuck = await adoptTerminalShell(notSticky, { platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe' })
+  assert.equal(stuck.status, 'write-failed')
+  assert.match(stuck.detail, /\[args mismatch\]/)
+  assert.match(terminalAdoptReport(stuck), /adoption FAILED/)
+
+  // ANY args array other than our exact ['-i'] default belongs to the user and is never touched
+  for (const customArgs of [[], ['-l'], ['-i', '-l'], ['--login'], ['-i', '--norc']]) {
+    const custom = fakeEditor({ shell: { path: 'Q:/Git/bin/bash.exe', name: 'Git Bash', args: customArgs } })
+    const kept = await adoptTerminalShell(custom, { platform: 'win32', enabled: true, resolved: 'Q:/Git/bin/bash.exe' })
+    assert.equal(kept.status, 'unchanged', JSON.stringify(customArgs) + ' is not our legacy default → unchanged')
+    assert.equal(custom.calls.length, 0, 'zero writes for custom args ' + JSON.stringify(customArgs))
+    assert.deepEqual(custom.state.config.shell.args, customArgs, 'custom args untouched')
+  }
 })
 
 test('sidebar terminal: a name the USER chose is never rewritten', async () => {

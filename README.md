@@ -36,7 +36,7 @@ dsh plugin --profile web add dsh-gitbash-shell
 
 ## 恢复默认设置与卸载
 
-- **侧栏终端**：关闭「自动接管侧栏终端」只会阻止后续更改。若要撤回插件设置的默认值，请从当前配置的 `cordis.patch.yml` 中移除插件写入的 `terminal-controller` 下的 `shell` 字段，再重启 DSH。
+- **侧栏终端**：关闭「自动接管侧栏终端」只会阻止后续更改。若要撤回插件设置的默认值，请从当前配置的 `cordis.patch.yml` 中移除插件写入的 `terminal-controller` 下的 `shell` 字段，再重启 DSH。插件默认写入 `args: ['--login', '-i']`（加载 `/etc/profile` 以设置 UTF-8 语言环境，避免中文乱码）；若终端仍是插件早前写入的旧默认 `['-i']` 且显示名为 `Git Bash`，升级后运行时会自动补上 `--login`（新开的终端立即生效，无需重启 DSH）。自定义参数或自起显示名的配置不会被改动。
 - **全局 PTC SDK**：默认关闭，不覆盖 `preset-minimal`。如果启用过，**卸载前先关开关**，趁 DSH 仍在运行时检查日志。`lifted-partial` 表示只恢复了部分设置，手动改过的内容会保留。
 
 桌面端从插件页卸载。Web 端运行以下命令并重启 DSH：
