@@ -786,10 +786,9 @@
 2. **更新 `CHANGELOG.md`**(新版本条目,随版本提交——见「变更记录纪律」);
 3. `npm version minor|patch`(能力变化 minor,修复 patch);
 4. `git push --tags`;
-5. `gh release create <tag>`(notes 带安装命令与变更摘要)——published 事件自动触发 npm publish;
+5. `gh release create <tag>`(notes 带安装命令与变更摘要)——published 事件自动触发 npm publish。**发版后先等再查(2027-01-01 纪律)**:workflow 绿(`+ dsh-gitbash-shell@<版本>`)后 npm 官方源仍需几十秒到几分钟异步处理才可见,先自然等 30–60 秒再查 `https://registry.npmjs.org/dsh-gitbash-shell/<版本>`,404/旧版就每 15–20 秒轮询耐心等满 3–5 分钟,**禁止一查不到就以为没发出去而重发**;官网 200 后才做下一步 npmmirror 同步;
 6. **触发 npmmirror 同步**(机器默认 registry 是 npmmirror,不触发要等它自行同步,
    期间 `dshmarket`/pnpm 对新版本号解析会报 ERR_PNPM_NO_MATCHING_VERSION):
    `curl -X PUT https://registry.npmmirror.com/dsh-gitbash-shell/sync`;
-   注意 pnpm 的 `minimumReleaseAge` 冷却:刚 publish 的版本要等几分钟才能被任何
-   `dsh plugin add`/profile 依赖解析接受(profile 级操作重解析整个 lockfile,单个过新版本会拒掉整个操作);
+   注意:`minimumReleaseAge` 冷却已全局关闭(0),不需要再等年龄窗口;PUT 同步后镜像本身有数秒到数十秒延迟,隔 5–10 秒轮询镜像版本 URL 直到 200 再执行 `dsh plugin add`。
 7. 用户侧更新 = `dsh plugin --profile <name> add dsh-gitbash-shell`(npm 包名);host 半变更需重启 DSH。
