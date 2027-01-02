@@ -26,7 +26,6 @@ import {
   detectTerminalBundle,
   detectTerminalPanelState,
   legacyRowsToLift,
-  planTerminalBundleAdopt,
   planTerminalPanelAdopt,
   readPatchRow,
   terminalBundleReport,
@@ -47,74 +46,6 @@ async function realYaml() {
   }
   return undefined
 }
-
-test('plan: off-platform is a skip', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, platform: 'linux' })
-  assert.equal(plan.action, 'skip-platform')
-})
-
-test('plan: bundle absent is its own state and writes nothing', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, mounted: false })
-  assert.equal(plan.action, 'bundle-absent')
-})
-
-test('plan: autoTerminalShell off skips', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, enabled: false })
-  assert.equal(plan.action, 'skip-disabled')
-})
-
-test('plan: unresolved bash skips', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, resolved: '' })
-  assert.equal(plan.action, 'skip-unresolved')
-})
-
-test('plan: fresh adopt writes bash row and a disabling pwsh row', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: {} })
-  assert.equal(plan.action, 'adopt')
-  assert.equal(plan.bash.disabled, false)
-  assert.equal(plan.bash.shellPath, BASH_PATH)
-  assert.deepEqual(plan.pwsh, { disabled: true })
-})
-
-test('plan: adopt keeps an existing user pwsh row alone', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: { pwsh: { disabled: false } } })
-  assert.equal(plan.action, 'adopt')
-  assert.equal(plan.pwsh, undefined)
-  assert.match(plan.reason, /pwsh-backend row already exists/)
-})
-
-test('plan: an explicit bash disable is a user choice', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: { bash: { disabled: true } } })
-  assert.equal(plan.action, 'kept-user-choice')
-})
-
-test('plan: a non-literal bash field is never replaced by a literal', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: { bash: { opaque: true } } })
-  assert.equal(plan.action, 'kept-user-choice')
-  assert.match(plan.reason, /!!js/)
-})
-
-test('plan: enabled bash row without shellPath gets completed', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: { bash: { disabled: false } } })
-  assert.equal(plan.action, 'update-shellpath')
-  assert.equal(plan.bash.shellPath, BASH_PATH)
-})
-
-test('plan: a different shellPath is a user choice', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: { bash: { disabled: false, shellPath: 'C:/Git/usr/bin/bash.exe' } } })
-  assert.equal(plan.action, 'kept-user-choice')
-})
-
-test('plan: our exact shape is unchanged', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: { bash: { disabled: false, shellPath: BASH_PATH }, pwsh: { disabled: true } } })
-  assert.equal(plan.action, 'unchanged')
-})
-
-test('plan: our bash row with pwsh still enabled is unchanged with a note', () => {
-  const plan = planTerminalBundleAdopt({ ...GOOD, rows: { bash: { disabled: false, shellPath: BASH_PATH }, pwsh: { disabled: false } } })
-  assert.equal(plan.action, 'unchanged')
-  assert.match(plan.reason, /pwsh backend row is also enabled/)
-})
 
 test('panel plan: a fresh alpha.3 panel gets preferredShells bash', () => {
   const plan = planTerminalPanelAdopt({ ...GOOD, panel: 'active', rows: {} })
@@ -160,8 +91,8 @@ test('panel plan: a non-literal preferredShells condition is never replaced', ()
 test('panel plan: a disabled panel is not resurrected as per-backend rows', () => {
   const plan = planTerminalPanelAdopt({ ...GOOD, panel: 'disabled', rows: {} })
   assert.equal(plan.action, 'panel-disabled')
-  const legacy = planTerminalPanelAdopt({ ...GOOD, panel: 'absent', rows: {} })
-  assert.equal(legacy.action, 'legacy-generation')
+  const absent = planTerminalPanelAdopt({ ...GOOD, panel: 'absent', rows: {} })
+  assert.equal(absent.action, 'panel-absent')
 })
 
 test('panel plan: the shared gates still apply', () => {
@@ -250,128 +181,12 @@ test('writer: refuses to edit a non-sequence patch', async (t) => {
   assert.equal(h.wrote(), 0)
 })
 
-test('writer: adopts onto an empty patch and verifies by reread', async (t) => {
-  const yaml = await realYaml()
-  if (!yaml) { t.skip('no real yaml module on this machine'); return }
-  const h = harness(yaml, { initial: '[]\n' })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-  assert.equal(result.status, 'adopted')
-  assert.equal(h.wrote(), 1)
-  const text = readFileSync(h.patchPath, 'utf8')
-  assert.match(text, new RegExp(`- id: ${TERMINAL_BUNDLE_BASH_ROW}`))
-  assert.match(text, /shellPath: "C:\/Program Files\/Git\/bin\/bash\.exe"/)
-  assert.match(text, new RegExp(`- id: ${TERMINAL_BUNDLE_PWSH_ROW}\\n\\s+disabled: true`))
-})
-
-test('writer: comments and !!js expressions survive the edit', async (t) => {
-  const yaml = await realYaml()
-  if (!yaml) { t.skip('no real yaml module on this machine'); return }
-  const initial = [
-    '# keep me: user header comment',
-    '- id: some-row',
-    '  disabled: !!js process.platform !== \'win32\'',
-    '  config:',
-    '    keep: yes',
-  ].join('\n')
-  const h = harness(yaml, { initial })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-  assert.equal(result.status, 'adopted')
-  const text = readFileSync(h.patchPath, 'utf8')
-  assert.match(text, /# keep me: user header comment/)
-  assert.match(text, /disabled: !!js process\.platform !== 'win32'/)
-  assert.match(text, /keep: yes/)
-})
-
-test('writer: a !!js bash condition is left untouched', async (t) => {
-  const yaml = await realYaml()
-  if (!yaml) { t.skip('no real yaml module on this machine'); return }
-  const initial = [
-    '# user condition',
-    '- id: optional-terminal-bash',
-    "  disabled: !!js process.platform !== 'win32'",
-    '  config:',
-    '    timeoutMs: 1234',
-  ].join('\n')
-  const h = harness(yaml, { initial })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-  assert.equal(result.status, 'kept-user-choice')
-  assert.equal(h.wrote(), 0)
-  assert.equal(readFileSync(h.patchPath, 'utf8'), initial)
-})
-
-test('writer: our exact current shape is left untouched', async (t) => {
-  const yaml = await realYaml()
-  if (!yaml) { t.skip('no real yaml module on this machine'); return }
-  const initial = [
-    '- id: optional-terminal-bash',
-    '  disabled: false',
-    '  config:',
-    "    shellPath: 'C:/Program Files/Git/bin/bash.exe'",
-    '- id: optional-terminal-pwsh',
-    '  disabled: true',
-    '',
-  ].join('\n')
-  const h = harness(yaml, { initial })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-  assert.equal(result.status, 'unchanged')
-  assert.equal(h.wrote(), 0)
-  assert.equal(readFileSync(h.patchPath, 'utf8'), initial)
-})
-
-test('writer: a different shellPath is not overwritten', async (t) => {
-  const yaml = await realYaml()
-  if (!yaml) { t.skip('no real yaml module on this machine'); return }
-  const initial = [
-    '- id: optional-terminal-bash',
-    '  disabled: false',
-    '  config:',
-    '    shellPath: C:/Git/usr/bin/bash.exe',
-  ].join('\n')
-  const h = harness(yaml, { initial })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-  assert.equal(result.status, 'kept-user-choice')
-  assert.equal(h.wrote(), 0)
-})
-
-test('writer: completes an enabled bash row that never got a shellPath', async (t) => {
-  const yaml = await realYaml()
-  if (!yaml) { t.skip('no real yaml module on this machine'); return }
-  const initial = [
-    '# user header',
-    '- id: optional-terminal-bash',
-    '  disabled: false',
-  ].join('\n')
-  const h = harness(yaml, { initial })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-  assert.equal(result.status, 'updated')
-  const text = readFileSync(h.patchPath, 'utf8')
-  assert.match(text, /# user header/)
-  assert.match(text, /shellPath: "C:\/Program Files\/Git\/bin\/bash\.exe"/)
-})
-
-test('writer: pwsh row already enabled by the user stays enabled', async (t) => {
-  const yaml = await realYaml()
-  if (!yaml) { t.skip('no real yaml module on this machine'); return }
-  const initial = [
-    '- id: optional-terminal-pwsh',
-    '  disabled: false',
-  ].join('\n')
-  const h = harness(yaml, { initial })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-  assert.equal(result.status, 'adopted')
-  const text = readFileSync(h.patchPath, 'utf8')
-  assert.doesNotMatch(text, /id: optional-terminal-pwsh[\s\S]*disabled: true\n- id|^- id: optional-terminal-pwsh\n  disabled: true/m)
-  const parsed = currentBundleRows(yaml, yaml.parseDocument(text, { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (v) => v }] }))
-  assert.equal(parsed.pwsh?.disabled, false)
-  assert.equal(parsed.bash?.disabled, false)
-})
-
 test('writer: a failed write leaves the previous bytes standing', async (t) => {
   const yaml = await realYaml()
   if (!yaml) { t.skip('no real yaml module on this machine'); return }
   const initial = '[]\n'
   const h = harness(yaml, { initial, failWrite: true })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
+  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, panel: 'active', patchPath: h.patchPath })
   assert.equal(result.status, 'write-failed')
   assert.equal(readFileSync(h.patchPath, 'utf8'), initial)
 })
@@ -381,7 +196,7 @@ test('writer: a bad reread rolls back', async (t) => {
   if (!yaml) { t.skip('no real yaml module on this machine'); return }
   const initial = '[]\n'
   const h = harness(yaml, { initial, reread: '[]\n' })
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
+  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, panel: 'active', patchPath: h.patchPath })
   assert.equal(result.status, 'write-failed')
   assert.equal(readFileSync(h.patchPath, 'utf8'), initial)
 })
@@ -390,12 +205,12 @@ test('writer: ENOENT starts from an empty sequence', async (t) => {
   const yaml = await realYaml()
   if (!yaml) { t.skip('no real yaml module on this machine'); return }
   const h = harness(yaml, {}) // nothing written first
-  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
+  const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, panel: 'active', patchPath: h.patchPath })
   assert.equal(result.status, 'adopted')
-  assert.match(readFileSync(h.patchPath, 'utf8'), new RegExp(TERMINAL_BUNDLE_BASH_ROW))
+  assert.match(readFileSync(h.patchPath, 'utf8'), new RegExp(TERMINAL_PANEL_ROW))
 })
 
-test('writer: alpha.3 panel generation writes preferredShells bash', async (t) => {
+test('writer: panel generation writes preferredShells bash', async (t) => {
   const yaml = await realYaml()
   if (!yaml) { t.skip('no real yaml module on this machine'); return }
   const h = harness(yaml, { initial: '[]\n' })
@@ -600,7 +415,7 @@ test('writer: a non-literal panel preference is kept untouched', async (t) => {
   } finally { rmSync(h.tmp, { recursive: true, force: true }) }
 })
 
-test('writer: the alpha.3 panel adoption is idempotent', async (t) => {
+test('writer: panel adoption is idempotent', async (t) => {
   const yaml = await realYaml()
   if (!yaml) { t.skip('no real yaml module on this machine'); return }
   const h = harness(yaml, { initial: '[]\n' })
@@ -655,17 +470,4 @@ test('detectTerminalBundle reads the tool row through the loader service', async
     },
   }
   assert.equal(await detectTerminalBundle(disabledCtx), false)
-})
-
-test('writer: filling shellPath preserves every other terminal option and comments', async () => {
-  const yaml = await realYaml()
-  assert.ok(yaml, 'portable test dependency or selected installed host supplies yaml')
-  const h = harness(yaml, { initial: '- id: optional-terminal-bash\n  disabled: false\n  config:\n    # user tuning\n    timeoutMs: 98765\n    scrollbackLines: 4321\n    shellArgs: [--noprofile, --norc, -i]\n' })
-  try {
-    const result = await adoptTerminalBundlePatch(h.io, { ...GOOD, patchPath: h.patchPath })
-    assert.equal(result.status, 'updated')
-    const config = yaml.parse(h.last())[0].config
-    assert.deepEqual(config, { timeoutMs: 98765, scrollbackLines: 4321, shellArgs: ['--noprofile', '--norc', '-i'], shellPath: BASH_PATH })
-    assert.match(h.last(), /# user tuning/)
-  } finally { rmSync(h.tmp, { recursive: true, force: true }) }
 })

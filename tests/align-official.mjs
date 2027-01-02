@@ -1,37 +1,18 @@
 /**
- * dsh-gitbash-shell — official-preset alignment evidence (AGENTS.md §9①).
+ * dsh-gitbash-shell — official-preset alignment evidence.
  *
- * Compares the declarative composition data in src/compositions.js against the
- * preset texts the AUTHORITATIVE dsh checkout ships, row by row:
- * id sequence, nesting depth, `name`, group flags and `disabled` semantics.
- * It is deliberately NOT part of `npm test`: it needs a dsh source checkout,
- * which a user's machine does not have.
+ * Compares src/compositions.js against the official preset texts shipped by a
+ * supported host (dsh >=0.4.0-rc.2): row id sequence, depth, name, group flags
+ * and disabled semantics. Not part of npm test (needs an installed host).
  *
- *   node tests/align-official.mjs [/path/to/deepseek-harness]
- *   DSH_HARNESS_SRC=/path/to/deepseek-harness node tests/align-official.mjs
+ *   DSH_PRESET_DIR=/path/to/node_modules/@deepseek-ai/dsh-web-app/presets node tests/align-official.mjs
+ *   node tests/align-official.mjs /path/to/deepseek-harness
  *
- * Three host generations are supported. The audit pins the declared minimum
- * 0.2.2-rc.1, a later 0.2.2-rc.5 release, 0.3.0-rc.2, 0.4.0-alpha.1 (whose pins also cover 0.4.0-alpha.2), and 0.4.1-alpha.1, then
- * picks the row dialect by host content:
- *
- *   dsh-v0.4.1-alpha.1: tool-cua in standard/ptc, tool-cordis in ptc too,
- *                    ptc plugin-market on profile context, no cordis preset.
- *   dsh-v0.4.0-alpha.1: progress-updates after persona, root-level subagent
- *                    tools without the retired workflow engine rows.
- *   dsh-v0.3.0-rc.1  (and 0.2.3-alpha.4): tool-registry-ptc, tool-document,
- *                    tool-cordis on standard, plugin-manager gated on profile
- *                    context everywhere.
- *   dsh-v0.2.2-rc.1: tool-executor-ptc without the later tool-office row.
- *   dsh-v0.2.2-rc.5: tool-executor-ptc, tool-office, no tool-cordis on
- *                    standard, PTC hard-disables plugin-manager.
- *
- * The rc.1 checkout is read from packages/bundle/web-app/presets/; an
- * installed CLI's preset directory can be passed directly with
- * DSH_PRESET_DIR=/…/node_modules/@deepseek-ai/dsh-web-app/presets. The pinned
- * PRESET_SHA256 map records the host revisions this plugin was verified
- * against. A mismatch is not automatically a bug — it means the host preset
- * text CHANGED and every variant must be re-diffed by hand before this file's
- * pins are updated (the drift this script exists to catch).
+ * Two supported layouts exist, distinguished by row identity:
+ *   dsh-v0.4.1-alpha.1 (also covers 0.4.1-alpha.2): tool-cua row present,
+ *     ptc carries tool-cordis, no cordis preset.
+ *   dsh-v0.4.0-rc.2: progress-updates and root subagents, tool-document,
+ *     cordis preset present, no tool-cua row.
  */
 
 import { createHash } from 'node:crypto'
@@ -39,63 +20,31 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { minimalPluginsFor, pluginsFor } from '../src/compositions.js'
 
-/** Host preset texts this plugin is verified against, per generation.
- * rc.1 vs alpha.4 kept every row identical; only the preset `order` front
- * matter moved (chat takes order 2) and a chat.patch.yml was added, which is
- * why the standard pin carries over. Optional rows (time-context,
- * tool-schedule, plugin-market, compaction, office/document) are package-probed
- * at runtime, so oursOf passes the full-probe hostExtras set below. */
 const GENERATIONS = {
-  // 0.4.1 added tool-cua to standard/ptc, moved tool-cordis into ptc, gated
-  // ptc's plugin-market on profileContext and removed cordis.patch.yml.
+  // 0.4.1-alpha.1 and 0.4.1-alpha.2 ship byte-identical preset files.
   'dsh-v0.4.1-alpha.1': {
     standard: 'f5e0924098716d3734353116584e615d0f2669012c90173c6b3edf025a19cc97',
     ptc: '948fa9f1932f348c6b640f8fdba4c2d6f2e10f30b042a405ebdbf6ff33906edf',
     minimal: '7479cef6c98f8fcdae9aec8ed21f93f07edcb1429de6df00a3f026ce98534734',
   },
-  // 0.4.0-alpha.2 reuses these exact sha256 pins: all four official preset
-  // texts in dsh-v0.4.0-alpha.2 are byte-identical to dsh-v0.4.0-alpha.1.
-  'dsh-v0.4.0-alpha.1': {
+  // 0.4.0-rc.2 preset files are byte-identical to 0.4.0-alpha.1 (and the
+  // built-in cordis preset still exists on this floor).
+  'dsh-v0.4.0-rc.2': {
     standard: '9319099c4137596bee93ce923f8b87ccb5144d99ebdd8c72748cd8b70c834358',
     cordis: 'd55232524b2c635732be53bae96ec1a7d5d8e63df6518e2324d35359ab4398e0',
     ptc: 'ad708c3b4e9734f90539e2b789838a3d2f049b3e079f89fab0341becde2f945a',
     minimal: 'fe16a3f788cda556b6c03029e4310a01e666ba749a26eca657911a1e3a71afc2',
   },
-  'dsh-v0.2.2-rc.1': {
-    standard: '3006cc3780cddaa7fb0089e5854e6bbef4409cf1d425930fd835226b95660afd',
-    cordis: '0e8f611644b3c36249808c4d7eb7a40d78006d04da6b55eef1a42797a5a34355',
-    ptc: 'ce02148b1fd575cc93071744180468cd305bdcd50dbfdd3b9b0605c5281d283d',
-    minimal: 'a2a9ba1c9c392a45466708f18bc0aefbf300577f9b544dc06049f73a8a5b3267',
-  },
-  'dsh-v0.3.0-rc.1': {
-    standard: 'c218f397bd59dc25064388c06e0940d21d6bf303bb8e2575c23eda283fbb6a2a',
-    cordis: '43cdb2f654f0cc19da79da62cd3940215114b3ca298321ca6b1ec33aedccd3ca',
-    ptc: '79beac32279a727eb87dff00d0711b0ab993bd2ce079a93c503144692b28f92a',
-    minimal: 'fe16a3f788cda556b6c03029e4310a01e666ba749a26eca657911a1e3a71afc2',
-  },
-  'dsh-v0.2.2-rc.5': {
-    standard: 'e40bb192ed3b835312c2acd2ccd64d3bc4b85f80a7bc95b132cb18fbee190b5d',
-    cordis: '6be896c3d4885f395bf1856753f454cf725709ffdddcc57f1e6b8d8c07181f34',
-    ptc: '838665e063dc8bcab4caf24e41ec848373c434df4262feb981306944e1cec7fd',
-    minimal: 'a2a9ba1c9c392a45466708f18bc0aefbf300577f9b544dc06049f73a8a5b3267',
-  },
 }
 
-/** Pick the host generation from the preset text itself (row identity, not a
- * version string — the same audit must work against a bare checkout and an
- * installed package tree). */
 function generationOf(standardText) {
   const ids = rowsOf(standardText).map((row) => row.id)
   if (ids.includes('tool-cua')) return 'dsh-v0.4.1-alpha.1'
-  if (ids.includes('progress-updates')) return 'dsh-v0.4.0-alpha.1'
-  if (ids.includes('tool-office')) return 'dsh-v0.2.2-rc.5'
-  if (ids.includes('tool-document')) return 'dsh-v0.3.0-rc.1'
-  if (ids.includes('tool-skill')) return 'dsh-v0.2.2-rc.1'
-  throw new Error('cannot tell this preset generation (no known tool-office, tool-document, or tool-skill row)')
+  if (ids.includes('progress-updates')) return 'dsh-v0.4.0-rc.2'
+  throw new Error('unsupported host preset generation: expected dsh >=0.4.0-rc.2 (progress-updates row missing)')
 }
 
-/** Only minimal's persistent terminal differs from the official shell rows.
- * Full variants retain the official platform gates for inline patching. */
+/** Only minimal's persistent terminal differs from the official shell rows. */
 const GIT_BASH_ROWS = new Map([
   ['terminal-bash', false], ['persistent-bash', false],
   ['terminal-pwsh', true], ['persistent-pwsh', true],
@@ -192,23 +141,13 @@ export function flatten(rows, depth = 0) {
 function oursOf(variant, platform, generation) {
   const kind = KINDS[variant]
   if (kind === 'minimal') return flatten(minimalPluginsFor({ hostExtras: { compaction: true } }))
-  // Force the win32/unix platform branch independently of the machine running
-  // this audit. This pure composition module has no imports or runtime effects.
   const source = readFileSync(new URL('../src/compositions.js', import.meta.url), 'utf8').replace(/^export /gm, '')
   const compose = new Function('process', source + '\nreturn pluginsFor')({ platform: platform === 'win32' ? 'win32' : 'linux' })
-  const dialect = generation === 'dsh-v0.4.1-alpha.1'
-    ? { office: true, toolRegistryPtc: true, progressUpdates: true, workflow: false, toolCua: true }
-    : generation === 'dsh-v0.4.0-alpha.1'
-      ? { office: true, toolRegistryPtc: true, progressUpdates: true, workflow: false }
-      : generation === 'dsh-v0.2.2-rc.1'
-      ? { toolExecutorPtc: true }
-      : generation === 'dsh-v0.2.2-rc.5'
-        ? { toolOffice: true, toolExecutorPtc: true }
-        : { office: true, toolRegistryPtc: true }
+  const toolCua = generation === 'dsh-v0.4.1-alpha.1'
   return flatten(compose({
     kind,
     skillsDir: kind === 'cordis' || kind === 'standard' ? '<skillsDir>' : undefined,
-    hostExtras: { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, profileContext: true, ...dialect },
+    hostExtras: { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, profileContext: true, office: true, progressUpdates: true, toolCua },
   }))
 }
 
@@ -253,7 +192,11 @@ function compareVariant(variant, officialRows, platform, generation) {
   }
 }
 
-const harness = process.argv[2] ?? process.env.DSH_HARNESS_SRC ?? '/Users/kanna/project/deepseek-harness'
+const harness = process.argv[2] ?? process.env.DSH_HARNESS_SRC
+if (!process.env.DSH_PRESET_DIR && !harness) {
+  console.error('pass a dsh checkout path or set DSH_PRESET_DIR to node_modules/@deepseek-ai/dsh-web-app/presets')
+  process.exit(1)
+}
 const dir = process.env.DSH_PRESET_DIR ?? join(harness, 'packages/bundle/web-app/presets')
 let failed = false
 

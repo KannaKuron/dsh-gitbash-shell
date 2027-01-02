@@ -1,4 +1,4 @@
-import { hasProgramEntry, listedToolNames } from './tool-face.js'
+import { hasProgramEntry, listedTools, listedToolNames } from './tool-face.js'
 import { summarizeAgents } from './diagnostics.js'
 import { AgentMount } from './agent-mount.js'
 import { presetScope, toolNameOccupied } from './tool-ownership.js'
@@ -20,7 +20,7 @@ import { canMountPlugin, mountPlugin } from './cordis-mount.js'
  *     exact path for variants ("for a per-agent variant, register through that
  *     agent's `agent.ctx` instead", packages/core/tools/src/index.ts);
  *   - `agent/created` fires once per agent with the composed tool face
- *     reachable through `ctx.get('tools').getAll(agent)` (alpha.3). A PTC
+ *     reachable through `ctx.get('tools').getAll(agent)`. A PTC
  *     root lists only run_code, so the shell rows come from the live preset
  *     inventory (`agentPresets.inspectCompositions`).
  *
@@ -91,7 +91,7 @@ export function inlineNeeds(names, { pwshVisible } = {}) {
 }
 
 /**
- * Read an agent's composed tool face through the alpha.3 public surface.
+ * Read an agent's composed tool face through the public getAll surface.
  *
  * The native root answers getAll(agent) with every visible tool. PTC roots
  * expose their run tool but not the program bindings; the official root uses
@@ -108,8 +108,6 @@ export function observeToolFace(ctx, registry, agent, { onUnavailable } = {}) {
   let names
   try { names = listedToolNames(registry, agent) } catch { return [] }
   if (names === undefined) return []
-  // dsh 0.3.0-rc.1 answers getAll(agent); 0.2.2-rc.5 has no getAll and the
-  // shared observer falls back to its definitions(agent) view.
   // A PTC root may add a native whitelist beside its run tool, and third-party
   // code-mode implementations may name that tool code_run. Accept either name
   // anywhere in the visible face; an already-visible native shell means this
@@ -162,6 +160,16 @@ const HOST_MODULES = [
   ['sandboxModule', '@deepseek-ai/dsh-sandbox'],
   ['llmModule', '@deepseek-ai/dsh-llm'],
 ]
+
+/** Short per-process definition id for debug tracing of object replacements (issue #68). */
+const definitionIds = new WeakMap()
+let nextDefinitionId = 1
+const definitionTag = (definition) => {
+  if (!definition || (typeof definition !== 'object' && typeof definition !== 'function')) return 'none'
+  let id = definitionIds.get(definition)
+  if (!id) { id = nextDefinitionId++; definitionIds.set(definition, id) }
+  return `#${id}`
+}
 
 /**
  * Mount the executor through the host class-plugin path. A plugin fiber owns
@@ -223,6 +231,7 @@ export async function mountPrivateExecutor(ctx, GitBashSandboxExecutor, createSc
  */
 export function mountInlineTools(ctx, deps) {
   const { tools, agents, createScope, pwshEnabled, log, warn = log } = deps
+  const debug = (message) => log?.(message)
   /** Per-agent mounts, masks and cancellation; `agents` above is the host service. */
   const tracked = new Map()
   const pending = new Set()
@@ -330,6 +339,10 @@ export function mountInlineTools(ctx, deps) {
     try {
       const { executor, module } = await untilDisposed(bashOncePromise(), state.controller.signal)
       if (!isLive(agent, state)) return
+      // Once the real builders exist, always route through one slot on
+      // agent.ctx so `bash` has a single ToolDefinition object for its whole
+      // face lifetime (issue #68), including on cold first agent/created.
+      if (!state.slots.bash || state.slots.bash.disposed) restoreSlots(agent, state)
       log(`own bash tool ready (private Git Bash executor at ${executor.bashPath || '(unresolved)'}; official pwsh executor untouched)`)
       scope = createScope(agent.ctx)
       state.scope = scope // Own the scope BEFORE either asynchronous mount.
@@ -342,15 +355,16 @@ export function mountInlineTools(ctx, deps) {
       if (!isLive(agent, state)) return
       const registry = scope.ctx?.get('tools')
       if (!registry || !canMountPlugin(scope.ctx)) throw new Error('agent tool registry or plugin scope unavailable')
-      /* alpha.3 PTC roots hide program bindings from ctx.tools, so a registry
-         read-back can no longer prove registration. The module reports the
-         successful register() call from inside apply() instead; waiting for
-         that signal keeps the issue #27 false-positive guard (an INACTIVE
-         fiber resolves its await() without ever running apply()). */
+      /* PTC roots hide program bindings from ctx.tools, so a registry
+         read-back cannot prove registration. The module reports its
+         successful registration from inside apply() via onRegistered;
+         waiting for that signal keeps the issue #27 false-positive guard
+         (an INACTIVE fiber resolves its await() without running apply()). */
       const { promise: waitRegistered, resolve: onRegistered } = Promise.withResolvers()
       const fiber = mountPlugin(scope.ctx, { ...module, apply(toolCtx, config) {
         toolCtx.effect?.(() => () => { registered.bash = false })
         return module.apply(toolCtx, { ...config, mountSignal: state.controller.signal, slot: state.slots.bash,
+          mountLabel: `agent=${agent?.id ?? agent?.session?.id ?? 'unknown'}`,
           onRegistered() { registered.bash = true; onRegistered() } })
       } })
       await untilDisposed(fiber, state.controller.signal)
@@ -391,33 +405,43 @@ export function mountInlineTools(ctx, deps) {
     if (slot.error) return reject(slot.error)
     if (signal?.aborted) return reject(signal.reason ?? new Error('tool call aborted'))
     let settled = false
-    let timer
-    const onAbort = () => fail(signal.reason ?? new Error('tool call aborted'))
     const cleanup = () => {
       clearTimeout(timer)
       signal?.removeEventListener?.('abort', onAbort)
+      slot.waiters.delete(waiter)
     }
-    const fail = (error) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      reject(error)
+    const waiter = {
+      resolve() {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      },
+      reject(error) {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      },
     }
-    timer = setTimeout(() => fail(new Error(`${slot.definition.name} is still initializing; retry after this step`)), SLOT_WAIT_MS)
+    const onAbort = () => waiter.reject(signal.reason ?? new Error('tool call aborted'))
+    const timer = setTimeout(() => waiter.reject(new Error(`${slot.name} is still initializing; retry after this step`)), SLOT_WAIT_MS)
     timer.unref?.()
     signal?.addEventListener?.('abort', onAbort, { once: true })
-    slot.ready.then(() => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve()
-    }, fail)
+    slot.waiters.add(waiter)
   })
 
-  const registerSlot = (agent, name, build, background) => {
+  const registerSlot = (agent, name, build, background, reason = 'initial') => {
+    const toolsApi = agentTools(agent)
+    if (typeof toolsApi?.register !== 'function') return
     if (toolNameOccupied(tools(ctx), name, agent)) return
-    const { promise: ready, resolve: resolveReady, reject: rejectReady } = Promise.withResolvers()
-    ready.catch(() => { /* a slot nobody calls must not become an unhandled rejection */ })
+    const waiters = new Set()
+    const settleWaiters = (error) => {
+      for (const waiter of [...waiters]) {
+        if (error) waiter.reject(error)
+        else waiter.resolve()
+      }
+    }
     let slot
     const execute = async (args, exec) => {
       if (slot.error) throw slot.error
@@ -429,52 +453,68 @@ export function mountInlineTools(ctx, deps) {
     const definition = build(execute)
     let disposer
     slot = {
-      definition, background, impl: null, error: null, installed: false, disposed: false, ready,
+      name, definition, background: background !== false, impl: null, error: null, installed: false, disposed: false, waiters,
       get waiting() { return !slot.disposed && !slot.installed },
       install(realDefinition) {
-        if (!slot.waiting) return
+        if (slot.disposed || slot.error) return () => {}
         const realExecute = realDefinition?.execute
         if (typeof realExecute !== 'function') {
           throw new Error(`${name} real executor definition is invalid`)
         }
-        slot.impl = realExecute
+        // Every install gets a unique wrapper identity so an old scope's late
+        // teardown cannot clear a newer generation's impl, and re-installs are
+        // ALWAYS allowed (never fall back to a second tools.register).
+        const generationExecute = (args, exec) => realExecute(args, exec)
+        slot.impl = generationExecute
         slot.installed = true
-        resolveReady()
-        return () => slot.dispose()
+        debug(`${name} slot impl installed for agent ${agent?.id ?? agent?.session?.id ?? 'unknown'} (${reason}; slot definition ${definitionTag(slot.definition)} routes to module definition ${definitionTag(realDefinition)}; no re-register)`)
+        settleWaiters(null)
+        return () => {
+          if (slot.impl === generationExecute) {
+            slot.impl = null
+            slot.installed = false
+            debug(`${name} slot impl released for agent ${agent?.id ?? agent?.session?.id ?? 'unknown'} (module definition ${definitionTag(realDefinition)} unmounted; slot definition ${definitionTag(slot.definition)} kept registered)`)
+          }
+        }
       },
       fail(error) {
         if (slot.disposed || slot.error) return
         slot.error = error instanceof Error ? error : new Error(String(error))
-        rejectReady(slot.error)
+        settleWaiters(slot.error)
       },
       dispose() {
         if (slot.disposed) return
         slot.disposed = true
         slot.error ??= new Error(`${name} was withdrawn from this session`)
         slot.impl = null
-        slot.definition = undefined
+        slot.installed = false
         try { disposer() } catch { /* registration already gone */ }
-        rejectReady(slot.error)
+        debug(`${name} slot unregistered for agent ${agent?.id ?? agent?.session?.id ?? 'unknown'} (${reason}; slot definition ${definitionTag(definition)} withdrawn)`)
+        settleWaiters(slot.error)
       },
     }
     disposer = agentTools(agent).register(definition)
     if (typeof disposer !== 'function') throw new Error('tools.register returned no disposer')
+    debug(`${name} slot registered for agent ${agent?.id ?? agent?.session?.id ?? 'unknown'} (${reason}; slot definition ${definitionTag(definition)}, background=${slot.background})`)
     return slot
   }
 
   // Selection is a broadcast. Register from the already loaded module builders
   // in this stack, and let the new agent fibers supply the actual executors.
   const restoreSlots = (agent, state) => {
-    if (!prepared || !agent.ctx.get('shellEnv') || !agent.ctx.get('systemPrompt')) return
-    const jobs = agent.ctx.get('jobs')
+    if (!prepared || !agent?.ctx?.get) return
+    if (state.slots.bash && !state.slots.bash.disposed) return // always reuse one slot per face
+    try {
+      if (!agent.ctx.get('shellEnv') || !agent.ctx.get('systemPrompt')) return
+    } catch { return }
     const config = {}
     const reserve = (name, build) => {
       try {
-        const slot = registerSlot(agent, name, build, !!jobs)
+        const slot = registerSlot(agent, name, build, true, 'restoreSlots')
         if (slot) state.slots[name] = slot
       } catch (error) { warn(`${name} first-step registration skipped: ${error?.message ?? error}`) }
     }
-    reserve('bash', execute => prepared.module.buildBash(agent.ctx, config)(jobs, execute))
+    reserve('bash', execute => prepared.module.buildBash(agent.ctx, config)(execute))
     if (!state.slots.bash) return
     hidePwsh(agent, state)
   }
@@ -521,29 +561,48 @@ export function mountInlineTools(ctx, deps) {
       pwshVisible: deps.pwshEnabled?.() === true,
       names: [],
     }
-    state.toolFace.names = names.slice()
+    // Our own slot on agent.ctx is part of `names`. Judge whether the PRESET
+    // needs our bash from the face WITHOUT our own slot's bash, so keeping the
+    // slot does not mask the preset's `pwsh` and cause a spurious withdrawal.
+    const ownBashInFace = (() => {
+      const slot = state.slots.bash
+      if (!slot || slot.disposed || !names.includes('bash')) return false
+      const registry = tools(ctx)
+      try {
+        if (typeof registry?.getRegistration === 'function') return registry.getRegistration('bash', agent) === slot.definition
+      } catch { /* fall through to listed definitions */ }
+      const listed = listedTools(registry, agent)
+      return Array.isArray(listed) && listed.includes(slot.definition)
+    })()
+    const decisionNames = ownBashInFace ? names.filter((name) => name !== 'bash') : names
+    state.toolFace.names = decisionNames.slice()
     const pwshVisible = state.toolFace.pwshVisible === true
-    const needs = inlineNeeds(names, { pwshVisible })
+    const needs = inlineNeeds(decisionNames, { pwshVisible })
     // Leave the original tool in place until we have a working replacement.
     // This is a per-agent presentation choice, never a retry of a denied call.
     state.hidePwsh = false
     if (names.includes('bash') || (state.scope && !state.pending)) hidePwsh(agent, state)
-    // A face WITHOUT pwsh is not the official win32 composition: something
-    // masked the host tool away, and the only such mask in the wild is a
-    // preset gate (`tools.restrict({ allow })`, e.g. the pure-chat preset).
-    // Our bash lives in an AGENT-OWNED scope, and scoped registrations stay
-    // visible through masks by contract — so a registration made while the
-    // face was still settling would leak a shell into that preset for the
-    // rest of the agent's life. `names` above is the PRE-MASK observation
-    // (our own deny was lifted first), so it is authoritative: stand down.
-    if (names.length > 0 && !names.includes('pwsh') && state.scope) {
-      const withdrawn = state.scope
-      state.scope = undefined
-      void Promise.resolve(withdrawn.dispose()).catch((error) => warn(`own bash withdrawal failed: ${error?.message ?? error}`))
-      log('own bash tool withdrawn for this agent (the tool face carries no pwsh: a preset mask owns the tool set)')
+    // A face that does not need our bash (no `pwsh` — e.g. the pure-chat
+    // preset mask — or already carrying its own `bash`) owns its tool set.
+    // Withdraw our slot AND scope synchronously before the selection
+    // broadcast returns so bash never leaks into such a preset. When the new
+    // face still has `pwsh` and no native `bash`, the slot (and its pinned
+    // ToolDefinition object) is KEPT and only its impl is re-pointed (#68).
+    if (decisionNames.length > 0 && !needs.needsBash && (state.slots.bash || state.scope)) {
+      if (state.slots.bash) {
+        const withdrawnSlot = state.slots.bash
+        delete state.slots.bash
+        try { withdrawnSlot.dispose() } catch (error) { warn(`bash slot release failed: ${error?.message ?? error}`) }
+      }
+      if (state.scope) {
+        const withdrawn = state.scope
+        state.scope = undefined
+        void Promise.resolve(withdrawn.dispose()).catch((error) => warn(`own bash withdrawal failed: ${error?.message ?? error}`))
+      }
+      debug(`own bash tool withdrawn for agent ${agent?.id ?? agent?.session?.id ?? 'unknown'} (face no longer needs our bash: [${decisionNames.join(', ')}])`)
     }
     if (needs.needsBash && !state.scope) {
-      if (selected) restoreSlots(agent, state)
+      restoreSlots(agent, state)
       startBash(agent, state)
     }
     // The own bash mount is ASYNCHRONOUS (private executor import, class-plugin
@@ -618,6 +677,15 @@ export function mountInlineTools(ctx, deps) {
         }
         const state = new AgentMount()
         if (previous.toolFace) state.toolFace = { ...previous.toolFace, names: [] }
+        // Hand the live slot to the new generation BEFORE disposing the old
+        // generation: slot.install only swaps impl and slot.dispose is the
+        // ONLY thing that unregisters the definition. A PTC step pinned before
+        // this broadcast therefore still dispatches to the same bash object.
+        if (previous.slots.bash && !previous.slots.bash.disposed) {
+          state.slots.bash = previous.slots.bash
+          delete previous.slots.bash
+        }
+        debug(`agent-preset/selected refresh for agent ${agent?.id ?? sessionId} (preset=${agentPreset}): slot ${state.slots.bash ? `reused, definition ${definitionTag(state.slots.bash.definition)}` : 'none'}`)
         tracked.set(agent, state)
         const task = previous.dispose(warn).catch(error => warn(`preset cleanup failed: ${error?.message ?? error}`))
         pending.add(task)

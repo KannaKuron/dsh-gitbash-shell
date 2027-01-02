@@ -4,10 +4,10 @@ import { summarizeAgents } from '../src/diagnostics.js'
 import { observeToolFace, inlineNeeds } from '../src/inline-tools.js'
 
 test('P2-02 diagnostics count mixed and third-party roots without inferring SDK or duplicate bash', () => {
-  for (const legacy of [true, false]) for (const name of ['run_code', 'code_run']) {
+  for (const name of ['run_code', 'code_run']) {
     for (const extra of [[], ['structured_output'], ['bash'], ['win_bash'], ['fl_bash']]) {
       const rows = [name, ...extra].map(name => ({ name }))
-      const tools = legacy ? { definitions: () => [] } : { getAll: () => rows }
+      const tools = { getAll: () => rows }
       const agent = { ctx: { get: key => key === 'tools' ? tools : undefined }, session: { requestHeader: () => ({ tools: rows }) } }
       assert.equal(summarizeAgents(new Map([[agent, {}]])).ptc, 1, JSON.stringify(rows))
       let inspections = 0

@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitbash-shell",
-  "version": "0.63.2",
+  "version": "0.64.0",
   "description": "Windows 上给 agent 提供 Git for Windows Bash 命令工具；保留 DSH 官方 PowerShell 执行器，官方 pwsh 默认隐藏并可选开启。· Give agents a Git for Windows Bash command tool on Windows; the official PowerShell executor stays untouched, with pwsh hidden by default and available as an opt-in.",
   "type": "module",
   "repository": {
@@ -17,7 +17,7 @@
   },
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.1"
+    "dsh": ">=0.4.0-rc.2"
   },
   "dsh": {
     "bundle": {
@@ -32,15 +32,11 @@
       "platform": "web"
     },
     "compatibility": {
-      "dsh": ">=0.2.2-rc.1",
+      "dsh": ">=0.4.0-rc.2",
       "dshReleases": {
-        "0.2.2-rc.5": "compatible",
-        "0.2.3-alpha.4": "compatible",
-        "0.3.0-rc.1": "compatible",
-        "0.3.0-rc.2": "compatible",
-        "0.4.0-alpha.1": "compatible",
-        "0.4.0-alpha.2": "compatible",
-        "0.4.1-alpha.1": "compatible"
+        "0.4.0-rc.2": "compatible",
+        "0.4.1-alpha.1": "compatible",
+        "0.4.1-alpha.2": "compatible"
       }
     }
   },
@@ -57,7 +53,7 @@
     "icon.svg"
   ],
   "scripts": {
-    "test": "node --test tests/smoke.mjs tests/private-executor.mjs tests/client-regressions.mjs tests/runtime-regressions.mjs tests/host-regressions.mjs tests/compatibility-regressions.mjs tests/terminal-cancel.mjs tests/terminal-bundle.mjs tests/audit-regressions.mjs tests/global-ptc-created.mjs tests/global-ptc.mjs tests/toolchain-regressions.mjs",
+    "test": "node --test tests/smoke.mjs tests/private-executor.mjs tests/client-regressions.mjs tests/runtime-regressions.mjs tests/host-regressions.mjs tests/compatibility-regressions.mjs tests/terminal-cancel.mjs tests/terminal-bundle.mjs tests/audit-regressions.mjs tests/global-ptc-created.mjs tests/global-ptc.mjs tests/toolchain-regressions.mjs tests/ptc-binding-regressions.mjs",
     "test:preview": "node --import ./tests/host-loader.mjs --import ./tests/preview-env.mjs --test tests/preview.mjs tests/runtime-preview.mjs tests/host-preview.mjs tests/audit-preview.mjs",
     "version": "node -e \"const fs=require('fs');const m=JSON.parse(fs.readFileSync('dsh.plugin.json','utf8'));const v=JSON.parse(fs.readFileSync('package.json','utf8')).version;m.version=v;fs.writeFileSync('dsh.plugin.json',JSON.stringify(m,null,2)+'\\n')\" && git add dsh.plugin.json"
   },
@@ -72,7 +68,7 @@
   "license": "MIT",
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh": ">=0.2.2-rc.1",
+    "@deepseek-ai/dsh": ">=0.4.0-rc.2",
     "@deepseek-ai/dsh-bash-sandbox": ">=0.0.1-rc.1",
     "@deepseek-ai/schemastery": "^3.19.0"
   },

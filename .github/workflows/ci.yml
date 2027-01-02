@@ -36,12 +36,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - fixture: rc1
-            host: DSH 0.2.2-rc.1 (declared minimum)
-          - fixture: rc5
-            host: DSH 0.2.2-rc.5
-          - fixture: rc2
-            host: DSH 0.3.0-rc.2
+          - fixture: 040rc2
+            host: DSH 0.4.0-rc.2 (declared minimum)
+          - fixture: 041a2
+            host: DSH 0.4.1-alpha.2
     name: Real Windows host preview (${{ matrix.host }})
     runs-on: windows-latest
     timeout-minutes: 20

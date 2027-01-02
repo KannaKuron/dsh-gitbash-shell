@@ -97,14 +97,16 @@ test('host: the tool-face settle race has a lazy re-reconcile and a mask stand-d
   // filters preset-restricted tools), so a non-empty pwsh-less face means a
   // preset mask owns the set — our scoped registration stays visible through
   // masks by contract and must be withdrawn before the needsBash check.
-  const start = src.indexOf('if (names.length > 0 && !names.includes(\'pwsh\') && state.scope)')
-  const stop = src.indexOf('if (needs.needsBash')
+  const start = src.indexOf('if (decisionNames.length > 0 && !needs.needsBash && (state.slots.bash || state.scope))')
+  const stop = src.indexOf('if (needs.needsBash && !state.scope)', start)
   assert.ok(start !== -1, 'the stand-down branch exists with its exact conservative condition')
   assert.ok(start < stop, 'the stand-down runs BEFORE the needsBash check')
   const standdown = src.slice(start, stop)
   assert.match(standdown, /state\.scope = undefined/, 'the scope is dropped so the next check cannot re-register it')
   assert.match(standdown, /withdrawn\.dispose\(\)/, 'the registration is disposed, not merely forgotten')
-  assert.match(standdown, /own bash tool withdrawn for this agent/, 'the withdrawal is logged for diagnosis')
+  assert.match(standdown, /withdrawnSlot\.dispose\(\)/, 'a live slot is disposed (unregistered) on stand-down, never left shadowing a masked face')
+  assert.match(standdown, /own bash tool withdrawn for agent/, 'the withdrawal is logged for diagnosis')
+  assert.ok(src.indexOf('const decisionNames = ownBashInFace') < start, 'the preset decision excludes our own slot bash so a kept slot never masks pwsh')
 })
 
 test('host: dispose drains pending registration and awaits its late unregister', async (t) => {

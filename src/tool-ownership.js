@@ -15,11 +15,9 @@ export function presetScope(agent) {
 
 /** Inspect each owner's own view: a child's mask must not erase ownership.
  *
- * dsh 0.2.3-alpha.3 removed `schemas()`/`definitions()`; `getAll(scope)` is the
- * public root view on 0.2.3-alpha.4 and 0.3.0-rc.1, while 0.2.2-rc.5 answers
- * through `definitions(scope)`. The shared observer spans both. A PTC root
- * lists only run_code, so bindings stay invisible here — callers treat the
- * duplicate-registration error as the fallback signal.
+ * `getAll(scope)` is the public root view. A PTC root lists only run_code, so
+ * program bindings stay invisible here — callers treat the duplicate-
+ * registration error as the fallback signal.
  */
 export function toolNameOccupied(registry, name, scope) {
   const global = listedToolNames(registry)

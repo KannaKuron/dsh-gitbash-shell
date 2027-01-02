@@ -1,9 +1,10 @@
 /**
- * dsh-gitbash-shell — declarative composition rows (dsh >= 0.2.2-rc.1,
- * 0.2.2-rc.5, 0.3.0-rc.1 through 0.3.0-rc.5, and the 0.4.0 generation through 0.4.0-alpha.2).
- * The 0.4.1 generation (through 0.4.1-alpha.1) adds tool-cua to the full
- * presets, moves tool-cordis into ptc, gates ptc's plugin-market on the live
- * profile context and drops the built-in cordis preset.
+ * dsh-gitbash-shell — declarative composition rows for dsh >= 0.4.0-rc.2.
+ * Supported layouts are selected ONLY by runtime package/service probes:
+ * 0.4.0-rc.2 has progress-updates, root subagents, tool-document and the
+ * cordis preset; the 0.4.1 generation (toolCua package present) adds tool-cua
+ * to full presets, adds tool-cordis to ptc, gates ptc's plugin-market on
+ * profileContext and removes the built-in cordis preset.
  *
  * A preset is a definition registered through agentPresets.register(). This
  * module is the committed, reviewable composition DATA for the four Git Bash
@@ -41,11 +42,6 @@ When ready, call exit_plan_mode with the complete plan markdown, starting with a
 
 const PLAN_SECTION = `You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. ${PLAN_SECTION_TAIL}`
 
-/** Whether the host layout places subagent tools at the root without workflow rows. */
-function usesRootSubagents(hostExtras) {
-  return hostExtras.progressUpdates === true || hostExtras.workflow === false
-}
-
 /**
  * The shared full-tool rows for standard / ptc / cordis variants (pure).
  * @param {object} input
@@ -63,26 +59,18 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   // official pwsh face and let the same per-agent inline patch add OUR bash.
   const bashDisabled = win
   const pwshDisabled = !win
-  const workflowOn = kind !== 'ptc'
-  const rootSubagents = usesRootSubagents(hostExtras)
   // Row variants are selected by host capabilities, never by version number.
-  // Tool rows carry modelDiscovery/modelSelection and list_agents inside
-  // tool-subagent-control; manager and market rows follow profileContext.
-  // Optional rows (time-context, tool-schedule, plugin market, minimal
-  // compaction, office) are resolved from ctx.baseUrl at boot because a missing
-  // package rejects the whole preset mount.
-  // Older rc hosts use tool-executor-ptc, tool-office, tool-cordis only on
-  // standard, and hard-disable manager on PTC. Hosts with progress-updates or
-  // without the workflow packages (0.4.0 generation) put the three subagent rows
-  // at the root and omit workflow-ptc/tool-workflow.
+  // Subagent tools are root-level without workflow rows on every supported host.
+  // Manager and market rows follow profileContext; optional packages
+  // (time-context, tool-schedule, plugin market, compaction, tool-document,
+  // progress-updates, tool-cua) are probed from ctx.baseUrl at boot because a
+  // missing package rejects the whole preset mount.
   const {
     timeContext = false, toolSchedule = false, pluginMarket = false,
     compaction = false, profileContext = false, office = false,
-    toolOffice = false, toolRegistryPtc = false, toolExecutorPtc = false,
-    progressUpdates = false, workflow,
+    progressUpdates = false,
     toolCua = false,
   } = hostExtras
-  const legacyExecutors = toolExecutorPtc && !toolRegistryPtc
   const subagentRows = [
     { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control', config: { interrupt: false } },
     {
@@ -101,7 +89,7 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
       id: 'persona',
       name: '@deepseek-ai/dsh-persona',
       config: {
-        prefix: kind === 'cordis' && rootSubagents
+        prefix: kind === 'cordis'
           ? 'You are a coding agent powered by the {{model}} model. You help the user customize DeepSeek Harness itself.'
           : 'You are a coding agent powered by the {{model}} model.',
         // The working-directory runtime context supplies cwd; official
@@ -169,22 +157,7 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
         },
       ],
     },
-    ...(rootSubagents ? subagentRows : [{
-      id: 'delegation',
-      name: 'cordis:group',
-      group: true,
-      isolate: { workflowEngine: true },
-      config: [
-        ...subagentRows,
-        {
-          id: 'workflow-ptc',
-          name: '@deepseek-ai/dsh-workflow-ptc',
-          ...off(!workflowOn),
-          config: { provider: 'spawn' },
-        },
-        { id: 'tool-workflow', name: '@deepseek-ai/dsh-tool-workflow', ...off(!workflowOn) },
-      ],
-    }]),
+    ...subagentRows,
     { id: 'tool-ask-user', name: '@deepseek-ai/dsh-tool-ask-user' },
     {
       id: 'tool-todo',
@@ -200,15 +173,11 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
   if (kind === 'ptc') {
     // The explicit PTC registry row: the base deployment keeps
     // tool-registry-native, and this scoped row overrides it for this agent.
-    // 0.2.3-alpha.3 renamed the row tool-executor-ptc -> tool-registry-ptc
-    // (0.2.2-rc.5 still names the old one), so the dialect follows identity.
-    if (legacyExecutors) rows.push({ id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc' })
-    else rows.push({ id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
+    rows.push({ id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
   }
-  if (kind === 'cordis' || (kind === 'standard' && !legacyExecutors) || (kind === 'ptc' && toolCua)) {
-    // 0.2.3-alpha.3 keeps tool-cordis on the standard preset as well; on
-    // 0.4.1 it moved into ptc too (the cordis preset was removed). The host
-    // composition registers its inspect providers once.
+  if (kind === 'cordis' || kind === 'standard' || (kind === 'ptc' && toolCua)) {
+    // tool-cordis lives on standard and cordis on 0.4.0, and additionally on
+    // ptc on 0.4.1 (where the built-in cordis preset was removed).
     rows.push({ id: 'tool-cordis', name: '@deepseek-ai/dsh-tool-cordis' })
   }
   if (kind === 'cordis') {
@@ -216,26 +185,22 @@ export function pluginsFor({ kind, skillsDir, hostExtras = {} }) {
     rows.push({ id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill', config: { excludedSkills: ['official-plugins', 'personalized-pages'] } })
   }
   rows.push({ id: 'present', name: '@deepseek-ai/dsh-tool-present' })
-  if ((office || toolOffice) && (kind === 'standard' || kind === 'ptc')) {
-    // Only the standard/ptc presets carry the office tool; cordis does not.
-    // 0.2.3-alpha.3 renamed it tool-office -> tool-document (same intent).
-    if (office) rows.push({ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
-    else rows.push({ id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' })
+  if (office && (kind === 'standard' || kind === 'ptc')) {
+    // Only standard/ptc carry the document tool; cordis does not.
+    rows.push({ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
   }
   rows.push({
     id: 'tool-plugin-manager',
     name: '@deepseek-ai/dsh-plugin-manager/tools',
-    // Newer full-tool presets gate it on the live profile context; the older
-    // generation hard-disables it on the PTC preset (its official row does).
-    ...off(legacyExecutors && kind === 'ptc' ? true : !profileContext),
+    ...off(!profileContext),
   })
   if (pluginMarket) {
     rows.push({
-      // alpha.3: cordis gates the market on the profile context, and 0.4.1
-      // gates ptc the same way; standard keeps it off outright.
+      // cordis and 0.4.1 ptc gate the market on profileContext; 0.4.0 ptc and
+      // standard keep it disabled.
       id: 'tool-plugin-market',
       name: '@deepseek-ai/dsh-plugin-market/tools',
-      ...off(kind === 'ptc' && toolCua ? !profileContext : (kind !== 'cordis' ? true : !profileContext)),
+      ...off(kind === 'cordis' ? !profileContext : kind === 'ptc' ? !(toolCua && profileContext) : true),
     })
   }
   return rows
@@ -358,15 +323,13 @@ export const PRESET_META = {
   'standard-gitbash': {
     kind: 'standard',
     name: '传统模式 · Git Bash',
-    description: '功能完整的编码 Agent,支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、子代理和工作流。(Shell 使用 Git Bash)',
-    rootSubagentDescription: '功能完整的编码 Agent,支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、进度更新和子代理。(Shell 使用 Git Bash)',
+    description: '功能完整的编码 Agent,支持文件编辑、Shell、文件与网页检索、Skills、计划、目标、进度更新和子代理。(Shell 使用 Git Bash)',
     order: 3,
   },
   'code-gitbash': {
     kind: 'ptc',
     name: 'PTC 模式 · Git Bash',
-    description: '功能完整的编码 Agent,但默认不提供 workflow 工具;其他工具通过 PTC 模式 SDK 呈现,让模型用一个 TypeScript 程序组合多步操作。(Shell 使用 Git Bash)',
-    rootSubagentDescription: '功能完整的编码 Agent,工具通过 PTC 模式 SDK 呈现,让模型用一个 TypeScript 程序组合多步操作。(Shell 使用 Git Bash)',
+    description: '功能完整的编码 Agent,工具通过 PTC 模式 SDK 呈现,让模型用一个 TypeScript 程序组合多步操作。(Shell 使用 Git Bash)',
     order: 1,
   },
   'minimal-gitbash': {
@@ -386,15 +349,9 @@ export const PRESET_META = {
 /**
  * Resolve one variant display metadata for the probed host layout.
  * @param {string} presetId - one of the four registered variant ids.
- * @param {object} [hostExtras] - package probe result for the running host.
- * @returns {{kind:string,name:string,description:string,order:number}|undefined}
+* @returns {{kind:string,name:string,description:string,order:number}|undefined}
  *   display metadata without host-layout overrides, or undefined for an unknown id.
  */
-export function presetMetaFor(presetId, hostExtras = {}) {
-  const meta = PRESET_META[presetId]
-  if (!meta) return undefined
-  const { rootSubagentDescription, ...base } = meta
-  return usesRootSubagents(hostExtras) && rootSubagentDescription !== undefined
-    ? { ...base, description: rootSubagentDescription }
-    : base
+export function presetMetaFor(presetId) {
+  return PRESET_META[presetId]
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Git Bash Shell",
-    "description": "Run Git Bash commands on Windows. Local tools accept /c/, ~ and /tmp paths. Remote tools keep the target host’s paths. Choose whether to show the official PowerShell tool under Inline tools. By default, restricted access modes block local Bash execution. Requires Git for Windows and DSH >= 0.2.2-rc.1."
+    "description": "Run Git for Windows Bash commands on Windows. Keeps the official DSH PowerShell executor; the official pwsh tool is hidden by default and can be enabled. Bash execution is blocked under restricted or unknown access policies. Requires Git for Windows and DSH >= 0.4.0-rc.2."
   }
 }

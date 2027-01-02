@@ -1,6 +1,5 @@
 import { registerForMount } from './agent-mount.js'
-import { createEnvironmentBashRunners, withEscalationHint as environmentEscalationHint } from './environment-bash.js'
-import { createExecHostBashRunners, withEscalationHint as execHostEscalationHint } from './exec-host-bash.js'
+import { createExecHostBashRunners, withEscalationHint } from './exec-host-bash.js'
 import { remoteBinding } from './tool-face.js'
 /**
  * dsh-gitbash-shell/bash-tool — the plugin's OWN bash tool (v0.39.0, route B).
@@ -35,7 +34,7 @@ import { remoteBinding } from './tool-face.js'
  *
  * Host-package dependencies (`@deepseek-ai/dsh-tools` for `defineTool`,
  * `@deepseek-ai/dsh-sandbox` for the escalation helpers) resolve through the
- * host's own loader channel and are required on dsh >=0.2.2-rc.1.
+ * host's own loader channel and are required on dsh >=0.4.0-rc.2.
  *
  * @module dsh-gitbash-shell/bash-tool
  */
@@ -309,15 +308,8 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
     throw new Error('bash-tool: an executor with resolve()/execute() is required')
   }
   const defineTool = typeof toolsModule?.defineTool === 'function' ? toolsModule.defineTool : undefined
-  // The remote execution binding field follows the host's own generation:
-  // dsh 0.3.0-rc.1 renamed `environment` to `host` (with the matching error
-  // class). 0.2.2-rc.5 has no remote binding at all; an unknown key is ignored
-  // by its defineTool, so the local Git Bash path simply stays in charge.
-  const remoteBindingField = typeof toolsModule?.HostUnavailableError === 'function'
-    ? 'host'
-    : typeof toolsModule?.EnvironmentUnavailableError === 'function'
-      ? 'environment'
-      : undefined
+  // Remote execution binds `host` on supported hosts (with HostUnavailableError).
+  const remoteBindingField = typeof toolsModule?.HostUnavailableError === 'function' ? 'host' : undefined
   const approveEscalation = typeof sandboxModule?.approveEscalation === 'function' ? sandboxModule.approveEscalation : undefined
   const validateEscalationArgs = typeof sandboxModule?.validateEscalationArgs === 'function' ? sandboxModule.validateEscalationArgs : undefined
   const sandboxPermissionsDescription = typeof sandboxModule?.sandboxPermissionsDescription === 'function'
@@ -326,25 +318,13 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
   const escalationSchemaFields = sandboxModule?.ESCALATION_SCHEMA_FIELDS?.command
 
   const module = {
-    // workingDirectory is NOT a service on every host this plugin claims
-    // compatibility with (0.2.0-rc.2 has none — issue #27). A missing hard
-    // inject leaves the whole module fiber permanently INACTIVE: apply() never
-    // runs, the tool never registers, and cordis logs nothing. Read it
-    // optionally at the use site (below) instead of injecting it.
+    // workingDirectory is read optionally via ctx.get / resolveSessionCwd, never
+    // hard-injected: a missing hard inject leaves a module fiber INACTIVE.
     inject: ['tools', 'systemPrompt', 'shellEnv'],
     apply(ctx, config = {}) {
       const onRegistered = typeof config?.onRegistered === 'function' ? config.onRegistered : undefined
-      const register = (definition) => {
-        const slot = config.slot
-        const unregister = slot?.waiting
-          ? slot.install(definition)
-          : registerForMount(ctx.tools, definition, config.mountSignal, warn)
-        onRegistered?.()
-        return unregister
-      }
       const backgroundEnabled = config?.enableRunInBackground ?? true
       const bashTool = module.buildBash(ctx, config)
-      if (config.slot) ctx.effect(() => () => config.slot.dispose())
       try {
         ctx.systemPrompt.section({
           name: 'tool:bash',
@@ -355,24 +335,28 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         warn(`bash tool prompt section failed: ${error?.message ?? error}`)
       }
 
-      // The background surface follows the registry (index.ts:536, verbatim).
-      if (!backgroundEnabled) {
-        register(bashTool(undefined))
-        return
-      }
-      let foregroundOnly = ctx.get('jobs') === undefined ? register(bashTool(undefined)) : undefined
-      ctx.inject(['jobs'], (jobCtx) => {
-        foregroundOnly?.()
-        foregroundOnly = undefined
-        const unregister = register(bashTool(jobCtx.jobs))
-        jobCtx.effect(() => () => {
-          unregister()
-          try {
-            // 0.4.1 made LOADING live too (fiber.isLive); older hosts only know state 2 (ACTIVE).
-            if (ctx.fiber?.isLive === true || ctx.fiber?.state === 2) foregroundOnly = register(bashTool(undefined))
-          } catch { /* the scope is going away */ }
-        })
+      // PTC step bindings are pinned by definition object identity (dsh
+      // >=0.4.0-rc.2 tool-registry-ptc declaredBindings): unregistering and
+      // re-registering `bash` after a step pins its SDK makes that step's
+      // `tools.bash` fail with `unknown tool "bash"` even though bash is still
+      // on the tool face (issue #68). Register ONE definition object per mount
+      // and never replace it when the Jobs registry appears, reloads, or goes
+      // away — executeBody reads `ctx.get('jobs')` per call and rejects
+      // `run_in_background` clearly when Jobs is unavailable. With a slot, only
+      // slot.install(impl) swaps the implementation; this mount never disposes
+      // the slot and never falls back to a second tools.register.
+      const definition = bashTool()
+      const slot = config.slot
+      const unregister = slot
+        ? slot.install(definition)
+        : registerForMount(ctx.tools, definition, config.mountSignal, warn)
+      const label = config?.mountLabel ? ` for ${config.mountLabel}` : ''
+      log?.(`bash tool ${slot ? 'slot impl installed' : 'registered in scope'}${label} (jobs=${ctx.get('jobs') === undefined ? 'absent' : 'present'}; definition fixed for this registration)`)
+      ctx.effect?.(() => () => {
+        try { unregister?.() } catch (error) { warn(`bash tool withdrawal failed: ${error?.message ?? error}`) }
+        log?.(`bash tool ${slot ? 'slot impl released' : 'unregistered'}${label} (mount scope disposed)`)
       })
+      onRegistered?.()
     },
     buildBash(ctx, config) {
       const backgroundEnabled = config?.enableRunInBackground ?? true
@@ -394,7 +378,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         return policy.resolve(request)
       }
 
-      const approveBashEscalation = async (mode, justification, exec, standingPolicy, host, environment) => {
+      const approveBashEscalation = async (mode, justification, exec, standingPolicy, host) => {
         if (!escalationReady) {
           throw new Error('sandbox_permissions is not available in this composition (no sandboxing executor to escalate)')
         }
@@ -403,28 +387,35 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           {
             requestedMode: mode, justification, effectiveMode, subject: 'command',
             ...(host !== undefined ? { host } : {}),
-            ...(environment !== undefined ? { environment } : {}),
           },
           { approver: ctx.get('approval'), agent: exec.agent, callId: exec.callId, toolName: 'bash', signal: exec.signal },
         )
       }
 
-      // The remote runners ride the official remote-execution service of each
-      // host generation: `environments` (0.2.2-rc.5 / 0.2.3-alpha.4) and `execHosts`
-      // (0.3.0-rc.1). Both are created even when the service is absent: apply
-      // stays robust and a remote call then fails closed with the generation's
-      // own UNAVAILABLE code.
-      const environmentRunners = createEnvironmentBashRunners({
-        ctx, toolsModule, sandboxModule, llmModule, escalationModes, warn,
-      })
+      // Remote runners ride `ctx.execHosts`; created even when the service is
+      // absent so apply stays robust and a remote call fails closed.
       const execHostRunners = createExecHostBashRunners({
         ctx, toolsModule, sandboxModule, llmModule, escalationModes, warn,
       })
 
-      /** One registration of the `bash` tool (index.ts:262, shell → executor). */
-      return (jobs, execute) => {
-        const background = jobs !== undefined
-        const promote = background && promoteOnTimeout
+      /** Resolve Jobs for THIS call only — never capture it in schema or closure (#68). */
+      const currentJobs = (exec) => {
+        try {
+          const jobs = ctx.get('jobs')
+          if (jobs !== undefined) return jobs
+        } catch { /* context tearing down */ }
+        try { return exec?.agent?.ctx?.get?.('jobs') } catch { return undefined }
+      }
+
+      /**
+       * One stable `bash` definition. Schema advertises `run_in_background`
+       * whenever the deployment enables it, independent of whether Jobs has
+       * activated yet; executeBody resolves Jobs at call time. `execute` is an
+       * optional slot routing override.
+       */
+      return (execute) => {
+        const background = backgroundEnabled
+        const promote = promoteOnTimeout
 
         const startJob = (registry, args, exec, spec, attached = false) => {
           let proc
@@ -561,33 +552,24 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         })
 
         /**
-         * The remote-bound body — the legacy `ctx.environments` surface
-         * (0.2.2-rc.5 / 0.2.3-alpha.4) and 0.3.0-rc.1 execution hosts. The official bash tool ships this path in
-         * `environment.ts` then `exec-host.ts`; the host package exports
-         * neither runner, so `environment-bash.js` and `exec-host-bash.js` are
-         * deliberate ports. Timeout/output limits still come from the official
-         * shell service when it is present.
+         * The remote-bound body on `ctx.execHosts`. The official bash tool
+         * ships this path in `exec-host.ts`; `exec-host-bash.js` is a deliberate
+         * port because the host package exports no runner helper. Timeout and
+         * output limits still come from the official shell service when present.
          * @param {object} args - the tool arguments.
          * @param {object} exec - the tool execution context.
-         * @param {object} target - `exec.host` / `exec.environment`.
-         * @param {'host'|'environment'} remote - which host generation the call
-         *   is bound to; selects both the runner and the approval field.
+         * @param {object} target - `exec.host` execution target.
          */
-        const executeRemote = async (args, exec, target, remote) => {
-          const runners = remote === 'host' ? execHostRunners : environmentRunners
-          const escalationHint = remote === 'host' ? execHostEscalationHint : environmentEscalationHint
+        const executeRemote = async (args, exec, target) => {
+          const jobs = currentJobs(exec)
           const standingPolicy = resolveSandboxPolicy(exec)
           validateBashArgs(args, standingPolicy?.mode, validateEscalationArgs)
           const requestedEscalation = args.sandbox_permissions !== undefined && args.justification !== undefined
           const escalation = requestedEscalation
-            ? await (remote === 'host'
-              ? execHostRunners.escalationHost(target, exec.signal)
-              : environmentRunners.escalationEnvironment(target, exec.signal))
+            ? await execHostRunners.escalationHost(target, exec.signal)
             : undefined
           const approvedMode = requestedEscalation
-            ? await approveBashEscalation(args.sandbox_permissions, args.justification, exec, standingPolicy,
-              remote === 'host' ? escalation : undefined,
-              remote === 'environment' ? escalation : undefined)
+            ? await approveBashEscalation(args.sandbox_permissions, args.justification, exec, standingPolicy, escalation)
             : undefined
           const policy = approvedMode === undefined
             ? standingPolicy
@@ -608,7 +590,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             }
             if (exec.signal.aborted) throw toolAborted(llmModule?.HarnessError)
             const limits = resolveShell({ command: args.command, onExpiry: 'none' })
-            const started = await runners.start(target, {
+            const started = await execHostRunners.start(target, {
               command: args.command,
               ...(args.workdir !== undefined ? { workdir: args.workdir } : {}),
               maxBytes: limits?.stdoutMaxBytes ?? 1024 * 1024,
@@ -629,7 +611,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           })
           try {
-            return await runners.run(target, exec.signal, {
+            return await execHostRunners.run(target, exec.signal, {
               command: args.command,
               ...(args.workdir !== undefined ? { workdir: args.workdir } : {}),
               timeoutMs: limits?.timeoutMs ?? args.timeoutMs ?? 120_000,
@@ -638,17 +620,17 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             })
           } catch (error) {
             if (exec.signal.aborted) throw toolAborted(llmModule?.HarnessError)
-            throw escalationHint(error, escalationModes, llmModule)
+            throw withEscalationHint(error, escalationModes, llmModule)
           }
         }
 
         /** The execute body, identical across both definition shapes (index.ts:477). */
         const executeBody = async (args, exec) => {
-          // A call bound to a remote execution surface runs there, not on this
-          // Windows host: executor/private Git Bash is deliberately bypassed.
-          // dsh 0.3.0-rc.1 names it `host`; the older generation named it `environment`.
-          const binding = remoteBinding(exec)
-          if (binding) return executeRemote(args, exec, binding.target, binding.kind)
+          // A call bound to exec.host runs on that remote execution host,
+          // bypassing the local private Git Bash executor.
+          const target = remoteBinding(exec)
+          if (target !== undefined) return executeRemote(args, exec, target)
+          const jobs = currentJobs(exec)
           const standingPolicy = resolveSandboxPolicy(exec)
           validateBashArgs(args, standingPolicy?.mode, validateEscalationArgs)
           const approvedMode = args.sandbox_permissions !== undefined && args.justification !== undefined
@@ -717,12 +699,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         }
         const definition = defineTool({
           name: 'bash',
-          // The tool can run on the remote execution surface bound to the call —
-          // dsh 0.3.0-rc.1 spells it `host`, the older generation spelled it
-          // `environment` — while the local Git Bash path stays the default.
-          // The field is omitted on hosts with no remote binding (0.2.2-rc.5);
-          // their defineTool ignores unknown keys, but omitting keeps the
-          // definition honest about what that host can route.
+          // Remote-bound calls run on `exec.host`; local Git Bash is the default.
           ...(remoteBindingField === undefined ? {} : { [remoteBindingField]: 'bound' }),
           description: bashDescription(),
           parameters: parametersSpec(),

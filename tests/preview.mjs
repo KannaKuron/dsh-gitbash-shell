@@ -41,7 +41,10 @@ test('preview: real host registers and executes Git Bash without replacing Power
     const fiber = root.plugin(module, config)
     own(() => fiber.dispose())
     await fiber
-    return fiber
+    // Never return a Cordis Fiber from an async function: on dsh 0.4.1-alpha.2
+    // Fiber is thenable (`Fiber.then` resolves instance/undefined), so returning
+    // it would unwrap the Fiber instead of handing back its disposer (#68).
+    return { fiber, dispose: () => fiber.dispose() }
   }
   const policy = { mode: 'danger-full-access', workspaceRoot: cwd }
   own(root.provide('sandboxPolicy', { defaultMode: policy.mode, resolve: () => policy.mode === undefined ? undefined : policy }))
@@ -99,7 +102,7 @@ test('preview: real host registers and executes Git Bash without replacing Power
     await patch
     await ready
     clearTimeout(timer)
-    return patch
+    return { fiber: patch, dispose: () => patch.dispose() }
   }
   const patch = await startPatch(true)
   t.diagnostic('own bash tool activated; checking the actual schema list')

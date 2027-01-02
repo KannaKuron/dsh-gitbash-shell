@@ -9,8 +9,9 @@
 - **Windows fail-closed**：`experimentalNative` 开启时，`read-only`、`workspace-write` 或缺失/未解析策略在自有 bash 工具的工作目录准备、Jobs admission 与 spawn 前拒绝，零无围栏进程；只有真实 `danger-full-access` 放行。拒绝不被当作权限拒绝后的换工具许可。
 - **开关两态**：`experimentalNative` 关闭立即恢复明确标注 `unconfined` 的兼容 Bash（不执行 shell 文件写入限制），现有会话后续调用生效且不终止已开始的任务；历史 unconfined 记录只读兼容。
 - **POSIX 宿主**：自有执行器的受限路径继承官方后端与拒绝分类。
+- **PTC 步骤固定绑定（issue #68）**：在 0.4.0-rc.2 与 0.4.1-alpha.2 真实 `PtcToolRegistry` + `ToolStep.capture` + `systemPrompt.assemble` + `run_code` 下，验证 pin 之后 Jobs 卸载/重载、`agent-preset/selected`、pin 前无 Jobs 而 pin 后 Jobs 才激活三类顺序中，pin 住的 `tools.bash` 均命中同一 `ToolDefinition` 并成功执行；便携回归同时锁槽位不二次 register、chat 面同步注销与旧 execute 拒绝。
 - **工具面**：官方四个预设的行内补位（“有 pwsh 无 bash”）与撤回；Chat 等受限预设撤下插件工具并在切回后第一步恢复；`variantPresets` 四变体与官方行集跨代对齐；PTC 根只暴露 `run_code` 时通过 `agentPresets.inspectCompositions` 观测；同名外部工具不覆盖。
-- **持久终端与侧栏终端**：`optional-terminal-panel.config.preferredShells`（0.2.3-alpha.3+）与旧 `shellPath` 两条代际路径；只写空的、幂等、不覆盖用户选择、保留注释与其它字段、同一 profile 锁；`terminal-controller` 只写空 shell、不覆盖显式选择、不改 `shellCandidates`；dsh-better-sidebar 两条通道互不影响。
+- **持久终端与侧栏终端**：`optional-terminal-panel.config.preferredShells`（dsh >=0.4.0-rc.2，仅补 `['bash']`，旧 per-backend 行只按签名清理、绝不新写 `shellPath`）与侧栏 `terminal-controller`（`--login -i`）；只写空的、幂等、不覆盖用户选择、保留注释与其它字段、同一 profile 锁；`terminal-controller` 只写空 shell、不覆盖显式选择、不改 `shellCandidates`；dsh-better-sidebar 两条通道互不影响。
 - **官方 pwsh**：`pwshTool` 开关只改变官方 `pwsh` 的可见性，不替换官方 root PowerShell 执行器。
 
 ## 2. 验证边界
@@ -42,7 +43,7 @@ DSH_PREVIEW_HOST_DIR='<实际宿主 resources/app 绝对路径>' npm run test:pr
 ## 5. 转正式功能前的验收清单
 
 - [x] 维护者裁决默认开启的 volatile 开关 `experimentalNative`，关闭恢复明确 UNCONFINED 的旧行为。
-- [x] 持久终端接管按宿主代际区分 `preferredShells` 与旧 `shellPath`，只改未配置项并保留注释。
+- [x] 持久终端接管只写 `optional-terminal-panel.preferredShells`，只改未配置项并保留注释，旧 per-backend 行仅签名清理。
 - [ ] 真实 Windows 受限环境（token/ACL/IPC 等）的实际正负权限验收。
 - [ ] 生产 GUI / full plugin apply、真实 Agent 自主选路、会话 replay。
 - [ ] SSH/PTY、代表性非 CRT/解释器程序的实际 quoting 与编码边界。

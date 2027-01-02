@@ -41,7 +41,6 @@ import { mountDiagnostics } from './diagnostics.js'
 import { debugLog, problemLog } from './log.js'
 import { adoptGlobalPtcPatch, globalPtcReport } from './global-ptc.js'
 import { resolveHostModule } from './bash-tool.js'
-import { rootInterface } from './tool-face.js'
 import { mountPlugin } from './cordis-mount.js'
 
 /** Plugin identity for cordis.yml rows. */
@@ -208,8 +207,8 @@ export function installRegisterShim(reg) {
 // ── declarative registration ────────────────────────────────────────────────
 //
 // A preset is a definition registered through agentPresets.register(); dsh
-// >=0.2.2-rc.1 has no directory-preset path. The composition data lives in
-// src/compositions.js.
+// Declarative registration via agentPresets.register() only; the composition
+// data lives in src/compositions.js.
 
 /** Resolve the Creation-skills dir beside @deepseek-ai/dsh-agent-preset. */
 async function resolveSkillsDir() {
@@ -281,19 +280,15 @@ function cleanupLegacyTrees(presetIds) {
  * @param {object} ctx - cordis context (any fiber of the running host).
  * @param {Function} [resolve] - predicate override for tests; receives a
  *   package specifier, resolves like `require.resolve`, returns boolean.
- * The supported host generations share this branch, and mirrored rows differ
- * by row dialect: the PTC registry row (tool-registry-ptc vs
- * tool-executor-ptc), the office tool (tool-document vs tool-office), the
- * workflow/subagent composition (progress-updates plus root-level subagent
- * rows when the host has progress-updates or lacks both workflow packages;
- * an isolated group otherwise), and whether the standard/PTC presets carry tool-cordis or
- * hard-disable the plugin manager. Their probes ride the same mechanism, so
- * the variant rows follow the running host.
+ * Supported hosts are dsh >=0.4.0-rc.2. Optional packages (time-context,
+ * tool-schedule, plugin-market, compaction, tool-document, progress-updates)
+ * are probed by package presence so a stripped profile degrades just that row
+ * instead of rejecting the mount; `toolCua` (`@deepseek-ai/dsh-tool-cua`)
+ * distinguishes the 0.4.1 preset layout from 0.4.0-rc.2 at runtime, and
+ * `profileContext` is probed as a service. Never branches on version strings.
  * @returns {Promise<{timeContext: boolean, toolSchedule: boolean,
  *   pluginMarket: boolean, compaction: boolean, office: boolean,
- *   toolOffice: boolean, toolRegistryPtc: boolean, toolExecutorPtc: boolean,
- *   progressUpdates: boolean, workflow: boolean, profileContext: boolean,
- *   toolCua: boolean}>}
+ *   progressUpdates: boolean, profileContext: boolean, toolCua: boolean}>}
  */
 export async function probeHostExtras(ctx, resolve) {
   let ok = resolve
@@ -308,28 +303,22 @@ export async function probeHostExtras(ctx, resolve) {
       ok = () => false
     }
   }
-  const [timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflowPtc, toolWorkflow, toolCua] = await Promise.all([
+  const [timeContext, toolSchedule, pluginMarket, compaction, office, progressUpdates, toolCua] = await Promise.all([
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-time-context')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-schedule')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-plugin-market/tools')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-compaction-basic')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-document')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-office')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-registry-ptc')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-executor-ptc')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-progress-updates')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-workflow-ptc')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-workflow')).then(Boolean),
     Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-cua')).then(Boolean),
   ])
-  const workflow = workflowPtc && toolWorkflow
   let profileContext = false
   try {
     profileContext = ctx?.get?.('profileContext') !== undefined
   } catch {
     profileContext = false
   }
-  return { timeContext, toolSchedule, pluginMarket, compaction, office, toolOffice, toolRegistryPtc, toolExecutorPtc, progressUpdates, workflow, profileContext, toolCua }
+  return { timeContext, toolSchedule, pluginMarket, compaction, office, progressUpdates, profileContext, toolCua }
 }
 
 /** Run one probe predicate; ANY failure reads as "absent" (a throwing
@@ -528,14 +517,14 @@ async function runDeclarativeEra(ctx, presetIds, readBashResolution, readVariant
     + (live.size === 0 ? ' — variantPresets is off: the official presets carry Git Bash through the inline tool patch (see the CHANGELOG)'
       : '')
     + (hostExtras.timeContext || hostExtras.toolSchedule || hostExtras.pluginMarket || hostExtras.compaction
-      || hostExtras.progressUpdates || hostExtras.workflow === false
+      || hostExtras.progressUpdates || hostExtras.toolCua
     ? ' [host rows: ' + [
         hostExtras.timeContext ? 'time-context' : '',
         hostExtras.toolSchedule ? 'tool-schedule' : '',
         hostExtras.pluginMarket ? 'plugin-market' : '',
         hostExtras.compaction ? 'minimal compaction' : '',
         hostExtras.progressUpdates ? 'progress-updates' : '',
-        hostExtras.workflow === false ? 'root subagents' : '',
+        hostExtras.toolCua ? 'tool-cua' : '',
       ].filter(Boolean).join(' + ') + ']'
     : ''))
 
@@ -815,7 +804,6 @@ export async function apply(ctx, config = {}) {
   try {
     ctx.inject(['profileContext'], (ptcPatchCtx) => {
       const enabled = valueOf(config.globalPtcSdk) === true
-      let legacyExecutor = false
       let patchPath
       let atomic
       const write = (lift) => {
@@ -825,22 +813,13 @@ export async function apply(ctx, config = {}) {
             writeFileAtomic: (file, data) => atomic.writeFileAtomic(file, data, { mode: 0o600 }),
             yaml: () => resolveHostModule(ctx, 'yaml'),
           },
-          { patchPath, enabled: !lift, lift, legacyExecutor },
+          { patchPath, enabled: !lift, lift },
         )
         // Same lock target as the terminal adoption: one serialisation point
         // for every profile-patch writer in this plugin, including disposal.
         return atomic.withFileLock(join(dirname(patchPath), 'package.json'), update)
       }
       const run = async () => {
-        // Both adoption and removal need to know which pair is active.
-        const api = rootInterface(ptcPatchCtx.get('tools'))
-        if (api === undefined) {
-          const { toolRegistryPtc, toolExecutorPtc } = await probeHostExtras(ctx)
-          if (toolRegistryPtc === toolExecutorPtc) throw new Error('unknown PTC host generation, keeping the profile unchanged')
-          legacyExecutor = toolExecutorPtc
-        } else {
-          legacyExecutor = api === 'executor'
-        }
         patchPath = ptcPatchCtx.get('profileContext')?.patchPath
         if (typeof patchPath !== 'string' || patchPath.trim() === '') {
           problemLog(`${TAG} global PTC SDK: no profile patch path — nothing to write`)

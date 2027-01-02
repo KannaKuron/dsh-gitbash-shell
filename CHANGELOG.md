@@ -3,7 +3,16 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
-## v0.63.2 — 2027-01-02
+import fs from 'node:fs'
+const f = 'C:/Users/kanna/sandbox/dsh-gitbash-shell/CHANGELOG.md'
+const entry = fs.readFileSync(process.argv[1], 'utf8')
+let s = fs.readFileSync(f, 'utf8')
+const a = s.indexOf('## v0.63.3 — 2027-01-02')
+const b = s.indexOf('## v0.63.2 — 2027-01-02')
+if (a < 0 || b < 0 || b <= a) throw new Error('changelog markers missing')
+s = s.slice(0, a) + entry + s.slice(b)
+fs.writeFileSync(f, s)
+console.log('CHANGELOG updated')## v0.63.2 — 2027-01-02
 
 **类型**: fix（修复 [issue #67](https://github.com/KannaKuron/dsh-gitbash-shell/issues/67)，感谢报告者 [@pingseran](https://github.com/pingseran)）
 

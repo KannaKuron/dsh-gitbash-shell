@@ -34,7 +34,7 @@ for (const kind of ['standard', 'ptc', 'cordis']) {
     async function mount(module, config) {
       const fiber = root.plugin(module, config)
       own(() => fiber.dispose()); await fiber
-      return fiber
+      return { fiber, dispose: () => fiber.dispose() }
     }
     const cwd = process.cwd(), policy = { mode: 'danger-full-access', workspaceRoot: cwd }
     for (const [key, value] of Object.entries({

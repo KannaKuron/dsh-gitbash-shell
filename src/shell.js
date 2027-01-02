@@ -70,7 +70,7 @@ export function expandHomePath(value) {
 }
 
 /**
- * Mark one schema field live-editable. The dsh >=0.2.2-rc.1 base class declares
+ * Mark one schema field live-editable. The base class on supported hosts declares
  * all inherited limits with `.volatile()` and reads them through `.get()`; our
  * copy of schemastery is chosen to provide the same semantics
  * (src/schemastery.js).
@@ -251,7 +251,7 @@ export class GitBashSandboxExecutor extends SandboxBashExecutor {
   }
 
   /**
-   * Execution entry point on dsh >=0.2.2-rc.1. Without this override the
+   * Execution entry point (execute(spec), executeArgv seam). Without this override the
    * full-access branch spawns the bare `bash` name hardcoded in
    * `LocalBashExecutor.execute`, and a Windows confined call goes back through
    * the restricted-token runner MSYS2 cannot survive.

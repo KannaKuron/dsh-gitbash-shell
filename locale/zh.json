@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Git Bash Shell",
-    "description": "在 Windows 上使用 Git for Windows Bash 执行命令。保留 DSH 官方 PowerShell 执行器，官方 pwsh 默认隐藏并可选开启。Windows 受限或策略不明时会阻止 Bash 启动。需要 Git for Windows 和 DSH >= 0.2.2-rc.1。"
+    "description": "在 Windows 上使用 Git for Windows Bash 执行命令。保留 DSH 官方 PowerShell 执行器，官方 pwsh 默认隐藏并可选开启。Windows 受限或策略不明时会阻止 Bash 启动。需要 Git for Windows 和 DSH >= 0.4.0-rc.2。"
   }
 }

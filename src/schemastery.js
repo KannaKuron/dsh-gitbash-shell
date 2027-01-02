@@ -8,7 +8,7 @@
  * profile that walk can land on an OLDER copy another dependency hoisted to the
  * profile root — one without `volatile()` — while the host itself runs the copy
  * installed beside its own shell packages. The executor's base class comes from
- * the HOST's copy of `@deepseek-ai/dsh-bash-sandbox`, and on dsh >=0.2.2-rc.1 it
+ * the HOST's copy of `@deepseek-ai/dsh-bash-sandbox`, and on supported hosts (dsh >=0.4.0-rc.2) it
  * declares its limits with `.volatile()` and reads every one of them through
  * `.get()`. A subclass whose Config was built from a `volatile`-less
  * schemastery therefore yields PLAIN values and the first shell call dies with

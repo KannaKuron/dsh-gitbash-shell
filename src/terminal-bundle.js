@@ -2,13 +2,8 @@
  * dsh-gitbash-shell — OFFICIAL persistent-terminal bundle adoption (v0.41.0).
  *
  * The experimental terminal bundle (@deepseek-ai/dsh-experimental-terminal-bundle)
- * ships its shell backends behind a bundle patch. Two generations exist:
- *
- *  - OLD (through dsh 0.2.3-alpha.2): two per-backend child rows,
- *    `optional-terminal-bash` (disabled on win32) and
- *    `optional-terminal-pwsh` (enabled on win32). Adopting means overriding
- *    those rows in the profile patch and pointing the bash row at Git Bash.
- *  - NEW (dsh 0.2.3-alpha.3+): ONE `optional-terminal-panel` child row whose
+ * ships its shell selection behind a bundle patch on supported hosts
+ * (dsh >=0.4.0-rc.2): ONE `optional-terminal-panel` child row whose
  *    `config.preferredShells` selects shells by executable name. Its bundle
  *    default on win32 is `['pwsh', 'powershell']`, so a Git Bash house must
  *    write `['bash']` there instead. The old per-backend rows no longer exist
@@ -16,7 +11,7 @@
  *    dead patch target ("patch target not found") and is lifted only when it
  *    still carries THIS plugin's exact, verified signature.
  *
- * Fixing either generation needs a PROFILE-PATCH edit, not the settings service:
+ * Fixing it needs a PROFILE-PATCH edit, not the settings service:
  *  - the bundle rows are group CHILDREN, and the host patch algorithm addresses
  *    children by id (buildMap recurses into group config arrays), so a profile
  *    patch row overrides the bundle row (bundle patches are read BEFORE the
@@ -47,7 +42,7 @@ export const TERMINAL_BUNDLE_TOOL_ROW = 'optional-tool-terminal'
 export const TERMINAL_BUNDLE_BASH_ROW = 'optional-terminal-bash'
 /** OLD generation: bundle row for the persistent pwsh backend (enabled on win32 by the bundle itself). */
 export const TERMINAL_BUNDLE_PWSH_ROW = 'optional-terminal-pwsh'
-/** NEW generation (dsh 0.2.3-alpha.3+): the single terminal panel row with preferredShells. */
+/** The single terminal panel row carrying preferredShells. */
 export const TERMINAL_PANEL_ROW = 'optional-terminal-panel'
 
 const JS_TAG = 'tag:yaml.org,2002:js'
@@ -88,10 +83,10 @@ export async function detectTerminalBundle(ctx) {
 }
 
 /**
- * Which terminal-panel generation does this host mount? 'active' means the
- * alpha.3+ panel row exists and is enabled; 'disabled' means the user disabled
- * it (we must not resurrect per-backend rows then); 'absent' means this is an
- * older host and the legacy per-backend rows are the right ones to adopt.
+ * Which terminal-panel state does this host mount? 'active' means the
+ * `optional-terminal-panel` row exists and is enabled; 'disabled' means the
+ * user disabled it (we must not resurrect per-backend rows then); 'absent'
+ * means the panel row is not in the composed tree (nothing to write).
  * @param {object} ctx - host context carrying `inject`.
  * @returns {Promise<'active'|'disabled'|'absent'>}
  */
@@ -126,82 +121,13 @@ export function readPatchRow(row) {
   return out
 }
 
-/**
- * Pure decision: should (and how exactly) the profile patch adopt the OLD
- * per-backend shell rows for this host? Mirrors terminal-shell's
- * planTerminalAdopt shape — one action + one human reason, every state
- * enumerable and testable.
- * @param {{platform?: string, enabled?: boolean, mounted?: boolean, resolved?: string, rows?: {bash?: {disabled?: boolean, shellPath?: string, opaque?: true}, pwsh?: {disabled?: boolean, opaque?: true}}}} input - rows are the FLATTENED row facts (readPatchRow/currentBundleRows output).
- * @returns {{action: string, reason: string, bash?: {disabled: boolean, shellPath?: string}, pwsh?: {disabled: boolean}}}
- */
-export function planTerminalBundleAdopt(input) {
-  const { platform, enabled, mounted, resolved, rows } = input ?? {}
-  if (platform !== 'win32') {
-    return { action: 'skip-platform', reason: 'the persistent terminal bundle keeps its own POSIX bash backend; nothing to adopt off-Windows' }
-  }
-  if (mounted !== true) {
-    return { action: 'bundle-absent', reason: 'the persistent terminal bundle is not mounted (or its tool row is disabled) — nothing to adopt' }
-  }
-  if (enabled !== true) {
-    return { action: 'skip-disabled', reason: 'autoTerminalShell is off — the bundle keeps its official shell backends' }
-  }
-  if (typeof resolved !== 'string' || resolved.trim() === '') {
-    return { action: 'skip-unresolved', reason: 'no verified Git Bash executable on this host — the bundle keeps its official backends' }
-  }
-  const shellPath = resolved.trim()
-  // `rows` carries the FLATTENED facts (readPatchRow/currentBundleRows output):
-  // { disabled?, shellPath?, opaque? } — not the raw patch row with its config wrapper.
-  const bash = rows?.bash
-  const pwsh = rows?.pwsh
-  if (bash?.opaque === true) {
-    return {
-      action: 'kept-user-choice',
-      reason: 'the persistent bash backend row carries a non-literal disabled/shellPath value (for example !!js) — not replacing an explicit condition with a literal',
-    }
-  }
-  if (bash === undefined) {
-    // No user/bundle override row yet: write ours, and disable the pwsh backend
-    // ONLY when no row of its own exists (a user-written row is never touched).
-    const pwshWrite = pwsh === undefined ? { disabled: true } : undefined
-    return {
-      action: 'adopt',
-      reason: pwshWrite
-        ? 'writing the persistent-terminal overrides: bash backend on the verified Git Bash, pwsh backend off'
-        : 'writing the persistent-terminal bash-backend override on the verified Git Bash; a pwsh-backend row already exists and is left alone',
-      bash: { disabled: false, shellPath },
-      ...(pwshWrite ? { pwsh: pwshWrite } : {}),
-    }
-  }
-  if (bash.disabled === true) {
-    return { action: 'kept-user-choice', reason: 'the profile patch explicitly disables the persistent bash backend — not touching an explicit user choice' }
-  }
-  const configured = typeof bash.shellPath === 'string' ? bash.shellPath.trim() : ''
-  if (configured === '') {
-    // Row exists, backend on, but shellPath left at the bundle's POSIX default
-    // (/bin/bash) — that cannot work on Windows. Completing it is not a user
-    // override: the field is EMPTY.
-    return {
-      action: 'update-shellpath',
-      reason: 'the bash backend row is enabled but shellPath is unset (the bundle default /bin/bash cannot work on Windows); completing it with the verified Git Bash',
-      bash: { disabled: false, shellPath },
-    }
-  }
-  if (normalizeBashPath(configured) !== normalizeBashPath(shellPath)) {
-    return { action: 'kept-user-choice', reason: `the persistent bash backend already points at "${configured}" — not overwriting an explicit user choice` }
-  }
-  if (pwsh !== undefined && pwsh.disabled !== true) {
-    return { action: 'unchanged', reason: 'the persistent terminal already runs the verified Git Bash; the pwsh backend row is also enabled (a user choice we do not touch)' }
-  }
-  return { action: 'unchanged', reason: 'the persistent terminal already runs the verified Git Bash (bash row on it, pwsh backend off)' }
-}
-
 /** Shell executable name as terminal-controller compares it (basename, case-insensitive, no .exe). */
 function shellKind(name) {
   return String(name).trim().toLowerCase().replace(/\.exe$/i, '')
 }
 
 /**
- * Pure decision for the alpha.3+ terminal-panel generation. The panel picks a
+ * Pure decision for the terminal-panel model. The panel picks a
  * shell by executable NAME from the discovered candidates (`preferredShells`),
  * so the only override this plugin may write is `['bash']` — and only when the
  * key is absent. An explicit list is a user priority and is never reordered or
@@ -221,7 +147,7 @@ export function planTerminalPanelAdopt(input) {
     return { action: 'panel-disabled', reason: 'the profile patch disables the official terminal panel — not resurrecting the previous per-backend rows' }
   }
   if (panel !== 'active') {
-    return { action: 'legacy-generation', reason: 'this host has no terminal-panel row; the per-backend generation is the one to adopt' }
+    return { action: 'panel-absent', reason: 'the terminal panel row is not present in the composed profile tree — nothing to write' }
   }
   if (enabled !== true) {
     return { action: 'skip-disabled', reason: 'autoTerminalShell is off — the terminal panel keeps its official shell selection' }
@@ -374,7 +300,7 @@ export function findRow(yaml, document, id) {
 }
 
 /**
- * Which DEAD legacy rows are safe to remove on an alpha.3+ host? Only the
+ * Which DEAD legacy rows are safe to remove on a terminal-panel host? Only the
  * exact rows this plugin wrote for the previous generation:
  *  - bash: disabled false, shellPath equal to the verified Git Bash, no other
  *    keys/options (an extra shellArg, timeout or comment-owned field means the
@@ -453,19 +379,7 @@ export async function adoptTerminalBundlePatch(io, input) {
   }
 
   const rows = currentBundleRows(yamlModule, document)
-  const panelGeneration = input.panel === 'active' || input.panel === 'disabled'
-  const plan = panelGeneration
-    ? planTerminalPanelAdopt({ ...input, rows })
-    : planTerminalBundleAdopt({ ...input, rows })
-
-  // Explicit QUOTE_DOUBLE scalars: the patch stays human-readable and the
-  // path keeps its quotes (the plain style a bare createNode produces is
-  // valid but nothing like what a hand-written row looks like).
-  const quotedScalar = (value) => {
-    const node = new yamlModule.Scalar(value)
-    node.type = 'QUOTE_DOUBLE'
-    return node
-  }
+  const plan = planTerminalPanelAdopt({ ...input, rows })
 
   // An empty patch file parses as a FLOW sequence ([]); once rows are added
   // it must print in block style or every new row comes out one-line flow.
@@ -483,127 +397,45 @@ export async function adoptTerminalBundlePatch(io, input) {
 
   const fail = (status, reason, detail) => done(plan.action, status, reason, { detail })
 
-  if (panelGeneration) {
-    const panelWrite = plan.action === 'adopt' || plan.action === 'update-shells'
-    // Lifting old rows is still a WRITE to the user's profile patch: the
-    // autoTerminalShell switch (or a disabled/absent panel) must keep this run
-    // read-only, exactly like the legacy generation's skip paths. Only a live
-    // panel generation may clean up rows the plugin itself wrote.
-    const canLift = input.platform === 'win32' && input.mounted === true && input.enabled === true && input.panel === 'active'
-    const lift = canLift ? legacyRowsToLift(rows, input.resolved) : { bash: false, pwsh: false }
-    const liftAny = lift.bash || lift.pwsh
-    if (!panelWrite && !liftAny) {
-      return done(plan.action, plan.action, plan.reason, {
-        generation: 'panel',
-        // Only an explicit bash-first list proves the panel will try Git Bash.
-        panelBash: plan.panelBash === true && panelPrefersBash(rows),
-      })
-    }
-
-    blockStyle()
-    if (panelWrite) {
-      const panelIndex = findRow(yamlModule, document, TERMINAL_PANEL_ROW)
-      if (panelIndex >= 0) {
-        const fragmentRow = rowFromFragment(PANEL_FRAGMENT)
-        const shells = fragmentRow?.getIn?.(['config', 'preferredShells'])
-        if (shells === undefined) return fail('write-failed', plan.reason, 'the terminal-panel preferredShells fragment did not parse; nothing was written')
-        document.setIn([panelIndex, 'config', 'preferredShells'], shells)
-      } else {
-        const row = rowFromFragment(PANEL_FRAGMENT)
-        if (row === undefined) return fail('write-failed', plan.reason, 'the new terminal-panel row fragment did not parse; nothing was written')
-        document.add(row)
-      }
-    }
-
-    const lifted = []
-    if (lift.bash) {
-      const index = findRow(yamlModule, document, TERMINAL_BUNDLE_BASH_ROW)
-      if (index >= 0) { document.delete(index); lifted.push('bash') }
-    }
-    if (lift.pwsh) {
-      const index = findRow(yamlModule, document, TERMINAL_BUNDLE_PWSH_ROW)
-      if (index >= 0) { document.delete(index); lifted.push('pwsh') }
-    }
-
-    // Self-check before touching disk: the serialized document must re-parse clean.
-    const serialized = String(document)
-    const check = parse(serialized)
-    if (Array.isArray(check?.errors) && check.errors.length > 0) {
-      return fail('write-failed', plan.reason, 'the edited patch did not re-parse cleanly; nothing was written')
-    }
-    const checkedRows = currentBundleRows(yamlModule, check)
-    if (panelWrite && !panelPrefersBash(checkedRows)) {
-      return fail('write-failed', plan.reason, 'the edited patch lost the terminal-panel bash preference during serialization; nothing was written')
-    }
-    const checkedLift = legacyRowsToLift(checkedRows, input.resolved)
-    if ((lift.bash && checkedLift.bash) || (lift.pwsh && checkedLift.pwsh)) {
-      return fail('write-failed', plan.reason, 'the edited patch still carries an obsolete per-backend row; nothing was written')
-    }
-
-    try {
-      await io.writeFileAtomic(patchPath, serialized)
-    } catch (error) {
-      return fail('write-failed', plan.reason, `the atomic write failed (${error?.message ?? error}); the previous patch bytes stand`)
-    }
-
-    try {
-      const reread = parse(await io.readFile(patchPath))
-      const after = currentBundleRows(yamlModule, reread)
-      const afterLift = legacyRowsToLift(after, input.resolved)
-      if (panelWrite && !panelPrefersBash(after)) {
-        await io.writeFileAtomic(patchPath, before)
-        return fail('write-failed', plan.reason, 'the written patch did not read back with the terminal-panel bash preference; rolled back to the previous bytes')
-      }
-      if ((lift.bash && afterLift.bash) || (lift.pwsh && afterLift.pwsh)) {
-        await io.writeFileAtomic(patchPath, before)
-        return fail('write-failed', plan.reason, 'the written patch still carries an obsolete per-backend row; rolled back to the previous bytes')
-      }
-    } catch (error) {
-      try { await io.writeFileAtomic(patchPath, before) } catch { /* report the primary failure */ }
-      return fail('write-failed', plan.reason, `the verification read failed (${error?.message ?? error}); rolled back to the previous bytes`)
-    }
-
-    const status = panelWrite ? (plan.action === 'adopt' ? 'adopted' : 'updated') : 'lifted'
-    const reason = panelWrite
-      ? plan.reason
-      : 'removed obsolete persistent-terminal override rows this plugin wrote for the previous bundle generation'
-    return done(plan.action, status, reason, {
-      generation: 'panel',
-      panelBash: panelWrite || (plan.panelBash === true && panelPrefersBash(rows)),
-      shellPath: input.resolved,
-      lifted,
-    })
-  }
-
-  // ── OLD per-backend generation (hosts before dsh 0.2.3-alpha.3) ─────────
-  if (plan.action !== 'adopt' && plan.action !== 'update-shellpath') {
+  const panelWrite = plan.action === 'adopt' || plan.action === 'update-shells'
+  // Lifting old rows is still a WRITE to the user's profile patch: the
+  // autoTerminalShell switch (or a disabled/absent panel) must keep this run
+  // read-only, exactly like the legacy generation's skip paths. Only a live
+  // panel generation may clean up rows the plugin itself wrote.
+  const canLift = input.platform === 'win32' && input.mounted === true && input.enabled === true && input.panel === 'active'
+  const lift = canLift ? legacyRowsToLift(rows, input.resolved) : { bash: false, pwsh: false }
+  const liftAny = lift.bash || lift.pwsh
+  if (!panelWrite && !liftAny) {
     return done(plan.action, plan.action, plan.reason, {
-      generation: 'legacy',
-      ...(plan.action === 'unchanged' ? { panelBash: true } : {}),
+      generation: 'panel',
+      // Only an explicit bash-first list proves the panel will try Git Bash.
+      panelBash: plan.panelBash === true && panelPrefersBash(rows),
     })
   }
 
   blockStyle()
-  const bashIndex = findRow(yamlModule, document, TERMINAL_BUNDLE_BASH_ROW)
-  const bashNode = plan.bash
-  if (bashIndex >= 0) {
-    document.setIn([bashIndex, 'disabled'], bashNode.disabled)
-    document.setIn([bashIndex, 'config', 'shellPath'], quotedScalar(bashNode.shellPath))
-  } else {
-    const row = rowFromFragment(`- id: ${TERMINAL_BUNDLE_BASH_ROW}\n  disabled: ${bashNode.disabled}\n  config:\n    shellPath: ${JSON.stringify(bashNode.shellPath)}\n`)
-    if (row === undefined) {
-      return fail('write-failed', plan.reason, 'the new bash row fragment did not parse; nothing was written')
+  if (panelWrite) {
+    const panelIndex = findRow(yamlModule, document, TERMINAL_PANEL_ROW)
+    if (panelIndex >= 0) {
+      const fragmentRow = rowFromFragment(PANEL_FRAGMENT)
+      const shells = fragmentRow?.getIn?.(['config', 'preferredShells'])
+      if (shells === undefined) return fail('write-failed', plan.reason, 'the terminal-panel preferredShells fragment did not parse; nothing was written')
+      document.setIn([panelIndex, 'config', 'preferredShells'], shells)
+    } else {
+      const row = rowFromFragment(PANEL_FRAGMENT)
+      if (row === undefined) return fail('write-failed', plan.reason, 'the new terminal-panel row fragment did not parse; nothing was written')
+      document.add(row)
     }
-    document.add(row)
   }
-  let pwshRowWritten = false
-  if (plan.pwsh && findRow(yamlModule, document, TERMINAL_BUNDLE_PWSH_ROW) < 0) {
-    const row = rowFromFragment(`- id: ${TERMINAL_BUNDLE_PWSH_ROW}\n  disabled: ${plan.pwsh.disabled}\n`)
-    if (row === undefined) {
-      return fail('write-failed', plan.reason, 'the new pwsh row fragment did not parse; nothing was written')
-    }
-    document.add(row)
-    pwshRowWritten = true
+
+  const lifted = []
+  if (lift.bash) {
+    const index = findRow(yamlModule, document, TERMINAL_BUNDLE_BASH_ROW)
+    if (index >= 0) { document.delete(index); lifted.push('bash') }
+  }
+  if (lift.pwsh) {
+    const index = findRow(yamlModule, document, TERMINAL_BUNDLE_PWSH_ROW)
+    if (index >= 0) { document.delete(index); lifted.push('pwsh') }
   }
 
   // Self-check before touching disk: the serialized document must re-parse clean.
@@ -612,8 +444,13 @@ export async function adoptTerminalBundlePatch(io, input) {
   if (Array.isArray(check?.errors) && check.errors.length > 0) {
     return fail('write-failed', plan.reason, 'the edited patch did not re-parse cleanly; nothing was written')
   }
-  if (findRow(yamlModule, check, TERMINAL_BUNDLE_BASH_ROW) < 0) {
-    return fail('write-failed', plan.reason, 'the edited patch lost the bash row during serialization; nothing was written')
+  const checkedRows = currentBundleRows(yamlModule, check)
+  if (panelWrite && !panelPrefersBash(checkedRows)) {
+    return fail('write-failed', plan.reason, 'the edited patch lost the terminal-panel bash preference during serialization; nothing was written')
+  }
+  const checkedLift = legacyRowsToLift(checkedRows, input.resolved)
+  if ((lift.bash && checkedLift.bash) || (lift.pwsh && checkedLift.pwsh)) {
+    return fail('write-failed', plan.reason, 'the edited patch still carries an obsolete per-backend row; nothing was written')
   }
 
   try {
@@ -622,30 +459,32 @@ export async function adoptTerminalBundlePatch(io, input) {
     return fail('write-failed', plan.reason, `the atomic write failed (${error?.message ?? error}); the previous patch bytes stand`)
   }
 
-  // Verify by re-reading what actually landed on disk.
   try {
     const reread = parse(await io.readFile(patchPath))
     const after = currentBundleRows(yamlModule, reread)
-    const bash = after.bash
-    const pathOk = bash !== undefined
-      && bash.disabled === false
-      && typeof bash.shellPath === 'string'
-      && normalizeBashPath(bash.shellPath) === normalizeBashPath(bashNode.shellPath)
-    const pwshOk = !pwshRowWritten || readPatchRow(after.pwsh)?.disabled === true
-    if (!pathOk || !pwshOk) {
+    const afterLift = legacyRowsToLift(after, input.resolved)
+    if (panelWrite && !panelPrefersBash(after)) {
       await io.writeFileAtomic(patchPath, before)
-      return fail('write-failed', plan.reason, 'the written patch did not read back as intended; rolled back to the previous bytes')
+      return fail('write-failed', plan.reason, 'the written patch did not read back with the terminal-panel bash preference; rolled back to the previous bytes')
+    }
+    if ((lift.bash && afterLift.bash) || (lift.pwsh && afterLift.pwsh)) {
+      await io.writeFileAtomic(patchPath, before)
+      return fail('write-failed', plan.reason, 'the written patch still carries an obsolete per-backend row; rolled back to the previous bytes')
     }
   } catch (error) {
     try { await io.writeFileAtomic(patchPath, before) } catch { /* report the primary failure */ }
     return fail('write-failed', plan.reason, `the verification read failed (${error?.message ?? error}); rolled back to the previous bytes`)
   }
 
-  return done(plan.action, plan.action === 'adopt' ? 'adopted' : 'updated', plan.reason, {
-    generation: 'legacy',
-    panelBash: true,
-    shellPath: bashNode.shellPath,
-    pwshRowWritten,
+  const status = panelWrite ? (plan.action === 'adopt' ? 'adopted' : 'updated') : 'lifted'
+  const reason = panelWrite
+    ? plan.reason
+    : 'removed obsolete persistent-terminal override rows this plugin wrote for the previous bundle generation'
+  return done(plan.action, status, reason, {
+    generation: 'panel',
+    panelBash: panelWrite || (plan.panelBash === true && panelPrefersBash(rows)),
+    shellPath: input.resolved,
+    lifted,
   })
 }
 

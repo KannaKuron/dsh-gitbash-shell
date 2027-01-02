@@ -254,7 +254,7 @@ export function bashResolutionReport(resolution) {
 
 /**
  * The explicit `bashPath` a SETTINGS row carries, read through
- * `settings.describe()`'s own row (dsh >=0.2.2-rc.1 dropped `get(ns)`).
+ * `settings.describe()`'s own row (current hosts expose `describe()`/`update()` only).
  * Never throws; a missing service reads ''.
  * @param {object} ctx - a context exposing `settings`.
  * @param {string} [ns] - the settings namespace/row id (default this plugin's).

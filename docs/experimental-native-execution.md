@@ -31,15 +31,15 @@
 
 - 默认（`variantPresets: false`）不注册变体：`src/inline-tools.js` 在 `agent/created` 时按工具面判断“有 pwsh 无 bash”即注册自有 bash 工具。native 根通过 `ctx.tools.getAll(scope)` 观测；PTC 根只暴露 `run_code` 时读取 `agentPresets.inspectCompositions` 的 active modules。
 - 开启 `variantPresets` 时以 `ctx.agentPresets.register` 声明式注册 `standard-gitbash`/`minimal-gitbash`/`code-gitbash`/`cordis-gitbash` 四个变体并停止行内补位（两者互斥）；四份行集是 `src/compositions.js` 中已提交的数据，多代宿主差异全部运行时探测。
-- 首次运行只补记已绑定的预设时保持原有工具注册；进入 Chat 等受限预设立即撤回插件工具，切回允许 Bash 的预设后第一步即可见，调用会等待本次挂载完成。
+- **稳定的 bash 定义与槽位（issue #68，v0.64.0 起）**：同一 agent 的 bash 工具面由一个槽位定义对象承载（`ToolDefinition` 引用不变，schema 固定含 `run_in_background`）；Jobs 增减/重载绝不注销重注册，execute 每次调用用 `ctx.get('jobs')` 解析当前 Jobs（缺失时明确拒绝 `run_in_background`）。预设切换仍需要 bash 时把槽位移交给新挂载代复用，`slot.install` 只替换 impl（带代际守卫，旧 scope 迟到卸载只清自己的 impl），pin 过的 PTC 步骤调用 `tools.bash` 不会 `UNKNOWN_TOOL`。进入 Chat 等不再需要自有 bash（或无 `pwsh`）的预设时同步注销槽位，切回允许 Bash 的预设后立即注册槽位并异步挂载实现。
 - 同名工具的所有权检查覆盖全局、祖先与当前 agent；已有外部同名工具不覆盖，隐藏工具也计入。
 - `pwshTool`（默认关）独立控制官方 `pwsh` 的可见性；`variantPresets` 等开关互不耦合。与已停更的 dsh-ptc-cordis-preset 的联动（`suppressPeerCordis`）已于 v0.63.0 删除。
 
 ## 5. 持久终端当前事实
 
-- **侧栏「新建终端」**：由官方 `terminal-controller` 行决定 shell。仅 Windows 且解析出通过验证的 Git Bash 时，插件经官方配置编辑器只在该行**没有自己的 shell** 时写入 `{ path, name: 'Git Bash', args: ['-i'] }`；已有用户选择绝不覆盖；显示名固定 `Git Bash` 以区别 WSL 候选。关开关只阻止未来写入，不删除已写入字段；`shellCandidates` 不改。
-- **持久终端接管**：按宿主代际分两条——dsh 0.2.3-alpha.3+ 只给官方 `optional-terminal-panel` 的 `config.preferredShells` 补 `['bash']`（已有非 bash 首位、空数组或非字面量均视为用户选择）；面板行不存在时保留旧的 per-backend `shellPath` 路径。两种写法都保留该行其它设置与注释，并与宿主配置编辑器使用同一个 profile 锁；`autoTerminalShell: false` 或官方面板被禁用时只读。旧 `optional-terminal-bash`/`optional-terminal-pwsh` 行只按本插件签名清理。
-- **dsh-better-sidebar 通道**：独立于官方终端接管；v0.15.2+ 写运行时 `terminalShell`，v0.21.0+ 在浏览器本地调用终端服务的 `selectShell()`。
+- **侧栏「新建终端」**：由官方 `terminal-controller` 行决定 shell。仅 Windows 且解析出通过验证的 Git Bash 时，插件经官方配置编辑器只在该行**没有自己的 shell** 时写入 `{ path, name: 'Git Bash', args: ['--login', '-i'] }`（交互终端 login 设置 LANG；用户仅改了旧插件默认 `bash` 名称或恰好 `args: ['-i']` 时按签名迁移，其余用户参数一律不动）；已有用户选择绝不覆盖；显示名固定 `Git Bash` 以区别 WSL 候选。关开关只阻止未来写入，不删除已写入字段；`shellCandidates` 不改。
+- **持久终端接管**：在支持的宿主（dsh >=0.4.0-rc.2）上只给官方 `optional-terminal-panel` 的 `config.preferredShells` 补 `['bash']`（已有非 bash 首位、空数组或非字面量均视为用户选择，绝不改写）；写入保留该行其它设置与注释，并与宿主配置编辑器使用同一个 profile 锁；`autoTerminalShell: false`、官方面板被禁用或面板行不存在时只读不写。旧 `optional-terminal-bash`/`optional-terminal-pwsh` 行绝不新写，只在 `autoTerminalShell` 开启且面板活跃时按本插件精确签名清理。
+- **dsh-better-sidebar 通道**：独立于官方终端接管；当前版本仅在浏览器本地调用终端服务的 `webTerminals.selectShell(resolved)`（宿主侧旧 `terminalShell` 字段已不存在，不再写宿主设置）。
 
 ## 6. 验证
 

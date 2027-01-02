@@ -251,14 +251,16 @@ test('manifest and package versions stay in sync', () => {
   const manifest = JSON.parse(readFileSync(new URL('../dsh.plugin.json', import.meta.url), 'utf8'))
   assert.equal(pkg.version, manifest.version, 'dsh.plugin.json must track package.json (npm version script)')
   assert.equal(manifest.id, 'dsh-external/dsh-gitbash-shell')
-  assert.equal(pkg.engines.dsh, '>=0.2.2-rc.1')
+  assert.equal(pkg.engines.dsh, '>=0.4.0-rc.2')
   assert.equal(manifest.engines.dsh, pkg.engines.dsh)
   assert.equal(pkg.dsh.compatibility.dsh, pkg.engines.dsh)
-  for (const host of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.1-alpha.1']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
+  assert.deepEqual(Object.keys(pkg.dsh.compatibility.dshReleases).sort(), ['0.4.0-rc.2', '0.4.1-alpha.1', '0.4.1-alpha.2'], 'ledger lists only supported 0.4.0-rc.2+ releases')
+  for (const host of ['0.4.0-rc.2', '0.4.1-alpha.1', '0.4.1-alpha.2']) assert.equal(pkg.dsh.compatibility.dshReleases[host], 'compatible')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh'], pkg.engines.dsh)
   assert.equal(pkg.scripts.version !== undefined, true, 'the version script must exist so bumps stay in sync')
 })
 
-test('executor: Config fields ride schemastery volatile (dsh >=0.2.2-rc.1)', () => {
+test('executor: Config fields ride schemastery volatile (dsh >=0.4.0-rc.2)', () => {
   // The base class declares its six inherited limits with .volatile() and
   // reads every one through .get(); our Config must match that contract or the
   // first shell call throws `config.timeoutMs.get is not a function` (#6).
@@ -349,8 +351,8 @@ test('executor: Windows restricted and unresolved policies fail before any argv 
   assert.deepEqual(linux.calls.map(call => call[0]), ['super.execute'])
   assert.deepEqual(linuxUnresolved.calls.map(call => call[0]), ['super.execute'])
 })
-test('executor: dsh >=0.2.2-rc.1 execute() keeps both Git Bash substitutions', async () => {
-  // dsh >=0.2.2-rc.1 has no `run`/`start`: the runtime
+test('executor: execute() on supported hosts keeps both Git Bash substitutions', async () => {
+  // Executor contract uses execute/executeArgv (no run/start): the runtime
   // calls `execute(spec): Promise<ShellExecution>` and background work is an
   // `onExpiry: 'none'` execution. Without an `execute` override the shipped
   // full-access branch spawns the bare `bash` name and a Windows confined call
@@ -363,7 +365,7 @@ test('executor: dsh >=0.2.2-rc.1 execute() keeps both Git Bash substitutions', a
   const RESULT = { exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 1000, stdout: { text: 'hi', truncated: false }, stderr: { text: '', truncated: false } }
   const chain = new Proxy(function () {}, { get: () => chain, apply: () => chain })
 
-  /** The dsh >=0.2.2-rc.1 executor surface: execute/executeArgv, no run/start. */
+  /** Executor surface: execute/executeArgv, no run/start. */
   class NewBase {
     async execute(spec) { this.calls.push(['super.execute', spec]); return { via: 'super.execute', result: async () => RESULT } }
     async executeArgv(spec, argv, onStarted) {
@@ -558,44 +560,28 @@ test('the model git gets Linux line endings from the executor (v0.21.1)', () => 
   assert.doesNotMatch(shell, /'--global'/)
 })
 
-test('compositions: full variants mirror the current host row split', async () => {
+test('compositions: full variants mirror the root-subagent host row split', async () => {
   const { pluginsFor, minimalPluginsFor, PRESET_META } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   for (const kind of ['standard', 'cordis']) {
-    // Every variant gates the manager on the live profile context (absent in
-    // this fixture → off).
     const rows = pluginsFor({ kind, skillsDir: '/s' })
-    const delegation = row(rows, 'delegation').config
-    assert.notEqual(row(delegation, 'workflow-ptc').disabled, true)
-    assert.notEqual(row(delegation, 'tool-workflow').disabled, true)
-    assert.deepEqual(row(delegation, 'tool-subagent-control').config, { interrupt: false }, kind + ': alpha.3 always ships interrupt:false')
-    // ralph is RETIRED: the official presets dropped the three disabled
-    // placeholder rows (codex / claude-code / ralph); the codex/claude-code
-    // providers moved to on-demand bundles.
-    assert.equal(row(delegation, 'tool-ralph'), undefined)
+    assert.deepEqual(row(rows, 'tool-subagent-control').config, { interrupt: false }, kind + ': interrupt:false')
+    assert.equal(row(rows, 'tool-ralph'), undefined, kind)
+    assert.equal(row(rows, 'delegation'), undefined, kind + ': no delegation workflow group')
+    assert.equal(rows.some((r) => r.id === 'workflow-ptc' || r.id === 'tool-workflow'), false, kind)
     assert.equal(row(rows, 'tool-bash').disabled, process.platform === 'win32' ? true : undefined)
     assert.equal(row(rows, 'tool-pwsh').disabled, process.platform === 'win32' ? undefined : true)
-    assert.equal(row(rows, 'tool-plugin-manager').disabled, true, 'no profile context in this fixture -> manager off')
-    // alpha.3 keeps tool-cordis on standard as well; both full variants carry
-    // the authoring skills directory.
+    assert.equal(row(rows, 'tool-plugin-manager').disabled, true, 'no profile context -> manager off')
     assert.equal(row(rows, 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis', kind)
     assert.deepEqual(row(rows, 'skill-filesystem').config.customSkillDirs, ['/s'], kind)
-    if (kind === 'cordis') {
-      assert.deepEqual(row(rows, 'tool-skill').config, { excludedSkills: ['official-plugins', 'personalized-pages'] })
-    }
+    if (kind === 'cordis') assert.deepEqual(row(rows, 'tool-skill').config, { excludedSkills: ['official-plugins', 'personalized-pages'] })
   }
   const ptc = pluginsFor({ kind: 'ptc', skillsDir: '/s' })
-  const delegation = row(ptc, 'delegation').config
-  assert.equal(row(delegation, 'workflow-ptc').disabled, true)
-  assert.equal(row(delegation, 'tool-workflow').disabled, true)
-  assert.deepEqual(row(delegation, 'tool-subagent-control').config, { interrupt: false })
+  assert.deepEqual(row(ptc, 'tool-subagent-control').config, { interrupt: false })
+  assert.equal(ptc.some((r) => r.id === 'workflow-ptc' || r.id === 'tool-workflow' || r.id === 'delegation'), false)
   assert.deepEqual(row(ptc, 'tool-registry-ptc'), { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
-  assert.equal(row(ptc, 'tool-cordis'), undefined)
+  assert.equal(row(ptc, 'tool-cordis'), undefined, '0.4.0 ptc has no tool-cordis without toolCua')
   assert.deepEqual(row(ptc, 'skill-filesystem').config.customSkillDirs, ['/s'])
-  const cordis = pluginsFor({ kind: 'cordis', skillsDir: '/s' })
-  assert.equal(row(cordis, 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis')
-  assert.deepEqual(row(cordis, 'skill-filesystem').config.customSkillDirs, ['/s'])
-  // minimal: single-tool, bash rows pinned on, pwsh off
   const minimal = minimalPluginsFor()
   assert.equal(minimal.length, 2)
   const shell = minimal.find((r) => r.id === 'persistent-shell').config
@@ -611,35 +597,26 @@ test('compositions: optional host rows ride the probe, never the default', async
   const { pluginsFor, minimalPluginsFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   const ids = (rows) => rows.map((r) => r.id)
-  // No host shape produces a subagent toolFilter any more: dsh 0.2.1-alpha.3
-  // removed the schedule_* deny (reminders reach subagents again).
   for (const kind of ['standard', 'ptc', 'cordis']) {
     const rows = pluginsFor({ kind, skillsDir: undefined, hostExtras: { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true } })
-    const delegation = row(rows, 'delegation').config
-    assert.equal(row(delegation, 'tool-subagent').config.toolFilter, undefined, kind)
-    assert.equal(row(delegation, 'tool-subagent-fork').config.toolFilter, undefined, kind)
+    assert.equal(row(rows, 'tool-subagent').config.toolFilter, undefined, kind)
+    assert.equal(row(rows, 'tool-subagent-fork').config.toolFilter, undefined, kind)
   }
-  // Without the probes none of the optional rows is emitted.
   for (const kind of ['standard', 'ptc', 'cordis']) {
     const rows = pluginsFor({ kind, skillsDir: undefined })
     assert.ok(!ids(rows).includes('time-context') && !ids(rows).includes('tool-schedule') && !ids(rows).includes('tool-plugin-market'), kind)
-    // No live profile context in this fixture: rc.1 gates the manager off
-    // everywhere (cordis included).
     assert.equal(row(rows, 'tool-plugin-manager').disabled, true, kind + ': manager needs profileContext')
+    assert.equal(row(rows, 'progress-updates'), undefined, kind + ': progress-updates row needs its package probe')
   }
-  // Probe on: rows in their official slots.
   const on = pluginsFor({ kind: 'standard', skillsDir: undefined, hostExtras: { timeContext: true, toolSchedule: true, pluginMarket: true } })
   assert.equal(ids(on).indexOf('time-context'), ids(on).indexOf('agent-instructions') + 1)
   assert.equal(ids(on).indexOf('tool-schedule'), ids(on).indexOf('tool-jobs') + 1)
   assert.equal(ids(on).indexOf('tool-plugin-market'), ids(on).indexOf('tool-plugin-manager') + 1)
   assert.equal(row(on, 'tool-plugin-market').disabled, true)
   const onCordis = pluginsFor({ kind: 'cordis', skillsDir: '/s', hostExtras: { timeContext: true, toolSchedule: true, pluginMarket: true, profileContext: true } })
-  assert.equal(row(onCordis, 'tool-plugin-market').disabled, undefined, 'cordis keeps the market row on with a live profile context')
-  // half-probe: plugin-market off keeps the row away
+  assert.equal(row(onCordis, 'tool-plugin-market').disabled, undefined, 'cordis keeps market on with profileContext')
   const half = pluginsFor({ kind: 'cordis', skillsDir: '/s', hostExtras: { timeContext: true } })
   assert.ok(ids(half).includes('time-context') && !ids(half).includes('tool-plugin-market'))
-  // minimal: the compaction probe adds the rc.1 rows ahead of the terminal
-  // (tool-fs image-read-only + the pruner-less compaction group)
   const base = minimalPluginsFor()
   assert.equal(base.length, 2)
   const onMinimal = minimalPluginsFor({ hostExtras: { compaction: true } })
@@ -649,168 +626,102 @@ test('compositions: optional host rows ride the probe, never the default', async
   const group = row(onMinimal, 'compaction')
   assert.deepEqual(group.isolate, { compaction: true })
   assert.equal(row(group.config, 'command-compact').name, '@deepseek-ai/dsh-command-compact')
-  assert.equal(group.config.some((r) => r.id === 'tool-result-pruner'), false, 'the minimal group carries NO pruner')
-  assert.equal(base.some((r) => r.id === 'tool-schedule' || r.id === 'time-context'), false)
+  assert.equal(group.config.some((r) => r.id === 'tool-result-pruner'), false)
 })
+
 test('compositions: current document, skills, and subagent rows match the official patches', async () => {
   const { pluginsFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   const ids = (rows) => rows.map((r) => r.id)
-  const control = (rows) => row(row(rows, 'delegation').config, 'tool-subagent-control')
-  // alpha.3: the office probe only adds tool-document; interrupt:false is the
-  // unconditional row dialect in every full-tool preset.
+  const control = (rows) => row(rows, 'tool-subagent-control')
   for (const kind of ['standard', 'ptc']) {
     const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras: { office: true } })
     assert.deepEqual(control(rows).config, { interrupt: false }, kind)
     assert.equal(ids(rows).indexOf('tool-document'), ids(rows).indexOf('present') + 1, kind)
     assert.deepEqual(row(rows, 'tool-document'), { id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' }, kind)
-    assert.deepEqual(row(rows, 'skill-filesystem').config, { customSkillDirs: ['/skills'] }, kind + ': both standard and ptc carry the authoring skills dir')
+    assert.deepEqual(row(rows, 'skill-filesystem').config, { customSkillDirs: ['/skills'] }, kind)
   }
-  // ptc has no tool-cordis; the full standard variant does.
   assert.equal(ids(pluginsFor({ kind: 'ptc', skillsDir: '/skills' })).includes('tool-cordis'), false)
   assert.equal(row(pluginsFor({ kind: 'standard', skillsDir: '/skills' }), 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis')
-  // cordis mirrors the official cordis patch: tool-cordis BEFORE the skills
-  // pair, the excludedSkills filter, interrupt:false, NO tool-document.
   const cordis = pluginsFor({ kind: 'cordis', skillsDir: '/skills', hostExtras: { office: true } })
   assert.deepEqual(control(cordis).config, { interrupt: false })
   assert.equal(ids(cordis).includes('tool-document'), false)
   assert.ok(ids(cordis).indexOf('tool-cordis') < ids(cordis).indexOf('skill-filesystem'))
   assert.deepEqual(row(cordis, 'tool-skill').config, { excludedSkills: ['official-plugins', 'personalized-pages'] })
-  // The interrupt key does not depend on the office probe.
-  const legacy = pluginsFor({ kind: 'standard', skillsDir: '/skills' })
-  assert.deepEqual(control(legacy).config, { interrupt: false })
-  assert.equal(ids(legacy).includes('tool-document'), false)
+  const bare = pluginsFor({ kind: 'standard', skillsDir: '/skills' })
+  assert.deepEqual(control(bare).config, { interrupt: false })
+  assert.equal(ids(bare).includes('tool-document'), false)
 })
 
 test('compositions: current registry shape and profile-context gates', async () => {
   const { pluginsFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   const ids = (rows) => rows.map((r) => r.id)
-  // alpha.3 registry architecture: list_agents folded into the control row, the
-  // subagent config uses modelSelection/modelDiscovery, and PTC mounts the
-  // explicit executor row instead of the retired presentation selector.
   const ptc = pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: { profileContext: true } })
-  const delegation = row(ptc, 'delegation').config
-  assert.equal(ids(delegation).includes('tool-subagent-list-agents'), false, 'no separate list-agents row')
-  assert.deepEqual(row(delegation, 'tool-subagent').config, { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true })
-  assert.equal(row(delegation, 'tool-subagent').config.modelSelectionSettings, undefined)
-  assert.equal(row(delegation, 'tool-subagent').config.backgroundMode, undefined)
+  assert.equal(ids(ptc).includes('tool-subagent-list-agents'), false, 'no separate list-agents row')
+  assert.deepEqual(row(ptc, 'tool-subagent').config, { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true })
   assert.equal(row(ptc, 'tool-presentation'), undefined)
   assert.deepEqual(row(ptc, 'tool-registry-ptc'), { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
-
-  // alpha.3 manager/market: EVERY full-tool preset gates the manager on the
-  // live profile context; the market is cordis-only (standard/ptc keep it off).
   for (const kind of ['standard', 'ptc', 'cordis']) {
     const withProfile = pluginsFor({ kind, skillsDir: '/s', hostExtras: { profileContext: true, pluginMarket: true } })
-    const marketOn = kind === 'cordis'
-    assert.equal(row(withProfile, 'tool-plugin-manager').disabled, undefined, kind + ': manager follows the live profile context')
-    assert.equal(row(withProfile, 'tool-plugin-market').disabled, marketOn ? undefined : true, kind)
-    assert.equal(row(withProfile, 'tool-fs').config, undefined, kind + ' follows the alpha.3 apply_patch default (on)')
+    assert.equal(row(withProfile, 'tool-plugin-manager').disabled, undefined, kind + ': manager follows profileContext')
+    assert.equal(row(withProfile, 'tool-plugin-market').disabled, kind === 'cordis' ? undefined : true, kind)
+    assert.equal(row(withProfile, 'tool-fs').config, undefined, kind + ': apply_patch default follows host')
     const without = pluginsFor({ kind, skillsDir: '/s', hostExtras: { profileContext: false, pluginMarket: true } })
     assert.equal(row(without, 'tool-plugin-manager').disabled, true, kind)
     assert.equal(row(without, 'tool-plugin-market').disabled, true, kind)
   }
 })
-test('compositions: the 0.2.2-rc.5 row dialect follows the probed host generation', async () => {
+
+test('compositions: never emits pre-0.4 legacy rows even if legacy hostExtras keys are supplied', async () => {
   const { pluginsFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
-  const ids = (rows) => rows.map((r) => r.id)
-  // 0.2.2-rc.5 ships tool-executor-ptc + tool-office, keeps tool-cordis off
-  // standard, and hard-disables the manager on PTC.
-  const legacy = { toolExecutorPtc: true, toolOffice: true, profileContext: true, pluginMarket: true }
-  const standard = pluginsFor({ kind: 'standard', skillsDir: '/s', hostExtras: legacy })
-  assert.equal(ids(standard).includes('tool-cordis'), false, 'the older standard preset has no tool-cordis row')
-  assert.deepEqual(row(standard, 'tool-office'), { id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' })
-  assert.equal(ids(standard).includes('tool-document'), false)
-  assert.equal(row(standard, 'tool-plugin-manager').disabled, undefined, 'standard follows the live profile context')
-  const ptc = pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: legacy })
-  assert.deepEqual(row(ptc, 'tool-executor-ptc'), { id: 'tool-executor-ptc', name: '@deepseek-ai/dsh-tool-executor-ptc' })
-  assert.equal(ids(ptc).includes('tool-registry-ptc'), false)
-  assert.equal(row(ptc, 'tool-plugin-manager').disabled, true, 'the older PTC preset hard-disables the manager')
-  assert.deepEqual(row(ptc, 'tool-office'), { id: 'tool-office', name: '@deepseek-ai/dsh-tool-office' })
-  const cordis = pluginsFor({ kind: 'cordis', skillsDir: '/s', hostExtras: legacy })
-  assert.equal(row(cordis, 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis', 'cordis keeps tool-cordis on both generations')
-  assert.equal(ids(cordis).includes('tool-office'), false)
-  // The rc.1 generation keeps the newer dialect byte for byte.
-  const modern = { toolRegistryPtc: true, office: true, profileContext: true }
-  assert.equal(row(pluginsFor({ kind: 'standard', skillsDir: '/s', hostExtras: modern }), 'tool-cordis').name, '@deepseek-ai/dsh-tool-cordis')
-  assert.deepEqual(row(pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: modern }), 'tool-registry-ptc'), { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
-  assert.deepEqual(row(pluginsFor({ kind: 'ptc', skillsDir: undefined, hostExtras: modern }), 'tool-document'), { id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
+  const legacyExtras = { toolExecutorPtc: true, toolOffice: true, toolRegistryPtc: false, workflow: true, progressUpdates: false, profileContext: true, office: true, pluginMarket: true }
+  for (const kind of ['standard', 'ptc', 'cordis']) {
+    const rows = pluginsFor({ kind, skillsDir: '/s', hostExtras: legacyExtras })
+    const ids = rows.map((r) => r.id)
+    assert.ok(!ids.includes('tool-executor-ptc') && !ids.includes('tool-office') && !ids.includes('delegation') && !ids.includes('workflow-ptc') && !ids.includes('tool-workflow'), kind)
+    assert.deepEqual(row(rows, 'tool-subagent-control').config, { interrupt: false }, kind + ': root subagent rows')
+    assert.equal(row(rows, 'tool-plugin-manager').disabled, undefined)
+    if (kind === 'ptc') assert.deepEqual(row(rows, 'tool-registry-ptc'), { id: 'tool-registry-ptc', name: '@deepseek-ai/dsh-tool-registry-ptc' })
+    if (kind !== 'cordis') assert.equal(ids.includes('tool-document'), true, kind + ': only tool-document office row')
+  }
 })
 
-test('compositions: alpha.1 moves progress updates and subagents to the root with the host layout', async () => {
+test('compositions: root subagent layout and variant descriptions are unconditional on 0.4', async () => {
   const { pluginsFor, presetMetaFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
-  const modern = { office: true, toolRegistryPtc: true, profileContext: true, progressUpdates: true, workflow: false }
   const base = 'You are a coding agent powered by the {{model}} model.'
   const subagents = [
     { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control', config: { interrupt: false } },
     { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true } },
     { id: 'tool-subagent-fork', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'fork', toolName: 'subagent_fork' } },
   ]
-  for (const kind of ['standard', 'ptc', 'cordis']) {
-    const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras: modern })
-    assert.deepEqual(rows.slice(0, 2), [
-      { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: base + (kind === 'cordis' ? ' You help the user customize DeepSeek Harness itself.' : '') } },
-      { id: 'progress-updates', name: '@deepseek-ai/dsh-progress-updates' },
-    ], kind)
-    assert.equal(row(rows, 'delegation'), undefined, kind)
-    assert.equal(rows.some((r) => r.id === 'workflow-ptc' || r.id === 'tool-workflow'), false, kind)
-    const at = rows.findIndex((r) => r.id === 'tool-subagent-control')
-    assert.ok(at > rows.findIndex((r) => r.id === 'compaction'), kind + ': subagents follow compaction')
-    assert.deepEqual(rows.slice(at, at + 3), subagents, kind + ': root subagent rows and configs')
-    assert.equal(rows[at + 3].id, 'tool-ask-user', kind + ': subagents immediately precede ask-user')
-  }
-  // Either capability selects the root layout; the old layout remains the default.
-  const option = { skillsDir: '/skills' }
-  for (const hostExtras of [{ progressUpdates: true }, { workflow: false }]) {
-    const rows = pluginsFor({ ...option, kind: 'standard', hostExtras })
-    assert.equal(row(rows, 'progress-updates') !== undefined, hostExtras.progressUpdates === true, 'the progress row requires its package')
-    assert.equal(row(rows, 'tool-subagent-control').config.interrupt, false)
-    assert.equal(row(rows, 'delegation'), undefined)
-  }
-  assert.ok(Array.isArray(row(pluginsFor({ ...option, kind: 'standard' }), 'delegation').config))
-  const modernStandard = presetMetaFor('standard-gitbash', modern)
-  assert.match(modernStandard.description, /进度更新和子代理/)
-  assert.doesNotMatch(modernStandard.description, /工作流|workflow/)
-  assert.equal(Object.hasOwn(modernStandard, 'rootSubagentDescription'), false)
-  const modernPtc = presetMetaFor('code-gitbash', modern)
-  assert.match(modernPtc.description, /通过 PTC 模式 SDK 呈现/)
-  assert.doesNotMatch(modernPtc.description, /工作流|workflow/i)
-  assert.equal(presetMetaFor('unknown', modern), undefined)
-})
-
-test('compositions: rc hosts retain workflow delegation, persona text and variant descriptions', async () => {
-  const { pluginsFor, presetMetaFor } = await import('../src/compositions.js')
-  const row = (rows, id) => rows.find((r) => r.id === id)
-  const base = 'You are a coding agent powered by the {{model}} model.'
-  const oldHosts = [
-    { office: true, toolRegistryPtc: true, profileContext: true, progressUpdates: false, workflow: true },
-    { toolOffice: true, toolExecutorPtc: true, profileContext: true, progressUpdates: false, workflow: true },
-  ]
-  for (const hostExtras of oldHosts) {
+  for (const progress of [false, true]) {
     for (const kind of ['standard', 'ptc', 'cordis']) {
-      const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras })
-      assert.equal(rows.some((r) => r.id === 'progress-updates'), false)
-      assert.equal(rows.some((r) => r.id === 'tool-subagent-control'), false, kind + ': subagents stay in delegation')
-      assert.deepEqual(row(rows, 'persona').config, { prefix: base }, kind + ': rc cordis has no customization sentence')
-      const delegation = row(rows, 'delegation')
-      assert.deepEqual(delegation.isolate, { workflowEngine: true })
-      assert.deepEqual(delegation.config.map((r) => r.id), ['tool-subagent-control', 'tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow'])
-      assert.equal(row(delegation.config, 'workflow-ptc').disabled === true, kind === 'ptc')
-      assert.equal(row(delegation.config, 'tool-workflow').disabled === true, kind === 'ptc')
+      const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras: { progressUpdates: progress, office: true } })
+      assert.equal(row(rows, 'progress-updates') !== undefined, progress)
+      assert.deepEqual(row(rows, 'persona').config, { prefix: base + (kind === 'cordis' ? ' You help the user customize DeepSeek Harness itself.' : '') }, kind)
+      assert.equal(row(rows, 'delegation'), undefined, kind)
+      const at = rows.findIndex((r) => r.id === 'tool-subagent-control')
+      assert.ok(at > rows.findIndex((r) => r.id === 'compaction'), kind)
+      assert.deepEqual(rows.slice(at, at + 3), subagents, kind)
+      assert.equal(rows[at + 3].id, 'tool-ask-user', kind)
     }
-    const standard = presetMetaFor('standard-gitbash', hostExtras)
-    assert.match(standard.description, /子代理和工作流/)
-    assert.match(presetMetaFor('code-gitbash', hostExtras).description, /默认不提供 workflow 工具/)
   }
+  const std = presetMetaFor('standard-gitbash')
+  assert.match(std.description, /进度更新和子代理/)
+  assert.doesNotMatch(std.description, /工作流|workflow/)
+  const ptcMeta = presetMetaFor('code-gitbash')
+  assert.doesNotMatch(ptcMeta.description, /workflow/i)
+  assert.equal(presetMetaFor('unknown'), undefined)
 })
 
 test('compositions: the 0.4.1 generation adds tool-cua, ptc tool-cordis and the ptc market gate', async () => {
   const { pluginsFor } = await import('../src/compositions.js')
   const row = (rows, id) => rows.find((r) => r.id === id)
   const ids = (rows) => rows.map((r) => r.id)
-  const hostExtras = { office: true, toolRegistryPtc: true, profileContext: true, pluginMarket: true, progressUpdates: true, workflow: false, toolCua: true, toolSchedule: true }
+  const hostExtras = { office: true, profileContext: true, pluginMarket: true, progressUpdates: true, toolCua: true, toolSchedule: true }
   for (const kind of ['standard', 'ptc']) {
     const rows = pluginsFor({ kind, skillsDir: '/skills', hostExtras })
     const at = ids(rows).indexOf('tool-cua')
@@ -852,51 +763,32 @@ test('variants: 0.4.1 availability metadata follows the host generation', async 
   for (const def of seen) assert.equal(Object.hasOwn(def, 'availability'), false, def.id + ': older registries never see availability')
 })
 
-test('tool-face: one observation spans both host generations', async () => {
+test('tool-face: getAll is the only observation view', async () => {
   const { listedTools, listedToolNames } = await import('../src/tool-face.js')
   const modern = { getAll: (scope) => [{ name: 'bash' }, { name: 'run_code', scope }] }
   assert.deepEqual(listedToolNames(modern), ['bash', 'run_code'])
   assert.deepEqual(listedToolNames(modern, 'scope-1'), ['bash', 'run_code'])
-  // 0.2.2-rc.5: no getAll, definitions(scope) answers instead.
-  const legacy = { definitions: () => [{ name: 'read' }, { name: 'bash' }] }
-  assert.deepEqual(listedToolNames(legacy), ['read', 'bash'])
-  assert.deepEqual(listedTools(legacy).map((tool) => tool.name), ['read', 'bash'])
-  // schemas() is the last generation's fallback.
-  assert.deepEqual(listedToolNames({ schemas: () => [{ name: 'grep' }] }), ['grep'])
-  let projections = 0
-  assert.equal(listedToolNames({ definitions() { throw Error('busy') }, schemas() { projections++; return [] } }, undefined, { definitionsOnly: true }), undefined)
-  assert.equal(projections, 0, 'description getters must not recursively project schemas')
-  // getAll wins when a host carries both.
   assert.deepEqual(listedToolNames({ getAll: () => [{ name: 'a' }], definitions: () => [{ name: 'b' }] }), ['a'])
-  // A throwing view degrades to the next API; nothing inspectable is undefined,
-  // never an empty face (callers must distinguish "no tools" from "no API").
-  assert.deepEqual(listedToolNames({ getAll: () => { throw new Error('boom') }, definitions: () => [{ name: 'x' }] }), ['x'])
+  assert.equal(listedToolNames({ getAll: () => { throw new Error('boom') } }), undefined, 'throwing getAll is unobservable, never a wrong face')
+  assert.equal(listedToolNames({ definitions: () => [{ name: 'x' }], schemas: () => [{ name: 'y' }] }), undefined, 'legacy definitions/schemas views are never consulted')
   assert.equal(listedToolNames({}), undefined)
   assert.equal(listedToolNames(undefined), undefined)
   assert.equal(listedTools(null), undefined)
-  assert.deepEqual(listedToolNames({ getAll: () => [{}, { name: 'ok' }] }), ['ok'], 'nameless entries are skipped')
+  assert.deepEqual(listedToolNames({ getAll: () => [{}, { name: 'ok' }] }), ['ok'])
 })
 
 test('probeHostExtras resolves from the host base and degrades to false', async () => {
   const { probeHostExtras } = await import('../src/index.js')
-  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, toolOffice: true, toolRegistryPtc: true, toolExecutorPtc: true, progressUpdates: true, workflow: true, profileContext: false, toolCua: true }
-  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, toolOffice: false, toolRegistryPtc: false, toolExecutorPtc: false, progressUpdates: false, workflow: false, profileContext: false, toolCua: false }
+  const all = { timeContext: true, toolSchedule: true, pluginMarket: true, compaction: true, office: true, progressUpdates: true, profileContext: false, toolCua: true }
+  const none = { timeContext: false, toolSchedule: false, pluginMarket: false, compaction: false, office: false, progressUpdates: false, profileContext: false, toolCua: false }
   assert.deepEqual(await probeHostExtras(undefined, () => true), all)
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-schedule'), { ...none, toolSchedule: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-document'), { ...none, office: true })
-  // Generation dialects are separate package facts (0.3.0-rc.1 vs 0.2.2-rc.5).
-  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-office'), { ...none, toolOffice: true })
-  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-registry-ptc'), { ...none, toolRegistryPtc: true })
-  assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-executor-ptc'), { ...none, toolExecutorPtc: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-progress-updates'), { ...none, progressUpdates: true })
   assert.deepEqual(await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-cua'), { ...none, toolCua: true })
-  assert.equal((await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-workflow-ptc')).workflow, false, 'workflow needs both retired packages')
-  assert.equal((await probeHostExtras(undefined, (spec) => spec === '@deepseek-ai/dsh-tool-workflow')).workflow, false, 'workflow needs both retired packages')
-  // a throwing resolver reads as "absent" — never rejects the boot
+  assert.deepEqual(await probeHostExtras(undefined, (spec) => ['@deepseek-ai/dsh-tool-office', '@deepseek-ai/dsh-tool-executor-ptc', '@deepseek-ai/dsh-workflow-ptc', '@deepseek-ai/dsh-tool-workflow'].includes(spec)), none)
   assert.deepEqual(await probeHostExtras(undefined, (spec) => { if (spec === '@deepseek-ai/dsh-time-context') throw new Error('boom'); return false }), none)
-  // default resolver from this test file's base: official host packages absent → all false
   assert.deepEqual(await probeHostExtras({}), none)
-  // profileContext is a LIVE service read, not a package fact (alpha.3 rows gate on it)
   assert.deepEqual(await probeHostExtras({ get: (name) => (name === 'profileContext' ? {} : undefined) }, () => false), { ...none, profileContext: true })
   assert.deepEqual(await probeHostExtras({ get: () => { throw new Error('boom') } }, () => false), none)
 })
@@ -1479,7 +1371,7 @@ test('bash resolution cache reuses a verdict until the configured path changes o
   }
 })
 
-test('executor row lookup reads entries() only (dsh >=0.2.2-rc.1 subtree layout)', async () => {
+test('executor row lookup reads entries() only (bundle subtree layout)', async () => {
   const { executorConfiguredBashPath } = await import('../src/bash-path.js')
   const row = (bashPath) => ({ options: { id: 'gitbash-executor', config: bashPath === undefined ? {} : { bashPath } } })
   // The bundle-inserted row lives in the OWNING PLUGIN'S SUBTREE: resolve(id)
@@ -2372,12 +2264,16 @@ test('bash tool: the module refuses a non-executor, declares no shell inject, an
   assert.match(def.description, /\$DSH\*/, 'the official DSH_* prose survives')
   assert.equal(typeof def.output?.render, 'function')
   assert.equal(typeof def.execute, 'function')
-  assert.equal(def.parameters.run_in_background, undefined, 'no jobs registry -> no background surface advertised')
+  assert.ok(def.parameters.run_in_background, 'background schema is static for the definition and resolved at call time (#68)')
+  await assert.rejects(
+    def.execute({ command: 'echo hi', description: 'background without jobs', run_in_background: true }, { agent: undefined, signal: { aborted: false } }),
+    /background jobs unavailable/,
+  )
   assert.equal(def.parameters.sandbox_permissions, undefined, 'no escalation surface without the sandbox helper')
   assert.equal(sections.length, 1, 'the exit-marker prompt section is registered')
 })
 
-test('bash tool: the schema advertises background + escalation only when the composition offers them', async () => {
+test('bash tool: the schema advertises static background + composition escalation and registers once regardless of jobs inject', async () => {
   const { createBashToolModule } = await import('../src/bash-tool.js')
   const registered = []
   const sandbox = {
@@ -2393,6 +2289,8 @@ test('bash tool: the schema advertises background + escalation only when the com
     get: (key) => (key === 'jobs' ? jobs : undefined),
     // A composed jobs registry arrives through the inject callback; run it
     // synchronously so the job-backed registration is observable.
+    effect: () => () => {},
+    // Jobs inject callbacks must not trigger re-registration even if a host/test runs them.
     inject: (_names, fn) => fn({ jobs, effect: () => () => {} }),
     logger: {},
   })
@@ -2459,112 +2357,7 @@ test('bash tool: the defineTool path is taken when the host tools module resolve
   assert.equal(seen[0].output.schema.oneOf.length, 3)
 })
 
-test('bash tool: environment-bound calls dispatch to the environments runner, never the Windows executor (alpha.4)', async () => {
-  const { createBashToolModule } = await import('../src/bash-tool.js')
-  const registered = []
-  const appends = []
-  const runs = []
-  let approval
-  let definitionOptions
-  let jobSpec
-  const environments = {
-    define: (fn, options) => {
-      definitionOptions = options
-      return async (handle, request, options2) => {
-        runs.push({ handle, request, options2 })
-        return {
-          kind: 'exited', cwd: '/remote', exitCode: 0, signal: null,
-          stdout: { text: 'remote out\n', truncated: false }, stderr: { text: '', truncated: false },
-          sandbox: { mode: options2.sandbox?.mode ?? 'workspace-write', denied: false, enforcement: 'full' },
-        }
-      }
-    },
-    handle: (id) => ({ id }),
-    capabilities: async () => ({ cwd: '/remote' }),
-    get: () => ({ displayName: 'Remote Box' }),
-  }
-  const jobs = {
-    start: (spec) => { jobSpec = spec; return 'job-1' },
-    wait: async () => ({ status: 'completed' }), read: () => ({ chunks: [], lossy: false }), kill: () => {}, remove: () => {},
-  }
-  const sandbox = {
-    approveEscalation: async (request, options) => { approval = { request, options }; return request.requestedMode },
-    validateEscalationArgs: () => {},
-    sandboxPermissionsDescription: () => 'desc',
-    remoteSandboxPolicy: async (policy, directory, fallback) => policy === undefined
-      ? undefined
-      : { mode: policy.mode, root: directory ?? await fallback() },
-  }
-  const toolsModule = {
-    defineTool: (options) => options,
-    EnvironmentUnavailableError: class extends Error {},
-    ToolArgsError: class extends Error {},
-  }
-  const HarnessError = class extends Error { constructor(message, code) { super(message); this.code = code } }
-  let localCalls = 0
-  const executor = {
-    sandboxMode: 'workspace-write',
-    resolve: (request) => request,
-    execute: async () => { localCalls++; throw new Error('local executor must not run a remote call') },
-  }
-  const ctx = {
-    tools: { register: (def) => { registered.push(def); return () => {} } },
-    systemPrompt: { section: () => {}, getSectionOrder: () => 100 },
-    shellEnv: { collect: () => ({}) },
-    get: (key) => key === 'shell'
-      ? { resolve: (request) => ({ timeoutMs: request.timeoutMs ?? 20000, stdoutMaxBytes: 1234 }) }
-      : key === 'sandboxPolicy'
-        ? { resolve: () => ({ mode: 'workspace-write', roots: ['/remote'] }) }
-        : key === 'jobs' ? jobs : key === 'approval' ? { ask: async () => true } : undefined,
-    inject: (names, fn) => {
-      if (names.includes('environments')) fn({ environments, effect: () => () => {} })
-      else if (names.includes('jobs')) fn({ jobs, effect: () => () => {} })
-    },
-    logger: {},
-  }
-  const mod = createBashToolModule({ executor, toolsModule, sandboxModule: sandbox, llmModule: { HarnessError }, log: () => {} })
-  mod.apply(ctx, {})
-  const def = registered.at(-1)
-  assert.equal(def.environment, 'bound', 'the tool advertises environment-bound execution')
-  assert.equal(def.output.schema.oneOf[0].properties.sandbox.properties.remote.type, 'boolean')
-  assert.equal(def.output.schema.oneOf[2].properties.sandbox.properties.remote.type, 'boolean')
-  assert.equal(typeof definitionOptions.result.safeParse, 'function', 'a hand-written result validator avoids a zod dependency')
-
-  const signal = new AbortController().signal
-  const exec = { signal, callId: 'call-1', rootCallId: 'root-1' }
-  const target = { id: 'env-1', cwd: '/remote' }
-  const foreground = await def.execute({ command: 'echo hi', description: 'echo' }, { ...exec, environment: target })
-  assert.equal(localCalls, 0, 'the Windows executor is bypassed entirely')
-  assert.equal(foreground.kind, 'foreground')
-  assert.equal(foreground.sandbox.mode, 'workspace-write')
-  assert.equal(foreground.sandbox.remote, true)
-  assert.equal(foreground.sandbox.enforcement, 'full')
-  assert.deepEqual(runs[0].handle, { id: 'env-1' })
-  assert.equal(runs[0].request.cwd, '/remote')
-  assert.equal(runs[0].request.maxBytes, 1234, 'the official shell service supplies the output cap')
-  assert.equal(runs[0].options2.sandbox.root, '/remote', 'the policy root is the target directory')
-
-  const escalated = await def.execute({
-    command: 'echo hi', description: 'echo', sandbox_permissions: 'danger-full-access', justification: 'needs it',
-  }, { ...exec, environment: target })
-  assert.equal(escalated.sandbox.mode, 'danger-full-access')
-  assert.deepEqual(approval.request.environment, { name: 'Remote Box', directory: '/remote' }, 'the escalation prompt names the remote environment')
-  assert.equal(runs[1].options2.sandbox.mode, 'danger-full-access')
-
-  const background = await def.execute({ command: 'sleep 1', description: 'sleep', run_in_background: true }, { ...exec, environment: target })
-  assert.deepEqual(background, { kind: 'background', jobId: 'job-1', cwd: '/remote' })
-  assert.equal(jobSpec.toolCall.callId, 'call-1')
-  assert.equal(jobSpec.toolCall.rootCallId, 'root-1')
-  const hooks = jobSpec.run({ append: (text, options) => appends.push({ text, options }) })
-  const outcome = await hooks.done
-  assert.deepEqual(outcome, { status: 'completed', detail: 'exit code: 0' })
-  assert.deepEqual(appends, [
-    { text: 'remote out\n', options: { channel: 'stdout' } },
-    { text: '', options: { channel: 'stderr' } },
-  ])
-})
-
-test('bash tool: host-bound calls dispatch to the exec-host runner on 0.3.0-rc.1', async () => {
+test('bash tool: host-bound calls dispatch to the exec-host runner via exec.host', async () => {
   const { createBashToolModule } = await import('../src/bash-tool.js')
   const registered = []
   const appends = []

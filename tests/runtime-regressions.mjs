@@ -167,21 +167,37 @@ test('runtime: typed author schema marks required flags without weakening nested
   await assert.rejects(() => definition.execute({ command: '', description: 'Check invalid command' }, {}), /invalid command/)
 })
 
-test('runtime: actual Cordis jobs unload restores foreground bash and reload does not duplicate it', async t => {
-  const f = await toolFixture(t, { jobs: {} })
-  assert.ok(f.definitions.get('bash').parameters.run_in_background)
+test('runtime: actual Cordis jobs unload/reload never replaces the bash definition or schema', async t => {
+  const admitted = []
+  const jobRegistry = { start(spec) { admitted.push(spec); return 'stable-job-1' } }
+  const f = await toolFixture(t, { jobs: jobRegistry })
+  const first = f.definitions.get('bash')
+  assert.ok(first.parameters.run_in_background)
   assert.equal(f.ctx.fiber.state, 2)
   await f.removeJobs()
-  assert.ok(f.definitions.has('bash'), 'foreground-only bash survives jobs unload')
-  assert.equal(f.definitions.get('bash').parameters.run_in_background, undefined)
-  const removeAgain = f.root.provide('jobs', {})
-  try {
-    // Await the injecting child fiber's scheduled activation without an unbounded poll.
-    await new Promise(resolve => setImmediate(resolve))
-    assert.ok(f.definitions.get('bash').parameters.run_in_background)
-  } finally { await removeAgain() }
   assert.equal(f.definitions.size, 1)
-  assert.equal(f.definitions.get('bash').parameters.run_in_background, undefined)
+  assert.equal(f.definitions.get('bash'), first, 'same definition object after Jobs unload')
+  assert.ok(first.parameters.run_in_background, 'schema unchanged after Jobs unload')
+  const exec = { signal: new AbortController().signal }
+  await assert.rejects(
+    first.execute({ command: 'memory-only command', description: 'Refuse background without Jobs', run_in_background: true }, exec),
+    /background jobs unavailable/,
+  )
+  assert.equal(admitted.length, 0, 'no job admitted without Jobs service')
+  const removeAgain = f.root.provide('jobs', jobRegistry)
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(f.definitions.size, 1)
+    assert.equal(f.definitions.get('bash'), first, 'same definition object after Jobs reload')
+    const background = await first.execute(
+      { command: 'memory-only command', description: 'Admit background with Jobs', run_in_background: true },
+      exec,
+    )
+    assert.equal(background.kind, 'background')
+    assert.equal(background.jobId, 'stable-job-1')
+    assert.equal(admitted.length, 1)
+  } finally { await removeAgain() }
+  assert.equal(f.definitions.get('bash'), first)
 })
 
 test('runtime: missing approval helper still passes the agent\'s standing mode and workspace root', async t => {

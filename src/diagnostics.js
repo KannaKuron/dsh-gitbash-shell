@@ -1,7 +1,7 @@
 import manifest from '../package.json' with { type: 'json' }
 import { problemLog } from './log.js'
 import { fenceToolRequest } from './tool-runner.js'
-import { hasProgramEntry, usesBindingView } from './tool-face.js'
+import { hasProgramEntry } from './tool-face.js'
 
 const OWN = ['bash']
 const ROOT = [...OWN, 'pwsh']
@@ -27,12 +27,8 @@ function counters(keys, source) {
 
 function rootFace(agent) {
   const tools = agent.ctx.get('tools')
-  // Legacy definitions/schemas are program bindings. Only the last committed
-  // request header exposes the actual root declarations on that generation.
   // Never assemble a prompt, activate tools or call a private executor here.
-  const rows = usesBindingView(tools)
-    ? agent.session.requestHeader()?.tools
-    : tools?.getAll?.(agent)
+  const rows = tools?.getAll?.(agent)
   if (!Array.isArray(rows) || rows.some(row => typeof row?.name !== 'string')) return
   return {
     ptc: hasProgramEntry(rows.map(row => row.name)),

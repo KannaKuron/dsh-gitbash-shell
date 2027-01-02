@@ -206,16 +206,14 @@ function toPlain(node) {
  * Apply (or lift) the global PTC SDK override through the profile patch file.
  *
  * @param {{readFile: (file: string) => Promise<string>, writeFileAtomic: (file: string, data: string) => Promise<void>, yaml: () => Promise<object>}} io
- * @param {{patchPath: string, enabled?: boolean, lift?: boolean, legacyExecutor?: boolean}} input
- *   `legacyExecutor` selects the host's tool-executor rows. Defaults to tool-registry.
+ * @param {{patchPath: string, enabled?: boolean, lift?: boolean}} input
  * @returns {Promise<{action: string, status: string, reason?: string, detail?: string, wrote?: string[]}>}
  */
 export async function adoptGlobalPtcPatch(io, input) {
   const done = (action, status, reason, extra = {}) => ({ action, status, reason, ...extra })
   const { patchPath, enabled, lift } = input ?? {}
-  const legacyExecutor = input?.legacyExecutor === true
-  const nativeId = legacyExecutor ? LEGACY_EXECUTOR_NATIVE_ROW : EXECUTOR_NATIVE_ROW
-  const ptcId = legacyExecutor ? LEGACY_EXECUTOR_PTC_ROW : EXECUTOR_PTC_ROW
+  const nativeId = EXECUTOR_NATIVE_ROW
+  const ptcId = EXECUTOR_PTC_ROW
 
   let yamlModule
   try {
@@ -350,12 +348,12 @@ export async function adoptGlobalPtcPatch(io, input) {
 
   // ── ADOPT ───────────────────────────────────────────────────────────────
   const rows = currentGlobalPtcRows(document)
-  const active = legacyExecutor ? rows.legacy : rows.current
+  const active = rows.current
   const plan = planGlobalPtcAdopt({ enabled, rows: active })
   if (plan.action === 'skip-disabled' || plan.action === 'kept-user-choice') {
     return done(plan.action, plan.action, plan.reason)
   }
-  const canMigrate = !legacyExecutor && (rows.legacy.native !== undefined || rows.legacy.ptc !== undefined)
+  const canMigrate = rows.legacy.native !== undefined || rows.legacy.ptc !== undefined
   if (canMigrate) {
     // Keep an explicit legacy choice when the corresponding registry override
     // is absent. A matching legacy value cannot satisfy a registry override.

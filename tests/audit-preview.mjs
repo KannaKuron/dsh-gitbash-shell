@@ -33,7 +33,9 @@ async function fixture(t, options = {}, routes, { foreignBash = false, presets =
   process.env.DSH_HOME = directory
   const root = new Context(), disposers = []
   const mount = async (mod, config, owner = root) => {
-    const fiber = owner.plugin(mod, config); disposers.push(() => fiber.dispose()); await fiber; return fiber
+    const fiber = owner.plugin(mod, config); disposers.push(() => fiber.dispose()); await fiber
+    // Plain handle: returning the thenable Fiber from async unwraps it on dsh 0.4.1-alpha.2 (#68).
+    return { fiber, dispose: () => fiber.dispose() }
   }
   t.after(async () => {
     for (const dispose of disposers.reverse()) await dispose()
@@ -122,6 +124,7 @@ for (const mode of ['record', 'switch', 'start-in-chat']) test(`preset registry 
     const fiber = parent.plugin(module, config)
     off.push(() => fiber.dispose())
     await fiber
+    return { fiber, dispose: () => fiber.dispose() }
   }
   const scope = key => {
     const s = createScope(root, key)
@@ -188,7 +191,7 @@ for (const mode of ['record', 'switch', 'start-in-chat']) test(`preset registry 
   const step = pipeline.ToolStep?.capture(tools, agent)
   const names = rows => rows.map(row => row.name).sort()
   assert.deepEqual(names(step?.declarations ?? listedTools(tools, agent)), owned)
-  if (pipeline.ToolStep) assert.deepEqual(events.at(-1), [agent.id, 'standard'])
+  assert.deepEqual(events.at(-1), [agent.id, 'standard'])
   if (mode === 'record') owned.forEach((name, i) => assert.equal(tools.get(name, agent), initial[i]))
   const context = step ? { agent, scope: agent, toolStep: step } : await captureContext(tools, agent)
   const prompt = await root.get('systemPrompt').assemble(context)
@@ -250,11 +253,22 @@ test('preset selection checks the bound revision and leaves foreign tools alone'
   t.after(() => scope.dispose())
   await f.mount(toolPwsh, undefined, scope.ctx)
   await f.mount({ inject: ['tools'], apply(ctx) { ctx.tools.register(simpleTool('foreign_tool')) } }, undefined, scope.ctx)
+  const pinnedStep = pipeline.ToolStep?.capture(f.tools, f.agent)
   f.select('standard', revision)
   const next = f.tools.get('bash', f.agent)
-  assert.ok(next && next !== prior)
+  assert.ok(next, 'bash stays on the face across a compatible revision change')
+  assert.equal(next, prior, 'bash definition object is kept across a revision change that keeps the bash face (#68)')
   assert.ok(f.tools.get('pwsh', f.agent))
   assert.equal((await f.run('foreign_tool', {})).value, 'foreign_tool')
+  {
+    const batch = await f.tools.execute({
+      agent: f.agent, toolStep: pinnedStep, signal: new AbortController().signal,
+      calls: [{ type: 'tool_use', id: 'revision-pinned-bash', name: 'bash', arguments: JSON.stringify({ command: 'printf REVISION_PINNED_OK', description: 'Run pinned bash after revision change' }) }],
+    })
+    const result = batch.results[0].result
+    assert.equal(result.isError, false, JSON.stringify(result))
+    assert.match(result.content.map(block => block.text ?? '').join(''), /REVISION_PINNED_OK/)
+  }
   await tick()
   assert.equal(f.tools.get('bash', f.agent), next)
   assert.equal((await f.run('foreign_tool', {})).value, 'foreign_tool')

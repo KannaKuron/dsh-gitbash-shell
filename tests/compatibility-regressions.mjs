@@ -2,45 +2,36 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { bashDescription, createBashToolModule } from '../src/bash-tool.js'
-import { listedToolNames, remoteBinding, rootInterface, usesBindingView } from '../src/tool-face.js'
+import { listedToolNames, listedTools, remoteBinding } from '../src/tool-face.js'
 import { createExecHostBashRunners } from '../src/exec-host-bash.js'
-import { createEnvironmentBashRunners } from '../src/environment-bash.js'
 import { renderResult, renderBackground, renderJobRead, renderPromoted, processOutcome, bashPresentationMeta, terminalResult } from '../src/bash-render.js'
 
 const sandbox = { mode: 'workspace-write', denied: false, enforcement: 'unconfined' }
 const result = { stdout: { text: '', truncated: false }, stderr: { text: '', truncated: false }, exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 1000, sandbox }
 
-test('tool-face: independent view and root capabilities respect the supplied scope', () => {
+test('tool-face: getAll view is used exclusively and respects the supplied scope', () => {
   const child = {}
-  const legacy = {
-    get getAll() { throw new Error('unavailable') },
-    definitions(scope) { assert.equal(this, legacy); return scope === child ? [] : [{ name: 'bash' }] },
-    setExecutor() { assert.fail('observation must not mutate the root') },
-  }
-  assert.equal(usesBindingView(legacy), true)
-  assert.equal(rootInterface(legacy), 'executor')
-  assert.deepEqual(listedToolNames(legacy, child), [])
-  assert.deepEqual(listedToolNames(legacy), ['bash'])
-  const both = { getAll: () => [{ name: 'run_code' }], definitions: legacy.definitions, setExecutor() {}, setRoot() {} }
-  assert.equal(rootInterface(both), 'root')
-  assert.equal(usesBindingView(both), false)
-  assert.deepEqual(listedToolNames(both), ['run_code'])
-  assert.equal(rootInterface({}), undefined)
-  assert.equal(listedToolNames({ schemas() { assert.fail() } }, child, { definitionsOnly: true }), undefined)
+  const modern = { getAll(scope) { return scope === child ? [] : [{ name: 'bash' }] } }
+  assert.deepEqual(listedToolNames(modern, child), [])
+  assert.deepEqual(listedToolNames(modern), ['bash'])
+  assert.equal(listedTools(modern, child).length, 0)
+  assert.equal(listedToolNames({ definitions: () => [{ name: 'legacy' }] }), undefined, 'legacy definitions() view is never used')
+  assert.equal(listedToolNames({ getAll() { throw new Error('busy') } }), undefined)
+  assert.equal(listedToolNames({}), undefined)
+  assert.equal(listedToolNames(undefined), undefined)
 })
-
-test('tool-face: host and environment binding precedence is explicit', () => {
+test('tool-face: only exec.host binds remote execution; legacy exec.environment is ignored', () => {
+  const host = { id: 'remote' }
   const environment = { id: 'old' }
-  const host = { id: 'new' }
   assert.equal(remoteBinding({}), undefined)
-  assert.deepEqual(remoteBinding({ environment }), { kind: 'environment', target: environment })
-  assert.deepEqual(remoteBinding({ host, environment }), { kind: 'host', target: host })
-  assert.deepEqual(remoteBinding({ host: null }), { kind: 'host', target: null })
+  assert.equal(remoteBinding({ host }), host)
+  assert.equal(remoteBinding({ host: null }), null)
+  assert.equal(remoteBinding({ environment }), undefined)
+  assert.equal(remoteBinding({ host, environment }), host)
 })
 
 for (const [create, service, key, prefix, label] of [
   [createExecHostBashRunners, 'execHosts', 'escalationHost', 'EXEC_HOST', 'host'],
-  [createEnvironmentBashRunners, 'environments', 'escalationEnvironment', 'ENVIRONMENT', 'environment'],
 ]) {
   test(`remote contract: ${label} identity, validation, interruption and cancellation`, async () => {
     let validate, answer, cleanup
@@ -140,11 +131,11 @@ test('compatibility: unconfined warnings reach initial/background/promoted feedb
 
 // ── issue #27: the module must survive hosts without a workingDirectory service ──
 //
-// 0.2.0-rc.2 provides no `workingDirectory` service. A hard inject of it left
+// An isolated or minimal profile may lack a `workingDirectory` service. A hard inject of it left
 // the whole module fiber permanently INACTIVE (apply() never ran, the tool
 // never registered, cordis logged nothing) — and the activation log lied.
 // The inject list must stay service-minimal; the cwd seam falls back to the
-// rc.2-era official resolveWorkdir order (policy root ?? session header).
+// official fallback order (policy root ?? session header).
 
 function issue27Fixture({ withWorkingDirectory }) {
   const definitions = new Map()
@@ -201,6 +192,6 @@ test('compatibility: activation success requires an in-apply register signal, ne
   assert.match(bashTool, /onRegistered\?\.\(\)/, 'the tool module reports the successful register() call from inside apply()')
   assert.match(inlineTools, /did not register for this agent/, 'the miss THROWS so the catch logs it and the finally disposes the scope (PR #28 shape)')
   assert.match(inlineTools, /waitRegistered/, 'the host waits for that signal before declaring activation')
-  assert.doesNotMatch(inlineTools, /schemas\?\.\(agent\)/, 'alpha.3 PTC roots hide bindings, so no schemas read-back may remain')
+  assert.doesNotMatch(inlineTools, /schemas\?\.\(agent\)/, 'PTC roots hide bindings, so no schemas read-back may remain')
   assert.match(inlineTools, /retained = true[\s\S]*activated for this agent/, 'retained (scope ownership) may only be set after the register signal passes')
 })
