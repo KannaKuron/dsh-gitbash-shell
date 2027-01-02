@@ -9,7 +9,7 @@ import { _internal } from '../src/index.js'
 
 // Structural compatibility guards span the entry and its statically imported wiring.
 function hostWiring() {
-  return ['index', 'row-config', 'terminal-integration']
+  return ['index', 'row-config', 'terminal-integration', 'web-routes', 'preset-variants', 'legacy-presets']
     .map(name => readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8')).join('\n')
 }
 import {
@@ -1548,7 +1548,7 @@ test('missing-bash popup: registered globally, win32-only, once per boot, with b
 test('bash status route exposes the verdict to the client; the retired peer capability stays gone', () => {
   const src = hostWiring()
     assert.match(src, /ctx\.inject\(\['webServer'\]/, 'the route is an optional service, never a hard inject')
-  assert.match(src, /const route = '\/dsh-gitbash-shell\/api\/status'/)
+  assert.ok(src.includes("mount('/dsh-gitbash-shell/api/status', () => statusHandler(readConfiguredBashPath))"))
   assert.match(src, /wctx\.webServer\.register\(\{ kind: 'prefix', path: route, handler \}\)/)
   // v0.63.0: the gitBash cooperation capability (and its ptc-cordis consumer)
   // is retired; nothing in the host half provides it any more.
@@ -2620,7 +2620,7 @@ test('v0.35.0 default migration: a variant deployment default follows the switch
 })
 
 test('v0.54.0 logging: a healthy start is silent and real problems go to stderr (issue #46)', () => {
-  const host = readFileSync('src/index.js', 'utf8')
+  const host = hostWiring()
   const policy = readFileSync('src/log.js', 'utf8')
   // Only the policy module may write informational lines, and only when the
   // debug flag is explicitly on.

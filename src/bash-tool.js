@@ -2,40 +2,8 @@ import { registerForMount } from './agent-mount.js'
 import { createExecHostBashRunners, withEscalationHint } from './exec-host-bash.js'
 import { remoteBinding } from './tool-face.js'
 /**
- * dsh-gitbash-shell/bash-tool — the plugin's OWN bash tool (v0.39.0, route B).
- *
- * WHY AN OWN TOOL. Until v0.38.5 the plugin replaced the host `ctx.shell`
- * executor (patch: disable `pwsh-sandbox`, insert a Git Bash executor) and
- * mounted the OFFICIAL `@deepseek-ai/dsh-tool-bash` module per agent, so the
- * model's `bash` tool ran Git Bash through the replaced service. The DSH-Store
- * catalog gate forbids bundle patches that disable official components — and
- * honestly so: replacing the shell executor IS overriding an official
- * component. Route B keeps the official executor exactly where it is and
- * instead ships an OWN tool:
- *
- *   - the executor is a private `GitBashSandboxExecutor` instance constructed
- *     through cordis's own plugin path in a `shell`-isolated scope (never
- *     registered as the ROOT `ctx.shell`, which stays PowerShell); it inherits
- *     the shipped bash-sandbox semantics (deadline, output capture, argv
- *     execution) and points them at Git for Windows' bash.exe;
- *   - the tool definition mirrors `@deepseek-ai/dsh-tool-bash` call-for-call
- *     (schema, output union, background jobs, sandbox escalation), with
- *     `executor.resolve/execute` in place of `ctx.shell.resolve/execute`.
- *     Terminal status comes from the process facts projected for replay;
- *   - the official `pwsh` tool keeps working against the official executor —
- *     it is REAL PowerShell on this host again, so the fake-tool denial
- *     retires with the executor swap (the tool is merely HIDDEN by default,
- *     a pure product choice driven by the row switch).
- *
- * The module is mounted per agent through cordis's own plugin path
- * (`agent.ctx.plugin(mod)` — the inject declaration must ride the module
- * object, v0.38.4) inside an agent-owned scope, exactly like the official
- * module it replaces, so every registration reverts at agent disposal.
- *
- * Host-package dependencies (`@deepseek-ai/dsh-tools` for `defineTool`,
- * `@deepseek-ai/dsh-sandbox` for the escalation helpers) resolve through the
- * host's own loader channel and are required on dsh >=0.4.0-rc.2.
- *
+ * 本地执行走隔离的 GitBashSandboxExecutor，根 ctx.shell 仍是 PowerShell。
+ * 参数、输出、后台和审批与官方 bash 对齐；工具依赖通过宿主加载器解析。
  * @module dsh-gitbash-shell/bash-tool
  */
 
@@ -335,16 +303,8 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
         warn(`bash tool prompt section failed: ${error?.message ?? error}`)
       }
 
-      // PTC step bindings are pinned by definition object identity (dsh
-      // >=0.4.0-rc.2 tool-registry-ptc declaredBindings): unregistering and
-      // re-registering `bash` after a step pins its SDK makes that step's
-      // `tools.bash` fail with `unknown tool "bash"` even though bash is still
-      // on the tool face (issue #68). Register ONE definition object per mount
-      // and never replace it when the Jobs registry appears, reloads, or goes
-      // away — executeBody reads `ctx.get('jobs')` per call and rejects
-      // `run_in_background` clearly when Jobs is unavailable. With a slot, only
-      // slot.install(impl) swaps the implementation; this mount never disposes
-      // the slot and never falls back to a second tools.register.
+      // PTC 按定义对象身份固定步骤绑定（#68）。Jobs 每次调用时取，不能因其重载而重注册。
+      // 已有槽位时只替换实现，卸载本代实现不得释放槽位。
       const definition = bashTool()
       const slot = config.slot
       const unregister = slot
@@ -551,15 +511,17 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           }) : {}),
         })
 
-        /**
-         * The remote-bound body on `ctx.execHosts`. The official bash tool
-         * ships this path in `exec-host.ts`; `exec-host-bash.js` is a deliberate
-         * port because the host package exports no runner helper. Timeout and
-         * output limits still come from the official shell service when present.
-         * @param {object} args - the tool arguments.
-         * @param {object} exec - the tool execution context.
-         * @param {object} target - `exec.host` execution target.
-         */
+        const requireBackground = (jobs, exec) => {
+          if (!backgroundEnabled) {
+            throw new Error('run_in_background is disabled for this deployment (enableRunInBackground: false)')
+          }
+          if (jobs === undefined) {
+            throw new Error('background jobs unavailable: load @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs')
+          }
+          if (exec.signal.aborted) throw toolAborted(llmModule?.HarnessError)
+        }
+
+        // 远端绕开本机执行器，但仍使用宿主提供的超时和输出上限。
         const executeRemote = async (args, exec, target) => {
           const jobs = currentJobs(exec)
           const standingPolicy = resolveSandboxPolicy(exec)
@@ -582,13 +544,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             }
           }
           if (args.run_in_background === true) {
-            if (!backgroundEnabled) {
-              throw new Error('run_in_background is disabled for this deployment (enableRunInBackground: false)')
-            }
-            if (jobs === undefined) {
-              throw new Error('background jobs unavailable: load @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs')
-            }
-            if (exec.signal.aborted) throw toolAborted(llmModule?.HarnessError)
+            requireBackground(jobs, exec)
             const limits = resolveShell({ command: args.command, onExpiry: 'none' })
             const started = await execHostRunners.start(target, {
               command: args.command,
@@ -624,7 +580,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
           }
         }
 
-        /** The execute body, identical across both definition shapes (index.ts:477). */
+        // 本机在准备目录或接纳任务前先校验访问策略。
         const executeBody = async (args, exec) => {
           // A call bound to exec.host runs on that remote execution host,
           // bypassing the local private Git Bash executor.
@@ -656,13 +612,7 @@ export function createBashToolModule({ executor, toolsModule, sandboxModule, llm
             ...(policy !== undefined ? { sandboxPolicy: policy } : {}),
           }
           if (args.run_in_background === true) {
-            if (!backgroundEnabled) {
-              throw new Error('run_in_background is disabled for this deployment (enableRunInBackground: false)')
-            }
-            if (jobs === undefined) {
-              throw new Error('background jobs unavailable: load @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs')
-            }
-            if (exec.signal.aborted) throw toolAborted(llmModule?.HarnessError)
+            requireBackground(jobs, exec)
             const spec = executor.resolve({ ...request, onExpiry: 'none' })
             // The job may still be preparing: expose the planned route, not a
             // claim that the command has already run or been confined.

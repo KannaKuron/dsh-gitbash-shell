@@ -101,8 +101,8 @@ test('host preview: real Core registry waits for activation then retires a regis
   const activation = new Promise((resolve) => { release = resolve })
   const starting = new Promise((resolve) => { entered = resolve })
   registry.activate = async () => { entered(); await activation }
-  const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-  const body = src.slice(src.indexOf('async function runDeclarativeEra('), src.indexOf('\nexport async function apply('))
+  const src = readFileSync(new URL('../src/preset-variants.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+  const body = src.slice(src.indexOf('async function runDeclarativeEra('))
   const run = new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'registerVariant', 'migrateVariantDefault', 'TAG', 'debugLog', 'problemLog', body + '\nreturn runDeclarativeEra')(
     () => {}, async () => undefined, async () => ({}),
     (ctx, id) => ctx.agentPresets.register({ id, plugins: [] }), async () => true,

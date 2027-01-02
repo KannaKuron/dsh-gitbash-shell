@@ -26,7 +26,8 @@ import {
   defaultRunnerIo, runToolJob,
 } from '../src/tool-runner.js'
 
-const indexSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
+import { mountWebRoutes } from '../src/web-routes.js'
+const routeSource = readFileSync(new URL('../src/web-routes.js', import.meta.url), 'utf8')
 const clientSource = readFileSync(new URL('../src/client.js', import.meta.url), 'utf8')
 
 /** A minimal winget export that parseExportJson accepts. */
@@ -190,13 +191,49 @@ test('defaultRunnerIo: a spawn failure stays a synthetic non-zero exit', async (
   assert.equal(typeof result.output, 'string')
 })
 
+test('两条设置路由共用响应格式，保留来源校验并随服务卸载', async () => {
+  const routes = new Map()
+  const cleanups = []
+  mountWebRoutes({
+    inject(keys, setup) {
+      assert.deepEqual(keys, ['webServer'])
+      setup({
+        webServer: { register({ path, handler }) {
+          routes.set(path, handler)
+          return () => routes.delete(path)
+        } },
+        effect: start => cleanups.push(start()),
+      })
+    },
+  }, () => 'Z:/missing-git-review/bin/bash.exe')
+  assert.equal(routes.size, 2)
+  const request = async (name, method = 'GET', address = '127.0.0.1') => {
+    const path = '/dsh-gitbash-shell/api/' + name
+    const response = {}
+    await routes.get(path)({ url: path + '?job=1', method, socket: { remoteAddress: address } }, {
+      writeHead(code, headers) { response.code = code; response.headers = headers },
+      end(text) { response.text = text },
+    })
+    assert.equal(response.headers['cache-control'], 'no-store')
+    assert.equal(response.headers['content-length'], Buffer.byteLength(response.text))
+    return { code: response.code, body: JSON.parse(response.text) }
+  }
+  const status = await request('status')
+  assert.equal(status.code, 200)
+  assert.equal(status.body.ok, false)
+  assert.equal((await request('tools')).code, 200)
+  assert.equal((await request('tools', 'POST', '192.0.2.1')).code, 403)
+  for (const off of cleanups) off()
+  assert.equal(routes.size, 0)
+})
+
 test('the route exposes cancel and the extended snapshot (source assertions)', () => {
-  assert.ok(indexSource.includes("action === 'cancel'"), 'the POST ?action=cancel branch exists')
-  assert.ok(indexSource.includes('cancelToolJob'), 'the route imports cancelToolJob')
-  assert.ok(indexSource.includes('startedAt: job.startedAt'), 'the snapshot carries startedAt')
-  assert.ok(indexSource.includes('currentSince: job.currentSince'), 'the snapshot carries currentSince')
-  assert.ok(indexSource.includes('lastOutput: job.lastOutput'), 'the snapshot carries lastOutput')
-  assert.ok(indexSource.includes('cancelled: job.cancelled === true'), 'the snapshot carries cancelled')
+  assert.ok(routeSource.includes("action === 'cancel'"), 'the POST ?action=cancel branch exists')
+  assert.ok(routeSource.includes('cancelToolJob'), 'the route imports cancelToolJob')
+  assert.ok(routeSource.includes('startedAt: job.startedAt'), 'the snapshot carries startedAt')
+  assert.ok(routeSource.includes('currentSince: job.currentSince'), 'the snapshot carries currentSince')
+  assert.ok(routeSource.includes('lastOutput: job.lastOutput'), 'the snapshot carries lastOutput')
+  assert.ok(routeSource.includes('cancelled: job.cancelled === true'), 'the snapshot carries cancelled')
 })
 
 test('the card renders cancel, elapsed, the tail line and per-kind verdicts', () => {

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { _internal as x } from '../src/index.js'
 import { inlineNeeds } from '../src/inline-tools.js'
 
-const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
+const source = readFileSync(new URL('../src/preset-variants.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 const flush = async () => { for (let i = 0; i < 4; i++) await tick() }
 const deferred = () => {
@@ -12,8 +12,8 @@ const deferred = () => {
   const promise = new Promise((done) => { resolve = done })
   return { promise, resolve }
 }
-const migration = source.slice(source.indexOf('async function migrateVariantDefault('), source.indexOf('\nasync function registerVariant('))
-const declarative = source.slice(source.indexOf('async function runDeclarativeEra('), source.indexOf('\nexport async function apply('))
+const migration = source.slice(source.indexOf('async function migrateVariantDefault('), source.indexOf('export async function registerVariant('))
+const declarative = source.slice(source.indexOf('async function runDeclarativeEra('))
 
 function runtime(register) {
   return new Function('cleanupLegacyTrees', 'resolveSkillsDir', 'probeHostExtras', 'registerVariant', 'TAG', 'PRESET_IDS', 'VARIANT_DEFAULT_SUCCESSORS', 'problemLog', 'debugLog', migration + declarative + '\nreturn runDeclarativeEra')(

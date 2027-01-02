@@ -1,6 +1,6 @@
 {
   "name": "dsh-gitbash-shell",
-  "version": "0.64.0",
+  "version": "0.64.1",
   "description": "Windows 上给 agent 提供 Git for Windows Bash 命令工具；保留 DSH 官方 PowerShell 执行器，官方 pwsh 默认隐藏并可选开启。· Give agents a Git for Windows Bash command tool on Windows; the official PowerShell executor stays untouched, with pwsh hidden by default and available as an opt-in.",
   "type": "module",
   "repository": {

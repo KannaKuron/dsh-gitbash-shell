@@ -3,16 +3,21 @@
 > 倒序排列,新版本条目在最上面。条目格式:`## vX.Y.Z — YYYY-MM-DD` + 类型(feat / fix / docs / chore)+ 要点 + 相关链接。
 > 纪律见 AGENTS.md「变更记录纪律」:发版前先更新本文件并随版本提交;事故复盘、复现与真机验证记录也记在这里。
 
-import fs from 'node:fs'
-const f = 'C:/Users/kanna/sandbox/dsh-gitbash-shell/CHANGELOG.md'
-const entry = fs.readFileSync(process.argv[1], 'utf8')
-let s = fs.readFileSync(f, 'utf8')
-const a = s.indexOf('## v0.63.3 — 2027-01-02')
-const b = s.indexOf('## v0.63.2 — 2027-01-02')
-if (a < 0 || b < 0 || b <= a) throw new Error('changelog markers missing')
-s = s.slice(0, a) + entry + s.slice(b)
-fs.writeFileSync(f, s)
-console.log('CHANGELOG updated')## v0.63.2 — 2027-01-02
+## v0.64.1 — 2027-01-02
+
+**类型**：refactor / docs
+
+- 将设置路由、预设注册与旧目录清理从宿主入口拆出，保留现有公开接口。
+- 本地与远端共用后台任务校验；合并路由注册与 JSON 响应处理。
+- 增加路由访问控制和卸载回归测试，修复上一版更新日志的错误内容。
+
+## v0.64.0 — 2027-01-02
+
+**类型**：breaking / fix（据 [发布记录](https://github.com/KannaKuron/dsh-gitbash-shell/releases/tag/v0.64.0) 和提交 `82841fc` 补记）
+
+- 宿主下限提升至 0.4.0-rc.2，移除 0.2/0.3 适配分支，修复 PTC 步骤内工具定义被替换的问题。
+
+## v0.63.2 — 2027-01-02
 
 **类型**: fix（修复 [issue #67](https://github.com/KannaKuron/dsh-gitbash-shell/issues/67)，感谢报告者 [@pingseran](https://github.com/pingseran)）
 
@@ -213,7 +218,7 @@ console.log('CHANGELOG updated')## v0.63.2 — 2027-01-02
 - **全局 PTC 行名迁移**:`src/global-ptc.js` 写 `tool-registry-native`/`tool-registry-ptc`;旧 `tool-executor-native`/`tool-executor-ptc` 作为 `LEGACY_EXECUTOR_NATIVE_ROW`/`LEGACY_EXECUTOR_PTC_ROW` 仍被 `OWNED_ROWS` 接受。adopt 时把 receipt 认领且指纹匹配的旧行迁移成新行,OFF 时旧行一并 lift,避免 v0.56.0 留下的 receipt 因 `unexpected owned row` 直接失败、旧行永远留在 patch 里被引擎 warn-and-skip。
 - **fix:`globalPtcSdk` 设置卡无法开启**:该字段原先故意声明为非 volatile,但宿主 settings 的写入 seam 只接受 volatile 字段(`Config field "globalPtcSdk" is not volatile`),点击「启用」只会被拒,开关是死的(v0.44/PR #44 起)。现改为 `.volatile()`,让设置卡能落盘;语义不变——`apply()` 仍在启动时读一次并写 profile patch,`globalPtcSdk` 的效果在重启后生效,OFF 后由下次启动或卸载 dispose 归还行。README / README_EN / AGENTS 中「非 volatile,重挂即归还」的描述同步改写。
 - **客户端「插件联动」探测**:不再依赖 `configForms.get('ptc-cordis')` 的 snapshot ready(dsh-ptc-cordis-preset v0.29.0 起空 Config 不再开设置命名空间,旧探测因此把该 fold 永久隐藏),改为读 `slots.entries('plugins.bundle.config')` 中 `options.key === 'dsh-ptc-cordis-preset'`,并按该 slot 订阅刷新。设置卡恢复 7 个 fold(模式 / 行内工具 / 路径方言 / 执行器 / 终端 / 终端工具 / 插件联动)。
-- **测试**:完整 `npm test` **413 项 / 412 pass / 0 fail / 1 platform skip**;测试夹具从 `schemas()` 迁到 `getAll()`,`compatibility-regressions` 的 issue #27 用例改锁 `onRegistered`/`waitRegistered` 且不得再现 schemas 回读;新增/更新组合、dedupe slot key 与 global PTC 行名断言。`node --check`、`git diff --check`、`node tests/align-official.mjs /Users/kanna/project/deepseek-harness` 全部通过。
+- **测试**:完整 `npm test` **413 项 / 412 pass / 0 fail / 1 platform skip**;测试夹具从 `schemas()` 迁到 `getAll()`,`compatibility-regressions` 的 issue #27 用例改锁 `onRegistered`/`waitRegistered` 且不得再现 schemas 回读;新增/更新组合、dedupe slot key 与 global PTC 行名断言。`node --check`、`git diff --check`、`node tests/align-official.mjs /Users/example/project/deepseek-harness` 全部通过。
 - **真机验证(dsh 0.2.3-alpha.3 隔离实例)**:插件页「Git Bash Shell」v0.57.0;设置卡 7 个 fold 全部渲染,「插件联动」恢复;模式菜单出现「PTC 创造模式」,`/api/agentPresets/list` 中 `ptc-cordis` 无 `broken`;全程 0 pageerror,仅有 macOS 非 win32 的预期 404 `/dsh-gitbash-shell/api/status`。
 - **真机验证(全局 PTC 开关)**:设置卡点击「启用」不再返回 `Config field "globalPtcSdk" is not volatile`,开关变为「已启用」且 profile patch 写入 `gitbash-shell.config.globalPtcSdk: true`;重启后 patch 出现 `tool-registry-native: { disabled: true }` 与 `tool-registry-ptc: { disabled: false }`,并生成 `.gitbash-global-ptc-ownership.json`;点「停用」落盘为 `false`,再次重启后两行被 lift、receipt 清空为 `{ "version": 1, "rows": {} }`。旧 `tool-executor-*` 行与旧 receipt 的迁移由 `tests/global-ptc.mjs` 的 legacy 用例覆盖。
 - **验证限制(如实说明)**:Windows 专属路线(工具面补位、pwsh 遮蔽、global PTC 切换后的真实 `run_code` 会话)在 macOS 上无法真机执行,相关分支以单元/源码级断言覆盖,标注待 Windows 复验。
@@ -261,7 +266,7 @@ console.log('CHANGELOG updated')## v0.63.2 — 2027-01-02
 - **官方行对齐 rc.2**:`src/compositions.js` 文件头改为 0.2.2-rc.2;standard 的 `skill-filesystem` 在能解析官方 preset 包旁 skills 时带 `config: { customSkillDirs: [...] }`;standard / ptc 在 present 之后携带 `tool-office`,其 `tool-subagent-control` 行带 `config: { interrupt: false }`。
 - **探测降级**:`src/index.js` 的 `probeHostExtras` 新增 `tool-office` 探针并返回 `office`;office 探针兼作 rc.2 行方言探针,rc.1 宿主没有该包时不写 `interrupt` 与 `tool-office`,不会被未知配置键拒绝。
 - **兼容声明**:`package.json` 的 `dsh.compatibility.dshReleases` 追加 `0.2.2-rc.2`。
-- **测试**:`tests/align-official.mjs` 的 `PRESET_SHA256` 更新为 rc.2 四个 preset(`standard` / `cordis` / `ptc` / `minimal`);冒烟新增 office 探针门控用例。完整 `npm test` **417 项 / 416 pass / 0 fail / 1 platform skip**;`node tests/align-official.mjs /Users/kanna/project/deepseek-harness` 四项 OK。
+- **测试**:`tests/align-official.mjs` 的 `PRESET_SHA256` 更新为 rc.2 四个 preset(`standard` / `cordis` / `ptc` / `minimal`);冒烟新增 office 探针门控用例。完整 `npm test` **417 项 / 416 pass / 0 fail / 1 platform skip**;`node tests/align-official.mjs /Users/example/project/deepseek-harness` 四项 OK。
 
 ## v0.54.1 — 2026-11-12
 
@@ -1541,7 +1546,7 @@ TypeError: config.timeoutMs.get is not a function
 **类型**:fix + feat(用户报告:点开对话里的文件链接,原生右侧栏显示「文件不存在,可能已被移动或删除」)
 
 > 用户原话:**"dsh原生的右侧边栏不支持这种/c/ 路径? 让我们的gitbash插件能不能修复一下这个bug?"**
-> 截图里 tab 标题是 `/c/Users/kanna/sandbox/dsh-remote-app/AGENTS.md`,内容区是那句 not-found。
+> 截图里 tab 标题是 `/c/Users/example/sandbox/dsh-remote-app/AGENTS.md`,内容区是那句 not-found。
 
 ### 结论:不是 dsh 的 bug,是本插件引入的方言在 UI 侧没有闭环
 
@@ -1561,8 +1566,8 @@ dsh **设计上只有两种路径拼写**(POSIX 与 Windows 盘符/UNC,见 `dsh-
 5. 那个 `/c/...` 是从哪来的:对话里的文件链接文本来自 **shell 输出**,而本插件让 shell 说 MSYS 方言。
    链接打开走 `ui-chat` 的 `openFile` → `fileAddressFor(sessionId, cwd, path)`
    (`packages/util/workspace-path`):它用 `cwd` 前缀判断"工作区内→转相对路径"。本机实测 session 目录名是
-   `--C-Users-kanna-sandbox--`,即 **cwd 是 Windows 拼写**(`C:/Users/kanna/sandbox`),而链接文本是
-   `/c/Users/kanna/sandbox/...` —— 前缀不匹配 ⇒ 原样保留绝对 MSYS 拼写 ⇒ 第 4 步必然失败。
+   `--C-Users-example-sandbox--`,即 **cwd 是 Windows 拼写**(`C:/Users/example/sandbox`),而链接文本是
+   `/c/Users/example/sandbox/...` —— 前缀不匹配 ⇒ 原样保留绝对 MSYS 拼写 ⇒ 第 4 步必然失败。
 
 ### 改动
 
@@ -1607,7 +1612,7 @@ loopback + same-origin fence(`fenceToolRequest`;GET 只需 loopback),因为 web 
   (Windows 上 `cp -rL` 解引用 pnpm 链接,97M → 366M,5 秒),把插件目录换成**本仓源码**,独立端口起
   `dsh web`,然后:
   - 宿主侧:`GET /dsh-gitbash-shell/api/pathmap` 实测 **HTTP 200**,返回
-    `{"platform":"win32","home":"C:/Users/kanna","tmpDir":"C:/Users/kanna/AppData/Local/Temp",
+    `{"platform":"win32","home":"C:/Users/example","tmpDir":"C:/Users/example/AppData/Local/Temp",
     "gitRoot":"c:/program files/git","mounts":{…7 项,键序与客户端遍历序一致}}`
     —— 启动日志出现 `MSYS path map route active at /dsh-gitbash-shell/api/pathmap`。
   - 客户端侧:首页 `window.__DSH_BOOT__` 里 `dsh-gitbash-shell` 出现 5 次(启动图含本插件);
@@ -2104,7 +2109,7 @@ dsh **每个进程只有一个 shell 执行器**(`ctx.shell` 是单例服务),�
   - **修法(治本)**:成功面的回流**搬出 post-execute**,改在 `tools/execute` 的 around-dispatch 包装里**自作结果**(`return { ...result, value }`)。这是宿主**官方且有测试**的扩展点(`normalizeDispatchResult` → `createSuccessResult` → `render`:注册表会用交回的 value **重新渲染 content**),于是本插件**在任何决策上都不再产出 `value` 键**——冲突结构性消失;附带收益是别的插件渲染的 content(spill 预览之类)也一起变 MSYS。失败面仍留在 post-execute(那里只产 `content`;`value` 对失败结果本就非法,永不冲突)。结果未变时返回**原对象**,注册表据此跳过重渲染。
   - **为什么不用 issue 给的第 1 条(见到 `content` 就让路)**:那只消除抛错,改写仍会被外层丢弃,换个监听者又会复发;第 2 条(换挂点)才是正解,这里按第 2 条做。
 - **② 带空格路径的混合方言(issue #3)**:`windowsToMsys` 是**散文改写器**,裸路径正则遇空格就断——`C:\my dir\f.txt` 变成 `/c/my dir\f.txt`(反斜杠残留),而这条路径正出现在**成功结果**里。本机复现:`/tmp/my dir/f.txt` 的 `read` 回流为 `/tmp/my dir\f.txt`。实际面比 issue 描述的更宽:`C:\Program Files\Git\bin\bash.exe` → `/c/Program Files\Git\bin\bash.exe`(空格之后整段没转)。
-  - **修法(两个面分开治)**:①新增 `driveToMsys` / `pathEcho`——**整值路径**不再经过散文正则:盘符前缀直接翻、剩余分隔符全归一,再走 `/tmp` 挂载;`read`/`read_image`/`write`/`edit` 的 `path`、`glob` 的 `paths[]`、`grep` 的 `matches[].path`、`present` 的 `files[].path`,以及 `tempDir` 自身全部改走它(带空格的 TEMP 目录同样能挂成 `/tmp`)。②散文面(提示词、错误文本)的裸路径正则改为**只有空格后那个词本身还带分隔符时才跨空格**——`C:\Program Files\Git\bin\bash.exe` 整条转对,而 `see C:\Users\kanna for details` 不会把后面的英文吞进路径。带引号的诊断(harness 的错误信息都加引号)本来就没问题,未动。
+  - **修法(两个面分开治)**:①新增 `driveToMsys` / `pathEcho`——**整值路径**不再经过散文正则:盘符前缀直接翻、剩余分隔符全归一,再走 `/tmp` 挂载;`read`/`read_image`/`write`/`edit` 的 `path`、`glob` 的 `paths[]`、`grep` 的 `matches[].path`、`present` 的 `files[].path`,以及 `tempDir` 自身全部改走它(带空格的 TEMP 目录同样能挂成 `/tmp`)。②散文面(提示词、错误文本)的裸路径正则改为**只有空格后那个词本身还带分隔符时才跨空格**——`C:\Program Files\Git\bin\bash.exe` 整条转对,而 `see C:\Users\example for details` 不会把后面的英文吞进路径。带引号的诊断(harness 的错误信息都加引号)本来就没问题,未动。
   - **issue 建议的 `posixSeparators(windowsToMsys(...))` 没有照抄**:它只对「整条就是一个路径」成立(而漏的正是这个场合:read/write/edit 分支当时没加),且散文面套上它会把英文当路径。
 - **验证**:`npm test` **56/56**。新增三条:①整值路径矩阵(带空格目录、相对路径只归一、盘符相对路径不误判、带空格 TEMP 的 `/tmp` 挂载);②散文正则的跨空格规则(程序目录整条转对 / 英文不被吞 / URL 不动);③源码守卫——成功面必须在 `tools/execute`、旧写法 `value: patch` 必须消失、post-execute 段内不得出现 `value:`、`next().catch` 不得出现(拒绝必须继续向上抛)。两条 issue 修复后已回复并关闭。
 ## v0.22.0 — 2026-09-19
@@ -2162,7 +2167,7 @@ dsh **每个进程只有一个 shell 执行器**(`ctx.shell` 是单例服务),�
 
 **类型**:feat(run_code 程序内的路径字面量也吃同一张挂载表;用户要求「必须修复」)
 
-- **现象(本机实测,用户当场看到)**:在 run_code 程序里写 `fs.writeFileSync('/c/Users/kanna/sandbox/x.png', …)`,文件**真的被写出来了,但位置是 `C:\c\Users\kanna\sandbox\x.png`**——翻译层只作用于「工具调用的入参 / 出参」,而程序源码里的路径字符串是**程序数据**,由原生 Node 自己解析:根路径 `/c/...` 落到「当前盘符下的 \c\...」。测试脚本与模型生成的代码都踩过(见 AGENTS.md 4c 的边界记录)。
+- **现象(本机实测,用户当场看到)**:在 run_code 程序里写 `fs.writeFileSync('/c/Users/example/sandbox/x.png', …)`,文件**真的被写出来了,但位置是 `C:\c\Users\example\sandbox\x.png`**——翻译层只作用于「工具调用的入参 / 出参」,而程序源码里的路径字符串是**程序数据**,由原生 Node 自己解析:根路径 `/c/...` 落到「当前盘符下的 \c\...」。测试脚本与模型生成的代码都踩过(见 AGENTS.md 4c 的边界记录)。
 - **修法(新能力)**:`rewriteCodePaths(code, env)` 扫描 run_code 的 `code`,把**整体就是一条绝对 MSYS 路径**的字符串字面量按**同一张挂载表**翻译:盘根 `/c/...`、`/tmp/...`、`/dev/null`(NUL 设备,`\\.\NUL` 会按字面量语境转义)、`/usr` 等 Git 根挂载、`~/...` 家目录。扫描器逐字节走查源码(注释、单双引号、模板字面量、正则字面量与除法、`${` 插值、转义),**任何不确定就整份 no-op**——半改的程序比不改更糟,这一层绝不猜:
   - **不动**:注释与字符串里的「像路径的文本」、`http://` 之类带 scheme 的串、`\$HOME/x`(JS 字面量是数据,不做 shell 展开)、已是 Windows 形式、相对路径、含转义或引号的串;
   - **整体 no-op**:未闭合的字面量、走不到头的模板/正则、扫描结果不可信;

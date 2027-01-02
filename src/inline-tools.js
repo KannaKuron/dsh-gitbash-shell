@@ -4,46 +4,9 @@ import { AgentMount } from './agent-mount.js'
 import { presetScope, toolNameOccupied } from './tool-ownership.js'
 import { canMountPlugin, mountPlugin } from './cordis-mount.js'
 /**
- * dsh-gitbash-shell/inline-tools — runtime shell-tool patching for the OFFICIAL
- * presets on Windows (v0.35.0; route B since v0.39.0).
- *
- * WHY THIS EXISTS. The official preset rows compose their tool set at boot
- * (`tool-bash` disabled on win32, `tool-pwsh` enabled), and the patch layer
- * CANNOT reach them: `applyEntryPatches`' id map only descends into rows that
- * carry `group: true` (vendor/include/src/index.ts buildMap), while a preset
- * declaration is a plain row whose `config.plugins` is opaque data. Rewriting
- * the declaration's whole `config` would freeze the official row list at our
- * restatement instant. So the fix runs at the tool layer, where the official
- * contract explicitly invites per-agent variants:
- *
- *   - the tools registry REJECTS same-scope duplicate names but points at this
- *     exact path for variants ("for a per-agent variant, register through that
- *     agent's `agent.ctx` instead", packages/core/tools/src/index.ts);
- *   - `agent/created` fires once per agent with the composed tool face
- *     reachable through `ctx.get('tools').getAll(agent)`. A PTC
- *     root lists only run_code, so the shell rows come from the live preset
- *     inventory (`agentPresets.inspectCompositions`).
- *
- * ROUTE B (v0.39.0, the DSH-Store-compliant architecture). The plugin no
- * longer replaces the host `ctx.shell` executor, so the OFFICIAL tool-bash
- * module — whose every execution goes through `ctx.shell`, i.e. PowerShell
- * here — is OFF the table. Instead one reconcile per agent reads the face and
- * acts on three facts:
- *
- *   1. `pwsh` present + `bash` absent  -> register the plugin's OWN `bash`
- *      tool (src/bash-tool.js) in an agent-owned scope. It executes through a
- *      PRIVATE GitBashSandboxExecutor instance (constructed once per process
- *      in a shell-isolated cordis scope, never registered as the ROOT shell), and mirrors
- *      the official tool's schema, background jobs, escalation and rendering
- *      call-for-call.
- *   2. `pwshTool` switch OFF (the default) -> the REAL host `pwsh` tool is
- *      hidden per agent (`tools.restrict`) and denied at the call layer. With
- *      route B the host pwsh is REAL PowerShell again — hiding it is a pure
- *      product choice (bash-first host), not a safety denial, and flipping
- *      the switch surfaces it unchanged.
- *
- * Everything here is Windows-only by caller gate; on other hosts the module
- * loads but mounts nothing.
+ * 预设的 config.plugins 不是可逐行打补丁的分组；整段覆盖会冻结官方工具清单。
+ * 因此只在 Windows 按 agent 补位：有 pwsh、无 bash 时挂私有 bash，按开关隐藏真实 pwsh。
+ * PTC 根只列 run_code，须查活跃组合；无法确认工具面时不补位，也不覆盖外来 bash。
  */
 
 export const TOOL_OUTPUT_SCHEMA = Object.freeze({

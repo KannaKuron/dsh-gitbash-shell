@@ -1,38 +1,7 @@
+// 只装配宿主服务；自有 bash 使用私有执行器，不替换根 PowerShell。
 import { prepareToolOwnership } from './tool-ownership.js'
-/**
- * dsh-gitbash-shell — host half (route B: the own bash tool + preset variants).
- *
- * Installed as a profile bundle, this plugin gives dsh a Git Bash command
- * channel WITHOUT touching the host's official PowerShell executor (route B,
- * v0.39.0 — the executor instance lives in ./shell.js and is constructed in a
- * private scope for the plugin's own bash tool). On startup it also registers
- * up to four opt-in Git Bash agent preset variants (variantPresets, default
- * off):
- *
- *   standard-gitbash — 传统模式 · Git Bash (tool-bash on, tool-pwsh off)
- *   minimal-gitbash  — 极简模式 · Git Bash (persistent Git Bash terminal)
- *   code-gitbash     — PTC 模式 · Git Bash (Code Mode presentation)
- *   cordis-gitbash   — 创造模式 · Git Bash (legacy id; hidden on 0.4.1+,
- *                       where the built-in cordis preset was removed)
- *
- * Presets are registered declaratively through agentPresets.register(); the
- * composition data lives in src/compositions.js. Earlier releases materialized
- * preset directories with a .plugin-managed.json marker. That path is gone, but
- * cleanupLegacyTrees() still removes an UNMODIFIED tree left behind by an old
- * version — a user-modified or foreign tree is never touched.
- */
-
-import { createHash } from 'node:crypto'
-import {
-  existsSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-} from 'node:fs'
-import { homedir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-
-import { minimalPluginsFor, pluginsFor, presetMetaFor } from './compositions.js'
 import { PRESET_IDS, rowBashPath, makeLiveReader, valueOf } from './row-config.js'
 import { adoptSidebarShell, mountTerminalEditor, mountTerminalBundle, mountSidebar } from './terminal-integration.js'
 export { Config, PRESET_IDS, rowBashPath, makeLiveReader, valueOf } from './row-config.js'
@@ -42,126 +11,24 @@ import { debugLog, problemLog } from './log.js'
 import { adoptGlobalPtcPatch, globalPtcReport } from './global-ptc.js'
 import { resolveHostModule } from './bash-tool.js'
 import { mountPlugin } from './cordis-mount.js'
+import {
+  bashResolutionReport,
+  effectiveConfiguredBashPath, executorConfiguredBashPath, resolveGitBashCached,
+} from './bash-path.js'
+import { mountWebRoutes } from './web-routes.js'
+import { MARKER_FILE, classify, hashTree } from './legacy-presets.js'
+import {
+  VARIANT_DEFAULT_SUCCESSORS, VARIANT_AVAILABILITY, probeHostExtras,
+  registerVariant, migrateVariantDefault, runDeclarativeEra,
+} from './preset-variants.js'
+export { VARIANT_DEFAULT_SUCCESSORS, VARIANT_AVAILABILITY, probeHostExtras, minimalPtyBashPath } from './preset-variants.js'
 
-/** Plugin identity for cordis.yml rows. */
 export const name = 'dsh-gitbash-shell'
-
-/** The preset roster is a hard dependency: without it there is nothing to do. */
 export const inject = ['agentPresets']
 
 const TAG = '[gitbash-shell]'
-const MANAGED_BY = 'dsh-gitbash-shell'
-const MARKER_FILE = '.plugin-managed.json'
 
-/**
- * Variant preset id -> the OFFICIAL successor id, for the deployment-default
- * migration (v0.35.0). Every target is verified against the LIVE roster
- * before any write — the official ids renamed once already (code→ptc), so a
- * missing successor stands the migration down instead of writing an unknown
- * id. `code-gitbash` deliberately maps to `ptc`: that variant has described
- * the official PTC mode since dsh 0.1.2 renamed it.
- */
-export const VARIANT_DEFAULT_SUCCESSORS = Object.freeze({
-  'standard-gitbash': 'standard',
-  'minimal-gitbash': 'minimal',
-  'code-gitbash': 'ptc',
-  'cordis-gitbash': 'standard',
-})
-
-/**
- * Picker visibility of the variants once the host supports `availability`
- * (dsh 0.4.1): standard became legacy, minimal became hidden and the official
- * cordis preset was removed, so its variant stays resolvable by id but is no
- * longer offered as a new choice. Omitted on older hosts.
- */
-export const VARIANT_AVAILABILITY = Object.freeze({
-  'standard-gitbash': 'legacy',
-  'minimal-gitbash': 'hidden',
-  'cordis-gitbash': 'hidden',
-})
-
-/**
- * The ONE bash resolver (v0.28.0, issue #11): the executor (src/shell.js) and
- * the same memoized result, so the inline tool and terminal adapter cannot
- * resolve different Git Bash installations.
- */
-import {
-  GIT_BASH_DOWNLOAD_URL, bashResolutionReport,
-  effectiveConfiguredBashPath, executorConfiguredBashPath, resolveGitBashCached,
-} from './bash-path.js'
-import {
-  cancelToolJob, clearToolJob, currentToolJob, defaultRunnerIo, fenceToolRequest,
-  probeToolchain, readJsonBody, startToolJob,
-} from './tool-runner.js'
-
-/** The shipped preset whose skills/ dir seeds cordis-gitbash. */
-
-// ── tree hashing ────────────────────────────────────────────────────────────
-
-/** Every file under `root`, as sorted relative POSIX-style paths. */
-function walkFiles(root, rel = '') {
-  const out = []
-  let entries
-  try {
-    entries = readdirSync(join(root, rel), { withFileTypes: true })
-  } catch {
-    return out
-  }
-  for (const e of entries) {
-    const r = rel ? `${rel}/${e.name}` : e.name
-    if (e.isDirectory()) out.push(...walkFiles(root, r))
-    else if (e.isFile()) out.push(r)
-  }
-  return out.sort()
-}
-
-/** Map of relative path → sha256 for every file under `root`. */
-function hashTree(root) {
-  const files = {}
-  for (const rel of walkFiles(root)) {
-    if (rel === MARKER_FILE) continue
-    files[rel] = createHash('sha256').update(readFileSync(join(root, rel))).digest('hex')
-  }
-  return files
-}
-
-/** The parsed marker, or null when the tree is not ours. */
-function readMarker(target) {
-  try {
-    const m = JSON.parse(readFileSync(join(target, MARKER_FILE), 'utf8'))
-    if (m && m.managedBy === MANAGED_BY && m.files && typeof m.files === 'object') return m
-  } catch {
-    /* absent or unreadable → not ours */
-  }
-  return null
-}
-
-/** Classify a preset directory: absent | foreign | user-modified | unmodified. */
-function classify(target) {
-  if (!existsSync(target)) return 'absent'
-  const marker = readMarker(target)
-  if (!marker) return 'foreign'
-  const current = hashTree(target)
-  const recorded = marker.files
-  const keys = Object.keys(recorded)
-  if (keys.length !== Object.keys(current).length) return 'user-modified'
-  for (const k of keys) if (current[k] !== recorded[k]) return 'user-modified'
-  return 'unmodified'
-}
-
-// ── inspect-registry compatibility shim ─────────────────────────────────────
-//
-// The host-plane runner's inspect registry is a process-global singleton and
-// its `register` THROWS on a duplicate provider id. `tool-cordis` registers
-// the same provider ids from every preset that mounts it, so a process
-// hosting both the built-in Creation mode and any cordis-derived preset
-// (a persisted legacy variant such as cordis-gitbash beside the built-in ptc)
-// SECOND mount. Two registrants of the SAME package produce identical
-// manifests, so replacing the stored entry instead of throwing is a no-op for
-// consumers, and the identity-guarded disposer keeps teardown consistent.
-// Installed once at boot by this always-mounted host row, so every later
-// cordis toolset mount coexists.
-
+// 多个预设可注册同一 inspect 提供者。仅兼容重复 ID，卸载时按对象身份释放。
 const SHIM_FLAG = '__gitbashShellRegisterShim'
 
 /** Wrap one inspect registry's `register` to tolerate duplicate registrations. */
@@ -202,366 +69,11 @@ export function installRegisterShim(reg) {
   }
 }
 
-// ── plugin ──────────────────────────────────────────────────────────────────
-
-// ── declarative registration ────────────────────────────────────────────────
-//
-// A preset is a definition registered through agentPresets.register(); dsh
-// Declarative registration via agentPresets.register() only; the composition
-// data lives in src/compositions.js.
-
-/** Resolve the Creation-skills dir beside @deepseek-ai/dsh-agent-preset. */
-async function resolveSkillsDir() {
-  try {
-    const { createRequire } = await import('node:module')
-    const here = createRequire(import.meta.url)
-    const pkg = here.resolve('@deepseek-ai/dsh-agent-preset/package.json')
-    return join(dirname(pkg), 'skills')
-  } catch {
-    return undefined
-  }
-}
-
-/** The legacy preset root, best effort (used only to remove old leftovers). */
-function legacyPresetRoot() {
-  try {
-    const env = process.env.DSH_HOME
-    if (env && env.trim() !== '') return join(env, '.agent-presets')
-    return join(homedir(), '.dsh', '.agent-presets')
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Remove the stale materialized trees a previous (pre-0.1.7-host) version
- * left behind, when they are still byte-identical to what we wrote (the
- * marker judges). User-modified and foreign trees stay untouched — the same
- * ownership rules the materializer itself follows.
- */
-function cleanupLegacyTrees(presetIds) {
-  const root = legacyPresetRoot()
-  if (!root) return
-  for (const presetId of presetIds) {
-    const target = join(root, presetId)
-    const state = classify(target)
-    if (state === 'unmodified') {
-      try {
-        rmSync(target, { recursive: true, force: true })
-        debugLog(TAG + ' removed the stale materialized preset at ' + target + ' (directory presets are no longer read on this host; the declarative registration replaces it)')
-      } catch (error) {
-        problemLog(TAG + ' stale preset cleanup failed: ' + (error && error.message ? error.message : error))
-      }
-    } else if (state === 'user-modified') {
-      problemLog(TAG + ' a user-modified preset tree remains at ' + target + ' — left untouched (this host ignores it; delete it manually if unwanted)')
-    }
-  }
-}
-
-/**
- * Probe the dsh host additions for the variant compositions.
- *
- * `timeContext` / `toolSchedule` / `pluginMarket` / `compaction` are
- * optional official rows (durable clock readings, reminder tools, the plugin
- * market row, the minimal tool-fs + compaction delta, and the rc.2 native
- * Document tool). `profileContext` is the live host service the manager/market
- * rows gate on — read from ctx, not from the package set. The office probe
- * also gates the row dialect (tool-subagent-control.interrupt).
- *
- * A preset row whose package is absent rejects the WHOLE mount, so optional
- * rows ride this probe: each is added only when its package resolves from
- * the HOST's module base — `ctx.baseUrl`, the exact base
- * `prepareProfileEntries` mounts preset rows from, so the probe can never
- * disagree with the mounter. Probed once per boot; the profile's package set
- * does not change under a running host. A missing core row is not masked here:
- * the newer-generation base rows (tool-registry-*, agent-preset, …) are emitted
- * unconditionally while the older generation swaps in its own dialect rows, so
- * an inconsistent host fails the mount loudly.
- * @param {object} ctx - cordis context (any fiber of the running host).
- * @param {Function} [resolve] - predicate override for tests; receives a
- *   package specifier, resolves like `require.resolve`, returns boolean.
- * Supported hosts are dsh >=0.4.0-rc.2. Optional packages (time-context,
- * tool-schedule, plugin-market, compaction, tool-document, progress-updates)
- * are probed by package presence so a stripped profile degrades just that row
- * instead of rejecting the mount; `toolCua` (`@deepseek-ai/dsh-tool-cua`)
- * distinguishes the 0.4.1 preset layout from 0.4.0-rc.2 at runtime, and
- * `profileContext` is probed as a service. Never branches on version strings.
- * @returns {Promise<{timeContext: boolean, toolSchedule: boolean,
- *   pluginMarket: boolean, compaction: boolean, office: boolean,
- *   progressUpdates: boolean, profileContext: boolean, toolCua: boolean}>}
- */
-export async function probeHostExtras(ctx, resolve) {
-  let ok = resolve
-  if (ok === undefined) {
-    try {
-      const { createRequire } = await import('node:module')
-      const req = createRequire(ctx?.baseUrl ?? import.meta.url)
-      ok = (specifier) => {
-        try { req.resolve(specifier); return true } catch { return false }
-      }
-    } catch {
-      ok = () => false
-    }
-  }
-  const [timeContext, toolSchedule, pluginMarket, compaction, office, progressUpdates, toolCua] = await Promise.all([
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-time-context')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-schedule')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-plugin-market/tools')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-compaction-basic')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-document')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-progress-updates')).then(Boolean),
-    Promise.resolve(safeProbe(ok, '@deepseek-ai/dsh-tool-cua')).then(Boolean),
-  ])
-  let profileContext = false
-  try {
-    profileContext = ctx?.get?.('profileContext') !== undefined
-  } catch {
-    profileContext = false
-  }
-  return { timeContext, toolSchedule, pluginMarket, compaction, office, progressUpdates, profileContext, toolCua }
-}
-
-/** Run one probe predicate; ANY failure reads as "absent" (a throwing
- * resolver must degrade the row away, never reject the boot). */
-function safeProbe(ok, specifier) {
-  try {
-    return ok(specifier)
-  } catch {
-    return false
-  }
-}
-
-/**
- * The minimal variant's PTY row (`terminal-bash`) pins the shell binary it
- * spawns; before issue #15 that was the one hardcoded `DEFAULT_GIT_BASH`
- * copy left in the tree while every other consumer had moved to the
- * resolver, so a Git installed outside `C:/Program Files/Git` failed every
- * PTY spawn with node-pty's "File not found". The row now rides the ONE
- * resolution chain (explicit config tier first — readConfiguredBashPath,
- * the same chain the executor runs), read LAZILY per registration
- * (issue #13: never frozen at apply time). An unresolved chain returns
- * `undefined` and the composition then pins the historical default: per the
- * two hard rules a missing Git Bash stays a VISIBLE spawn failure — never a
- * substitute shell.
- * @param {() => object} [readResolution] - the lazy resolution reader shared
- *   with the executor and the capability service.
- * @returns {string|undefined} the resolved Git Bash path, or `undefined`
- *   when unresolved (the composition falls back to the visible default).
- */
-export function minimalPtyBashPath(readResolution) {
-  try {
-    const resolution = readResolution()
-    return resolution && resolution.ok && resolution.path ? resolution.path : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Register one variant definition; returns the unregister function. Mount
- * failures stay visible through the roster's broken diagnostic instead of
- * failing the boot.
- */
-async function migrateVariantDefault(ctx, readVariants) {
-  if (readVariants() === true) return true
-  const readDefault = () => { try { return ctx.agentPresets.defaultId } catch { return undefined } }
-  const current = readDefault()
-  if (typeof current !== 'string' || !PRESET_IDS.includes(current)) return true
-  const target = VARIANT_DEFAULT_SUCCESSORS[current]
-  try {
-    const settings = ctx.get('settings')
-    if (!settings || typeof settings.update !== 'function') return false
-    const roster = await ctx.agentPresets.list()
-    if (!Array.isArray(roster) || !roster.some((row) => row && row.id === target)) {
-      problemLog(TAG + ' default-preset migration stood down: successor "' + target + '" is not registered. Set an OFFICIAL default or turn variantPresets on.')
-      return false
-    }
-    // A roster read is asynchronous: never overwrite a newer user selection.
-    if (readVariants() === true || readDefault() !== current) return true
-    await settings.update('agent-preset-registry', { selectedDefault: target })
-    const after = readDefault()
-    // 0.4.1: defaultId falls back to an offered preset when the saved target is
-    // a legacy preset and the Legacy switch is off; the settings row is the
-    // authoritative read-back in that case.
-    let stuck = after !== target
-    if (stuck && typeof settings.describe === 'function') {
-      try {
-        const row = settings.describe().find((entry) => entry && entry.ns === 'agent-preset-registry')
-        if (row && row.value && row.value.selectedDefault === target) stuck = false
-      } catch { /* keep the primary read-back verdict */ }
-    }
-    if (stuck) {
-      problemLog(TAG + ' default-preset migration did not stick (read back "' + after + '"). Set an OFFICIAL default or turn variantPresets on.')
-      return false
-    }
-    debugLog(TAG + ' deployment default migrated: "' + current + '" -> "' + target
-      + '" (variantPresets is off). Pinned sessions are unchanged; agent-preset/locked still requires a NEW session.')
-    return true
-  } catch (error) {
-    problemLog(TAG + ' default-preset migration failed: ' + (error?.message ?? error)
-      + '. Set an OFFICIAL default or turn variantPresets on; variants were not retired.')
-    return false
-  }
-}
-
-async function registerVariant(ctx, presetId, { skillsDir, hostExtras = {}, readBashResolution }) {
-  const meta = presetMetaFor(presetId, hostExtras)
-  if (!meta) return undefined
-  const plugins = meta.kind === 'minimal'
-    ? minimalPluginsFor({ bashPath: minimalPtyBashPath(readBashResolution), hostExtras })
-    : pluginsFor({ kind: meta.kind, skillsDir, hostExtras })
-  const definition = {
-    id: presetId,
-    name: meta.name,
-    description: meta.description,
-    order: meta.order,
-    plugins,
-  }
-  // `availability` exists from 0.4.1 on; the tool-cua package is this
-  // generation's marker, so older registries never receive the unknown key.
-  if (hostExtras.toolCua === true) {
-    const availability = VARIANT_AVAILABILITY[presetId]
-    if (availability !== undefined) definition.availability = availability
-  }
-  return ctx.agentPresets.register(definition)
-}
-
-/**
- * Declarative-era wiring: keep exactly one registration per VARIANT THIS HOST
- * SHOULD SERVE for the plugin's lifetime, and re-reconcile whenever the
- * `variantPresets` switch changes.
- *
- * The roster picks entries up immediately; sessions already pinned to a
- * variant keep their revision until recomposed, so retiring a variant never
- * rewrites a running session.
- * @param {object} ctx - the plugin's mounting context.
- * @param {string[]} presetIds - the row's configured variants.
- * @param {() => object} readBashResolution - lazy Git Bash resolution reader
- *   (the chain shared with the executor and the capability); the minimal
- *   variant's PTY row reads it once per registration (issue #15).
- * @param {() => boolean} readVariants - live `variantPresets` switch reader.
- * @returns {Promise<void>} resolves once the first reconcile finished.
- */
-async function runDeclarativeEra(ctx, presetIds, readBashResolution, readVariants) {
-  cleanupLegacyTrees(presetIds)
-  const skillsDir = await resolveSkillsDir()
-  // Optional official rows (time-context / tool-schedule / plugin-market /
-  // minimal compaction) probe once per boot and ride every (re-)registration
-  // below — the profile's package set cannot change under a running host.
-  const hostExtras = await probeHostExtras(ctx)
-  /** presetId -> unregister, i.e. exactly what is live right now. */
-  const live = new Map()
-  let serial = Promise.resolve()
-  let closed = false
-  ctx.effect(() => async () => {
-    closed = true
-    await serial
-    const failures = []
-    for (const [presetId, off] of [...live]) {
-      live.delete(presetId)
-      try { await off() } catch (error) { failures.push(error) }
-    }
-    if (failures.length) throw new AggregateError(failures, 'Git Bash preset cleanup failed')
-  }, 'dsh-gitbash-shell: declarative preset registrations')
-
-  // v0.35.0: the variant roster is opt-in (`variantPresets`, default OFF).
-  // OFF means an EMPTY desired set — the cleanup above still runs, so a
-  // legacy materialized tree never survives just because the switch is off.
-  const desired = () => (readVariants && readVariants() === true ? presetIds : [])
-
-  const reconcile = () => {
-    if (closed) return serial
-    serial = serial.then(async () => {
-      if (closed) return
-      const want = desired()
-      // Dynamic OFF repairs the deployment default BEFORE retiring its id.
-      // Keep registrations if the official migration cannot be verified.
-      if (live.size > 0 && readVariants() !== true
-        && !await migrateVariantDefault(ctx, readVariants)) return
-      if (closed) return
-      for (const [presetId, off] of [...live]) {
-        if (want.includes(presetId)) continue
-        live.delete(presetId)
-        try {
-          await off()
-          debugLog(TAG + " preset '" + presetId + "' retired")
-        } catch (error) {
-          live.set(presetId, off)
-          problemLog(TAG + " preset '" + presetId + "' retirement failed: " + (error && error.message ? error.message : error))
-          return
-        }
-      }
-      for (const presetId of want) {
-        if (closed) break
-        if (live.has(presetId)) continue
-        try {
-          const unregister = await registerVariant(ctx, presetId, { skillsDir, hostExtras, readBashResolution })
-          if (unregister) {
-            if (closed) { await unregister(); break }
-            live.set(presetId, unregister)
-            debugLog(TAG + " preset '" + presetId + "' registered declaratively")
-          }
-        } catch (error) {
-          problemLog(TAG + " preset '" + presetId + "' registration failed: " + (error && error.message ? error.message : error))
-        }
-      }
-    }).catch((error) => {
-      problemLog(TAG + ' preset reconcile failed: ' + (error && error.message ? error.message : error))
-    })
-    return serial
-  }
-
-  await reconcile()
-  if (closed) return
-  debugLog(TAG + ' registered ' + live.size + ' preset(s) declaratively (' + [...live.keys()].join(', ') + ')'
-    + (live.size === 0 ? ' — variantPresets is off: the official presets carry Git Bash through the inline tool patch (see the CHANGELOG)'
-      : '')
-    + (hostExtras.timeContext || hostExtras.toolSchedule || hostExtras.pluginMarket || hostExtras.compaction
-      || hostExtras.progressUpdates || hostExtras.toolCua
-    ? ' [host rows: ' + [
-        hostExtras.timeContext ? 'time-context' : '',
-        hostExtras.toolSchedule ? 'tool-schedule' : '',
-        hostExtras.pluginMarket ? 'plugin-market' : '',
-        hostExtras.compaction ? 'minimal compaction' : '',
-        hostExtras.progressUpdates ? 'progress-updates' : '',
-        hostExtras.toolCua ? 'tool-cua' : '',
-      ].filter(Boolean).join(' + ') + ']'
-    : ''))
-
-  // The switches themselves: a volatile Config edit on this row lands as a
-  // loader/volatile-update event on this fiber (v0.35.0 adds variantPresets).
-  try {
-    ctx.on('loader/volatile-update', (paths) => {
-      try {
-        if (!Array.isArray(paths) || !paths.some((path) => Array.isArray(path)
-          && path[0] === 'variantPresets')) return
-        void reconcile()
-      } catch (error) {
-        problemLog(TAG + ' variant switch handling failed: ' + (error && error.message ? error.message : error))
-      }
-    })
-  } catch (error) {
-    problemLog(TAG + ' variant switch wiring failed: ' + (error && error.message ? error.message : error))
-  }
-
-  // If settings appears after an OFF transition failed closed, retry it.
-  ctx.inject(['settings'], () => { void reconcile() })
-}
 
 export async function apply(ctx, config = {}) {
   const presetIds = Array.isArray(config.presets) && config.presets.length > 0 ? config.presets : PRESET_IDS
 
-  // The shim rides along every mount of this plugin and degrades silently if
-  // the upstream shape differs from what we verified.
-  //
-  // INSTALL TIMING: the host runner row activates AFTER this plugin's row, so a one-shot
-  // installRegisterShim(ctx.get('cordisInspect')) sampled a service that was
-  // not provided yet and silently installed nothing — every later mount of a
-  // second cordis-mode preset (e.g. 'cordis · Git Bash' beside the built-in
-  // Creation mode) kept dying with 'Host Cordis inspect provider "Service"
-  // is already registered' for the rest of the process. ctx.inject schedules
-  // the install for the moment the service actually appears — independent of
-  // row activation order, and still a no-op in a runner-less deployment.
+  // 服务可能晚于插件激活，必须等待注入，不能在启动时只读一次。
   try {
     ctx.inject(['cordisInspect'], (inspectCtx) => {
       const shim = installRegisterShim(inspectCtx.get('cordisInspect'))
@@ -573,44 +85,13 @@ export async function apply(ctx, config = {}) {
     problemLog(`${TAG} inspect-registry shim wiring failed: ${error?.message ?? error}`)
   }
 
-  // Live settings: every consumer below re-reads the row Config refs on every
-  // use (volatile), so a flipped knob lands on the next dispatch with zero
-  // wiring.
   const liveSettings = makeLiveReader(ctx, config)
   let readAgents
 
-  /* The explicit tier of the resolution chain, in its documented priority:
-     the (pre-v0.39, legacy-profile) `gitbash-executor` row's config > the `gitbash-shell` row's
-     `bashPath` field > empty (= run the automatic chain). Both this layer and
-     the executor resolve from this same value, so an explicit answer is never
-     substituted and never silently ignored.
-     (issue #11: the row config is where the reporter's workaround landed.)
-     LAZY, never frozen (issue #13): a single apply()-time snapshot can be
-     taken before the profile's rows settle, and a stale '' then ran the
-     automatic chain (which fails on shimmed Git layouts) while the executor's
-     own per-call lazy resolution worked — the same boot gave OPPOSITE
-     verdicts. Every consumer below re-reads per use; the own row's value comes
-     from apply()'s `config` parameter (this row's live Config refs —
-     volatile, so a settings edit is visible on the next read without any
-     listener). */
+  // 每次重读：旧执行器显式路径优先，其次本行配置，均为空才自动探测。
   const readConfiguredBashPath = () => effectiveConfiguredBashPath(executorConfiguredBashPath(ctx), rowBashPath(config))
   const readBashResolution = () => resolveGitBashCached({ configured: readConfiguredBashPath() })
-  // ── fail-loud bash report + the client-visible status route (v0.28.0) ──
-  // issue #11: the old failure mode was "every command dies with
-  // `spawn C:/Program Files/Git/bin/bash.exe ENOENT` and nothing explains it".
-  // Now the boot log names the value, the whole probe chain and where to fix
-  // it, and the client half reads the same verdict over HTTP to raise the
-  // guided popup. Nothing here substitutes another shell — by design.
-  //
-  // issue #13: the boot verdict may legitimately be wrong for a few seconds —
-  // at apply() time the loader store may not hold the executor row yet, so
-  // the explicit tier reads '' while the executor's own per-call lazy
-  // resolution succeeds. A FAILURE with an EMPTY configured value is therefore
-  // not final: poll briefly for the explicit tier to appear as the rows
-  // settle, print the settled verdict when it changes, and notify the
-  // adoptions below (official terminal / better-sidebar) through
-  // `onBashSettled`. A failure with a NON-empty configured value IS final (the
-  // user's explicit answer was rejected), and so is any success.
+  // Windows 启动时旧行可能尚未挂载。仅空配置探测失败时短暂等待，显式路径失败不回退。
   let settledBashResolution = null
   const bashSettleWaiters = []
   const onBashSettled = (listener) => {
@@ -645,162 +126,12 @@ export async function apply(ctx, config = {}) {
     }, 250)
     ctx.effect(() => () => clearInterval(timer), 'dsh-gitbash-shell: bash resolution settle poll')
   }
-  if (process.platform === 'win32') {
-    try {
-      ctx.inject(['webServer'], (wctx) => {
-        try {
-          const route = '/dsh-gitbash-shell/api/status'
-          const read = (fresh = false) => {
-            // Reuse the executor's validated result on routine reads. The key
-            // includes the live configured path, so editing bashPath still
-            // triggers a fresh resolution. The guided popup can explicitly
-            // request a recheck after the environment changes.
-            const resolution = resolveGitBashCached({ configured: readConfiguredBashPath(), fresh })
-            return {
-              ok: resolution.ok,
-              platform: process.platform,
-              resolved: resolution.path,
-              root: resolution.root,
-              source: resolution.source,
-              configured: resolution.configured,
-              tried: resolution.tried,
-              downloadUrl: GIT_BASH_DOWNLOAD_URL,
-              settingsHint: 'Settings -> Plugins -> dsh-gitbash-shell -> "Git Bash path"',
-            }
-          }
-          const handler = (req, res) => {
-            let fresh = false
-            try { fresh = new URL(req.url, 'http://localhost').searchParams.get('fresh') === '1' } catch {}
-            const text = JSON.stringify(read(fresh))
-            res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(text) })
-            res.end(text)
-          }
-          const dispose = wctx.webServer.register({ kind: 'prefix', path: route, handler })
-          wctx.effect(() => dispose, 'dsh-gitbash-shell: bash status route')
-          debugLog(TAG + ' bash status route active at ' + route + ' (read by the guided popup)')
-        } catch (error) {
-          problemLog(TAG + ' bash status route failed: ' + (error?.message ?? error))
-        }
-      })
-    } catch (error) {
-      problemLog(TAG + ' bash status route wiring failed: ' + (error?.message ?? error))
-    }
-  }
-
-  // ── winget toolchain route (v0.30.0) ─────────────────────────────────────
-  // The settings card's "install / upgrade" buttons. Installing software is a
-  // real side effect, so src/tool-runner.js fences the route: only a loopback
-  // caller with a same-origin Origin/Referer gets through, and the ids in the
-  // body are mapped onto the CLOSED catalog before any argv is built. The
-  // request can therefore never name a package winget would install.
-  //
-  // GET  (no query)   → full status: every catalog row + the live job snapshot
-  // GET  ?job=1       → the job snapshot ONLY (the cheap poll while installing)
-  // POST ?action=run  → start a job; 409 while one is already running
-  // POST ?action=clear→ forget a finished job
-  if (process.platform === 'win32') {
-    try {
-      ctx.inject(['webServer'], (wctx) => {
-        try {
-          const route = '/dsh-gitbash-shell/api/tools'
-          const io = defaultRunnerIo()
-          const send = (res, code, payload) => {
-            const text = JSON.stringify(payload)
-            res.writeHead(code, {
-              'content-type': 'application/json; charset=utf-8',
-              'cache-control': 'no-store',
-              'content-length': Buffer.byteLength(text),
-            })
-            res.end(text)
-          }
-          const snapshot = () => {
-            const job = currentToolJob()
-            if (!job) return null
-            return {
-              id: job.id, action: job.action, total: job.total, done: job.done,
-              current: job.current, finished: job.finished, results: job.results.slice(),
-              // v0.43.0 (issue #35): elapsed time, the freshest winget line,
-              // and the cancelled state, so the card can show them.
-              startedAt: job.startedAt, currentSince: job.currentSince,
-              lastOutput: job.lastOutput, cancelled: job.cancelled === true,
-            }
-          }
-          const handler = async (req, res) => {
-            const fence = fenceToolRequest(req)
-            if (!fence.ok) {
-              problemLog(TAG + ' toolchain request refused (' + fence.reason + ')')
-              send(res, 403, { error: 'forbidden', reason: fence.reason })
-              return
-            }
-            let query = new URLSearchParams()
-            try { query = new URL(req.url || '/', 'http://localhost').searchParams } catch { /* keep empty */ }
-            const method = String(req.method || 'GET').toUpperCase()
-            try {
-              if (method === 'POST') {
-                const action = query.get('action') || ''
-                if (action === 'cancel') {
-                  // v0.43.0 (issue #35): kill the in-flight tree, mark the rest
-                  // skipped. The cancelled job stays current until finished so
-                  // the card can show what happened; `clear` then forgets it.
-                  cancelToolJob('')
-                  send(res, 200, { ok: true, job: snapshot() })
-                  return
-                }
-                if (action === 'clear') {
-                  clearToolJob('')
-                  send(res, 200, { ok: true, job: null })
-                  return
-                }
-                if (action !== 'run') { send(res, 400, { error: 'bad-action', action }); return }
-                const body = await readJsonBody(req)
-                if (!body) { send(res, 400, { error: 'bad-request' }); return }
-                const started = startToolJob(io, body)
-                if (!started.started) {
-                  send(res, 409, { error: 'busy', job: snapshot() })
-                  return
-                }
-                send(res, 202, { ok: true, job: snapshot() })
-                return
-              }
-              // The cheap poll: while a job runs the card only needs its progress,
-              // not another three winget invocations.
-              if (query.get('job') === '1') { send(res, 200, { job: snapshot() }); return }
-              const status = await probeToolchain(io)
-              send(res, 200, { ...status, job: snapshot() })
-            } catch (error) {
-              send(res, 500, { error: 'internal', detail: String((error && error.message) || error) })
-            }
-          }
-          const dispose = wctx.webServer.register({ kind: 'prefix', path: route, handler })
-          wctx.effect(() => dispose, 'dsh-gitbash-shell: toolchain route')
-          debugLog(TAG + ' winget toolchain route active at ' + route + ' (loopback + same-origin fenced)')
-        } catch (error) {
-          problemLog(TAG + ' toolchain route failed: ' + (error?.message ?? error))
-        }
-      })
-    } catch (error) {
-      problemLog(TAG + ' toolchain route wiring failed: ' + (error?.message ?? error))
-    }
-  }
+  if (process.platform === 'win32') mountWebRoutes(ctx, readConfiguredBashPath)
 
   mountTerminalEditor(ctx, liveSettings, readBashResolution)
-
-  // OFFICIAL persistent-terminal bundle adoption
   mountTerminalBundle(ctx, liveSettings, readBashResolution)
 
-  // ── GLOBAL PTC SDK (row switch, default OFF) ───────────────────────────
-  // `globalPtcSdk` asks for the root executor to be PTC for every agent that
-  // does not explicitly mount a scoped native executor. Like the persistent
-  // terminal adoption above, that is a PROFILE-PATCH decision (bundle patches
-  // are read before the profile patch file) and a row-level `disabled` that
-  // configEditor cannot write — so it rides the same guarded writer, with the
-  // same atomic write, verify-by-reread and rollback. See src/global-ptc.js
-  // for the full rationale and the stand-down matrix.
-  //
-  // OFF is not a no-op: it LIFTS only rows named by the ownership receipt AND
-  // still carrying the recorded data+comment fingerprint. Disable/uninstall
-  // runs the same lift after the in-flight adoption settles, so an enabled
-  // switch cannot strand a PTC root after its settings UI has disappeared.
+  // 禁用也要处理：等在途写入结束后，只撤销收据和指纹仍匹配的行。
   try {
     ctx.inject(['profileContext'], (ptcPatchCtx) => {
       const enabled = valueOf(config.globalPtcSdk) === true
@@ -852,17 +183,7 @@ export async function apply(ctx, config = {}) {
 
   mountSidebar(ctx, liveSettings, onBashSettled)
 
-  // ── inline tool patch (v0.35.0; route B since v0.39.0) ──────────────────
-  // The official preset rows compose `tool-bash` as win32-disabled, and the
-  // patch layer cannot reach rows nested in a preset declaration (buildMap
-  // only descends into group rows), so the fix runs at the tool layer: per
-  // agent, a face of "pwsh yes / bash no" gets the plugin's OWN bash tool
-  // (src/bash-tool.js — a private Git Bash executor in a private scope, the
-  // official tool surface mirrored call-for-call) plus a HIDE on the real pwsh
-  // tool while the pwsh switch is off (route B: the official executor stays in
-  // place, so pwsh is real PowerShell and hiding it is a product choice). The
-  // Full Windows variants keep the same pwsh-only face as official presets,
-  // so they receive this same private-executor patch. Minimal stays persistent.
+  // 只在 agent 内补位；极简模式仍用持久终端。
   if (process.platform === 'win32') {
     await prepareToolOwnership(ctx)
     try {
@@ -873,12 +194,7 @@ export async function apply(ctx, config = {}) {
           let childCtx
           const fiber = mountPlugin(agentCtx, (c) => { childCtx = c })
           return {
-            // cordis plugin() starts the fiber ASYNCHRONOUSLY — the apply
-            // callback that captures childCtx has NOT run when plugin()
-            // returns. The wrapped fiber is a thenable (`fiber.await()`):
-            // awaiting it is the only way to observe childCtx being set
-            // (v0.38.3, real machine: apply(undefined) crashed with
-            // "Cannot read properties of undefined (reading 'shell')").
+            // plugin 异步激活，等待 fiber 后才能通过 getter 读取 childCtx。
             fiber,
             get ctx() { return childCtx },
             dispose: async () => { try { await fiber?.dispose?.() } catch { /* already gone */ } },
@@ -897,24 +213,7 @@ export async function apply(ctx, config = {}) {
 
   mountDiagnostics(ctx, { readBashResolution, readAgents: () => readAgents?.() })
 
-  // ── default-preset migration (v0.35.0, user request) ─────────────────────
-  // A session records its preset by ID (`agent-preset/selected`), and the
-  // registry resolves EVERY mount through `definitions.get(id)` — a variant
-  // id that is not registered fails `agent-preset/not-found`, and the
-  // official `select` refuses mid-session switches (`agent-preset/locked`),
-  // so PINNED SESSIONS cannot be migrated by any official API. The DEPLOYMENT
-  // DEFAULT, however, is one writable setting: `selectedDefault` on the
-  // `agent-preset-registry` row (volatile; the official preset picker writes
-  // it through `settings.update('agent-preset-registry', ...)`). While
-  // variantPresets is OFF (the user did NOT keep the old modes) and that
-  // default still names one of OUR variants, migrate it to the official
-  // successor once — idempotent (a migrated or user-chosen official default
-  // never matches PRESET_IDS again), roster-checked (the official id renamed
-  // once already: code→ptc — a missing target stands down instead of
-  // guessing), written through the OFFICIAL settings seam, and verified by
-  // read-back (a write that did not stick is reported, never claimed).
-  // With variantPresets ON nothing here runs: the variants stay registered,
-  // so a variant default keeps working as-is.
+  // 仅迁移部署默认值。已绑定的会话保留原预设 ID。
   try {
     ctx.inject(['settings'], () => {
       // Boot migration is detached: registry.list() may await the Loader boot.
@@ -924,8 +223,6 @@ export async function apply(ctx, config = {}) {
     problemLog(TAG + ' default-preset migration wiring failed: ' + (error?.message ?? error))
   }
 
-
-  // ── declarative preset registration ───────────────────────────────────────
   try {
     await runDeclarativeEra(ctx, presetIds, readBashResolution, () => liveSettings.variantPresets())
   } catch (error) {

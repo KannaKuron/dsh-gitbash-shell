@@ -1,36 +1,7 @@
 /**
- * dsh-gitbash-shell — OFFICIAL persistent-terminal bundle adoption (v0.41.0).
- *
- * The experimental terminal bundle (@deepseek-ai/dsh-experimental-terminal-bundle)
- * ships its shell selection behind a bundle patch on supported hosts
- * (dsh >=0.4.0-rc.2): ONE `optional-terminal-panel` child row whose
- *    `config.preferredShells` selects shells by executable name. Its bundle
- *    default on win32 is `['pwsh', 'powershell']`, so a Git Bash house must
- *    write `['bash']` there instead. The old per-backend rows no longer exist
- *    in the bundle, so any override row left by an older plugin version is a
- *    dead patch target ("patch target not found") and is lifted only when it
- *    still carries THIS plugin's exact, verified signature.
- *
- * Fixing it needs a PROFILE-PATCH edit, not the settings service:
- *  - the bundle rows are group CHILDREN, and the host patch algorithm addresses
- *    children by id (buildMap recurses into group config arrays), so a profile
- *    patch row overrides the bundle row (bundle patches are read BEFORE the
- *    profile patch file — packages/boot/app-boot/src/profile-context.ts:57);
- *  - configEditor CANNOT do this (measured, packages/boot/config-editor):
- *    entries() only sees include-mounted TOP-LEVEL rows, and edit() only
- *    writes the config key, never a row-level `disabled`.
- *
- * So this module edits the profile patch file directly, with the same care the
- * official editor takes: `yaml`'s parseDocument (comments and !!js expressions
- * survive untouched), targeted edits, a re-parse self-check, an atomic write,
- * a verify-by-reread and a rollback to the previous bytes on any mismatch.
- * HARD RULES (inherited from terminal-shell.js): never overwrite an explicit
- * user choice, only ever write a VERIFIED Git Bash path, and re-read after
- * writing.
- *
- * The bundle not being mounted is the normal state for most hosts: nothing is
- * written then, and the session-tool inline patch keeps owning the shell story.
- *
+ * 持久终端面板是分组子行，configEditor 不能直接修改。只在面板激活且用户未指定时
+ * 写入 preferredShells: ['bash']；旧后端覆盖仅在签名完全匹配时移除。
+ * 在调用方持锁期间保留 YAML 注释和表达式，原子写入后回读，不符则回滚。
  * @module dsh-gitbash-shell/terminal-bundle
  */
 
